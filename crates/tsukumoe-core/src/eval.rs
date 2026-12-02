@@ -708,7 +708,7 @@ fn piecewise(keys: &[f32], weights: &[f32], value: f32) -> f32 {
     weights[lo] + (weights[hi] - weights[lo]) * (value - keys[lo]) / span
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "edit"))]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;

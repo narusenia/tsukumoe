@@ -3,14 +3,18 @@
 
 //! Parameters and parts: the elements everything else refers to.
 
+#[cfg(feature = "edit")]
 use crate::arena::Id;
 
 pub type Point = [f32; 2];
 
+#[cfg(feature = "edit")]
 pub type ParameterId = Id<Parameter>;
+#[cfg(feature = "edit")]
 pub type PartId = Id<Part>;
 
 /// A model input such as `ParamAngleX`. Its persistent id is the table name.
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
     pub display_name: String,
@@ -22,6 +26,7 @@ pub struct Parameter {
     pub group: Option<String>,
 }
 
+#[cfg(feature = "edit")]
 impl Parameter {
     pub fn new(min: f32, max: f32, default: f32) -> Self {
         Self {
@@ -36,6 +41,7 @@ impl Parameter {
 }
 
 /// Groups drawables and carries their shared opacity.
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub parent: Option<PartId>,
@@ -43,6 +49,7 @@ pub struct Part {
     pub visible: bool,
 }
 
+#[cfg(feature = "edit")]
 impl Default for Part {
     fn default() -> Self {
         Self {

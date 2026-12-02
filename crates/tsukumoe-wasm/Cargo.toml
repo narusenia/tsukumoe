@@ -11,7 +11,7 @@ repository.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-tsukumoe-core.workspace = true
+tsukumoe-core = { workspace = true, default-features = false }
 tsukumoe-runtime.workspace = true
 tsukumoe-gpu.workspace = true
 

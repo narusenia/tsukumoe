@@ -28,6 +28,10 @@ if tree tsukumoe-runtime | grep -E '^(tsukumoe-)' | grep -vE '^tsukumoe-(runtime
   echo "error: tsukumoe-runtime must depend on tsukumoe-core only" >&2
   fail=1
 fi
+if tree tsukumoe-runtime | grep -E '^serde( |$)'; then
+  echo "error: tsukumoe-runtime must not pull in serde (tsukumoe-core edit feature leaked)" >&2
+  fail=1
+fi
 # The editing side of tsukumoe-core (model, commands, history, tables, rig
 # types) is off limits to the runtime's sources (its tests may build models).
 if grep -rnE 'tsukumoe_core::(model|command|history|validate|table|arena|rig|keyform|driver|physics|expr)\b|tsukumoe_format' crates/tsukumoe-runtime/src; then

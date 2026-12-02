@@ -5,16 +5,20 @@
 //! hit areas, and the model's information. They are stored in `.tproj` and in
 //! an optional `.tmod` section, and read by the runtime.
 
+#[cfg(feature = "edit")]
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "edit")]
 use crate::elements::ParameterId;
+#[cfg(feature = "edit")]
 use crate::rig::MeshId;
 
 /// What a parameter does for auto blink, lip sync and tracking, so that they
 /// need not guess from its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "edit", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "edit", serde(rename_all = "snake_case"))]
 pub enum StandardRole {
     AngleX,
     AngleY,
@@ -104,6 +108,7 @@ impl StandardRole {
     }
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelInfo {
     pub title: String,
@@ -113,12 +118,14 @@ pub struct ModelInfo {
 }
 
 /// A named region of the model: the mesh whose bounds answer a hit test.
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HitArea {
     pub name: String,
     pub mesh: MeshId,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModelSettings {
     pub info: ModelInfo,
@@ -128,6 +135,7 @@ pub struct ModelSettings {
     pub standard: Vec<(StandardRole, ParameterId)>,
 }
 
+#[cfg(feature = "edit")]
 impl ModelSettings {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()

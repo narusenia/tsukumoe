@@ -8,7 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-tsukumoe-core.workspace = true
+tsukumoe-core = { workspace = true, default-features = false }
+
+[dev-dependencies]
+tsukumoe-core = { workspace = true, features = ["edit"] }
 
 [lints]
 workspace = true

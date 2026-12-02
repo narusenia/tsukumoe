@@ -8,22 +8,31 @@
 //! positions in the iteration order of the editing model's tables.
 
 use std::borrow::Cow;
+#[cfg(feature = "edit")]
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::affine::Affine;
-use crate::elements::{ParameterId, Point};
-use crate::expr::{self, ExprError, Op, OpRaw};
+#[cfg(feature = "edit")]
+use crate::elements::ParameterId;
+use crate::elements::Point;
+use crate::expr::OpRaw;
+#[cfg(feature = "edit")]
+use crate::expr::{self, ExprError, Op};
+#[cfg(feature = "edit")]
 use crate::keyform::BindingId;
+#[cfg(feature = "edit")]
 use crate::model::Model;
 use crate::physics::{Channel, Range};
-use crate::rig::{
-    BlendMode, BlendTarget, BoneId, BoneTransform, DeformerRef, GlueNode, MeshId, RotationKeyform,
-};
+use crate::rig::{BlendMode, BoneTransform, GlueNode, RotationKeyform};
+#[cfg(feature = "edit")]
+use crate::rig::{BlendTarget, BoneId, DeformerRef, MeshId};
 use crate::settings::StandardRole;
+#[cfg(feature = "edit")]
 use crate::validate::ModelError;
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompileError {
     /// Only a consistent model compiles.
@@ -53,6 +62,7 @@ pub enum CompileError {
     Layout(String),
 }
 
+#[cfg(feature = "edit")]
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -87,6 +97,7 @@ impl std::fmt::Display for CompileError {
     }
 }
 
+#[cfg(feature = "edit")]
 impl std::error::Error for CompileError {}
 
 /// Marks "no element" in an index field (a bone, a part, an influence run).
@@ -834,11 +845,13 @@ impl CompiledModel<'_> {
     }
 }
 
+#[cfg(feature = "edit")]
 fn flatten(points: &[[f32; 2]], out: &mut Cow<'_, [f32]>) {
     out.to_mut().extend(points.iter().flatten());
 }
 
 /// Appends `text` to the string table and returns its reference.
+#[cfg(feature = "edit")]
 fn push_str(strings: &mut Cow<'_, [u8]>, text: &str) -> StrRef {
     let r = StrRef {
         offset: idx(strings.len()),
@@ -848,6 +861,7 @@ fn push_str(strings: &mut Cow<'_, [u8]>, text: &str) -> StrRef {
     r
 }
 
+#[cfg(feature = "edit")]
 impl Model {
     /// Parts in compiled order: parents first, otherwise in table order.
     pub(crate) fn part_order(&self) -> Vec<crate::elements::PartId> {
@@ -1191,6 +1205,7 @@ impl Model {
     }
 }
 
+#[cfg(feature = "edit")]
 fn compile_physics(
     model: &Model,
     param_index: &HashMap<ParameterId, usize>,
@@ -1295,6 +1310,7 @@ fn compile_physics(
 }
 
 /// The model settings as flat arrays; nothing when the settings are empty.
+#[cfg(feature = "edit")]
 fn compile_settings(
     model: &Model,
     param_index: &HashMap<ParameterId, usize>,
@@ -1330,6 +1346,7 @@ fn compile_settings(
 }
 
 /// Bones, parents first, with the inverse of each rest transform.
+#[cfg(feature = "edit")]
 fn compile_bones(
     model: &Model,
     binding_index: &HashMap<BindingId, usize>,
@@ -1384,6 +1401,7 @@ fn compile_bones(
 
 /// Compiles every driver's expression and orders the drivers so each runs
 /// after the drivers that write the parameters it reads.
+#[cfg(feature = "edit")]
 fn compile_drivers(
     model: &Model,
     param_index: &HashMap<ParameterId, usize>,
@@ -1447,6 +1465,7 @@ fn compile_drivers(
     Ok(())
 }
 
+#[cfg(feature = "edit")]
 fn attrs(opacity: f32, draw_order: f32, multiply: [f32; 3], screen: [f32; 3]) -> MeshAttrs {
     [
         opacity,

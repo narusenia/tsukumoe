@@ -8,11 +8,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-tsukumoe-core.workspace = true
+tsukumoe-core = { workspace = true, default-features = false }
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 png.workspace = true
+
+[dev-dependencies]
+tsukumoe-core = { workspace = true, features = ["edit"] }
 
 [lints]
 workspace = true

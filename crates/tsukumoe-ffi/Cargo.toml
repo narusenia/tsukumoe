@@ -11,10 +11,11 @@ repository.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-tsukumoe-core.workspace = true
+tsukumoe-core = { workspace = true, default-features = false }
 tsukumoe-runtime.workspace = true
 
 [dev-dependencies]
+tsukumoe-core = { workspace = true, features = ["edit"] }
 cbindgen = { workspace = true }
 cc = { workspace = true }
 

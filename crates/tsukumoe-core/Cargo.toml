@@ -8,13 +8,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-serde.workspace = true
+serde = { workspace = true, optional = true }
 bytemuck.workspace = true
 schemars = { workspace = true, optional = true }
 
 [features]
+default = ["edit"]
+# Editing model, commands, undo history, mesh editing, validation and serde support.
+# Playback runtimes (`tsukumoe-runtime`, FFI, WASM) disable this via `default-features = false`.
+edit = ["dep:serde"]
 # JSON Schema for `Command` (MCP tools, API reference); off for wasm / FFI builds.
-schema = ["dep:schemars"]
+schema = ["edit", "dep:schemars"]
 
 [dev-dependencies]
 serde_json.workspace = true

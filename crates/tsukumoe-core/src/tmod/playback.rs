@@ -6,13 +6,16 @@
 //! Parameters and parts are indices into the model's own arrays.
 
 use std::borrow::Cow;
+#[cfg(feature = "edit")]
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::compiled::{NONE, StrRef};
 use crate::layout::LayoutError;
+#[cfg(feature = "edit")]
 use crate::model::Model;
+#[cfg(feature = "edit")]
 use crate::playback::{CurveTarget, ExpressionBlend, Segment};
 
 /// `target_kind` of a curve: a parameter value.
@@ -393,10 +396,12 @@ impl PlaybackData<'_> {
     }
 }
 
+#[cfg(feature = "edit")]
 fn idx(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(NONE)
 }
 
+#[cfg(feature = "edit")]
 fn push_str(strings: &mut Vec<u8>, text: &str) -> StrRef {
     let r = StrRef {
         offset: idx(strings.len()),
@@ -406,6 +411,7 @@ fn push_str(strings: &mut Vec<u8>, text: &str) -> StrRef {
     r
 }
 
+#[cfg(feature = "edit")]
 impl PlaybackData<'static> {
     /// Flattens the motions, expressions and pose of `model`, with parameters
     /// and parts as the indices [`Model::compile`] gives them. Fails when the

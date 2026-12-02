@@ -5,13 +5,16 @@
 //!
 //! The simulation is in `simulate.rs`.
 
+#[cfg(feature = "edit")]
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "edit")]
 use crate::elements::{ParameterId, Point};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "edit", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "edit", serde(rename_all = "snake_case"))]
 pub enum Channel {
     X,
     Y,
@@ -33,7 +36,8 @@ impl Channel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "edit", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Range {
     pub min: f32,
@@ -41,6 +45,7 @@ pub struct Range {
     pub default: f32,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhysicsInput {
     pub parameter: ParameterId,
@@ -49,6 +54,7 @@ pub struct PhysicsInput {
     pub reflect: bool,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhysicsOutput {
     pub parameter: ParameterId,
@@ -60,6 +66,7 @@ pub struct PhysicsOutput {
     pub reflect: bool,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Particle {
@@ -70,6 +77,7 @@ pub struct Particle {
     pub radius: f32,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendulumGroup {
     pub name: String,
@@ -80,6 +88,7 @@ pub struct PendulumGroup {
     pub angle_range: Range,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChainJoint {
@@ -88,6 +97,7 @@ pub struct ChainJoint {
     pub damping: f32,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhysicsChain {
     pub name: String,
@@ -98,6 +108,7 @@ pub struct PhysicsChain {
     pub outputs: Vec<PhysicsOutput>,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PhysicsRig {
     pub pendulums: Vec<PendulumGroup>,

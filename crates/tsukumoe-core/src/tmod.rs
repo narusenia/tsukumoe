@@ -898,5 +898,5 @@ impl<'a> Tmod<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "edit"))]
 pub(crate) mod tests;

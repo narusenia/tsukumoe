@@ -122,7 +122,7 @@ impl<'a> DrawList<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "edit"))]
 mod tests {
     use super::*;
     use crate::elements::{Parameter, Part, Point};

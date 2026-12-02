@@ -6,21 +6,32 @@
 //! Keyforms hold absolute values, not deltas from a base shape (ADR-0018), so
 //! a Cubism model maps onto them one to one.
 
+#[cfg(feature = "edit")]
 use crate::arena::Id;
-use crate::elements::{ParameterId, PartId, Point};
+use crate::elements::Point;
+#[cfg(feature = "edit")]
+use crate::elements::{ParameterId, PartId};
+#[cfg(feature = "edit")]
 use crate::keyform::KeyformGrid;
 
+#[cfg(feature = "edit")]
 pub type MeshId = Id<ArtMesh>;
+#[cfg(feature = "edit")]
 pub type WarpId = Id<WarpDeformer>;
+#[cfg(feature = "edit")]
 pub type RotationId = Id<RotationDeformer>;
+#[cfg(feature = "edit")]
 pub type GlueId = Id<Glue>;
+#[cfg(feature = "edit")]
 pub type BoneId = Id<Bone>;
+#[cfg(feature = "edit")]
 pub type BlendShapeId = Id<BlendShape>;
 
 /// In JSON, snake case: `normal`, `additive`, `multiply`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "edit", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(inline))]
-#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "edit", serde(rename_all = "snake_case"))]
 pub enum BlendMode {
     #[default]
     Normal,
@@ -44,6 +55,7 @@ impl BlendMode {
 }
 
 /// The deformer an element hangs from.
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeformerRef {
     Warp(WarpId),
@@ -51,6 +63,7 @@ pub enum DeformerRef {
 }
 
 /// At most four bones drive one vertex (REQ-CORE-003).
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct VertexInfluences {
     pub bones: [Option<BoneId>; 4],
@@ -59,6 +72,7 @@ pub struct VertexInfluences {
 
 /// One keyform of an [`ArtMesh`]: shape, opacity, draw order and colors move
 /// together, as in Cubism.
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshKeyform {
     pub positions: Vec<Point>,
@@ -68,6 +82,7 @@ pub struct MeshKeyform {
     pub screen_color: [f32; 3],
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtMesh {
     pub part: PartId,
@@ -93,6 +108,7 @@ pub struct ArtMesh {
     pub keyforms: Option<KeyformGrid<MeshKeyform>>,
 }
 
+#[cfg(feature = "edit")]
 impl ArtMesh {
     pub fn new(part: PartId, positions: Vec<Point>, uvs: Vec<Point>, indices: Vec<u32>) -> Self {
         Self {
@@ -117,6 +133,7 @@ impl ArtMesh {
     }
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct WarpKeyform {
     /// `(rows + 1) * (columns + 1)` control points, row by row.
@@ -124,6 +141,7 @@ pub struct WarpKeyform {
     pub opacity: f32,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct WarpDeformer {
     pub part: PartId,
@@ -164,6 +182,7 @@ impl Default for RotationKeyform {
     }
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RotationDeformer {
     pub part: PartId,
@@ -173,16 +192,8 @@ pub struct RotationDeformer {
 }
 
 /// A weighted vertex pair joining two meshes.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    bytemuck::Pod,
-    bytemuck::Zeroable,
-    serde::Serialize,
-    serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[cfg_attr(feature = "edit", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[repr(C)]
 pub struct GlueNode {
@@ -192,6 +203,7 @@ pub struct GlueNode {
     pub weight: f32,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Glue {
     pub mesh_a: MeshId,
@@ -219,6 +231,7 @@ impl Default for BoneTransform {
     }
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bone {
     pub parent: Option<BoneId>,
@@ -226,6 +239,7 @@ pub struct Bone {
     pub keyforms: Option<KeyformGrid<BoneTransform>>,
 }
 
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlendTarget {
     Mesh(MeshId),
@@ -233,6 +247,7 @@ pub enum BlendTarget {
 }
 
 /// A shape added to its target in proportion to a parameter.
+#[cfg(feature = "edit")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlendShape {
     pub target: BlendTarget,

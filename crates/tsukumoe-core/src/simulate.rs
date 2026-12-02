@@ -302,7 +302,7 @@ fn chain(
 
 /// A two-particle pendulum hanging from the origin, driven by `In` (x) and
 /// `Tilt` (angle), writing `OutX`, `OutY` and `OutAngle` from particle 1.
-#[cfg(test)]
+#[cfg(all(test, feature = "edit"))]
 pub(crate) fn sample_model(mobility: f32) -> crate::model::Model {
     use crate::elements::Parameter;
     use crate::physics::{Particle, PendulumGroup, PhysicsInput, PhysicsOutput, Range};
@@ -363,7 +363,7 @@ pub(crate) fn sample_model(mobility: f32) -> crate::model::Model {
     m
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "edit"))]
 mod tests {
     use super::*;
     use crate::compiled::CompileError;
