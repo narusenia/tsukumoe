@@ -79,22 +79,24 @@ impl Curve {
     }
 
     /// Whether every number is finite and each segment's points (controls
-    /// included) lie between the previous key's time and its own end.
+    /// included) run monotonically in time (`prev_end <= c1 <= c2 <= end`).
     pub fn is_ordered(&self) -> bool {
         let mut at = self.start[0];
         let mut ok = self.start.iter().all(|v| v.is_finite());
         for s in &self.segments {
-            let end = s.end()[0];
-            let points: &[Point] = match s {
-                Segment::Bezier(p) => p,
-                Segment::Linear(p) | Segment::Stepped(p) | Segment::InverseStepped(p) => {
-                    std::slice::from_ref(p)
+            match *s {
+                Segment::Bezier([c1, c2, end]) => {
+                    let finite = [c1, c2, end]
+                        .iter()
+                        .all(|p| p.iter().all(|v| v.is_finite()));
+                    ok &= finite && at <= c1[0] && c1[0] <= c2[0] && c2[0] <= end[0];
+                    at = end[0];
                 }
-            };
-            ok &= points
-                .iter()
-                .all(|p| p.iter().all(|v| v.is_finite()) && p[0] >= at && p[0] <= end);
-            at = end;
+                Segment::Linear(end) | Segment::Stepped(end) | Segment::InverseStepped(end) => {
+                    ok &= end.iter().all(|v| v.is_finite()) && at <= end[0];
+                    at = end[0];
+                }
+            }
         }
         ok
     }
@@ -172,15 +174,24 @@ impl Curve {
         if key == 0 {
             self.start = [time, value];
         } else {
+            let prev_t = before.expect("key > 0 has predecessor")[0];
             self.segments[key - 1] = match self.segments[key - 1] {
-                Segment::Bezier([a, b, _]) => Segment::Bezier([a, shift(b, d), [time, value]]),
+                Segment::Bezier([a, b, _]) => {
+                    let a_clamped = [a[0].clamp(prev_t, time), a[1]];
+                    let b_shifted = shift(b, d);
+                    let b_clamped = [b_shifted[0].clamp(a_clamped[0], time), b_shifted[1]];
+                    Segment::Bezier([a_clamped, b_clamped, [time, value]])
+                }
                 Segment::Linear(_) => Segment::Linear([time, value]),
                 Segment::Stepped(_) => Segment::Stepped([time, value]),
                 Segment::InverseStepped(_) => Segment::InverseStepped([time, value]),
             };
         }
         if let Some(Segment::Bezier([a, b, c])) = self.segments.get(key).copied() {
-            self.segments[key] = Segment::Bezier([shift(a, d), b, c]);
+            let b_clamped = [b[0].clamp(time, c[0]), b[1]];
+            let a_shifted = shift(a, d);
+            let a_clamped = [a_shifted[0].clamp(time, b_clamped[0]), a_shifted[1]];
+            self.segments[key] = Segment::Bezier([a_clamped, b_clamped, c]);
         }
         Ok(())
     }
@@ -228,7 +239,12 @@ impl Curve {
         if control > 1 || !point[0].is_finite() || !point[1].is_finite() {
             return Err(KeyError::BadKey);
         }
-        p[control] = [point[0].clamp(from[0], p[2][0]), point[1]];
+        let (lo, hi) = if control == 0 {
+            (from[0], p[1][0])
+        } else {
+            (p[0][0], p[2][0])
+        };
+        p[control] = [point[0].clamp(lo, hi), point[1]];
         self.segments[segment] = Segment::Bezier(p);
         Ok(())
     }
@@ -369,4 +385,72 @@ pub struct PoseEntry {
 pub struct Pose {
     pub fade_in: f32,
     pub groups: Vec<Vec<PoseEntry>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elements::Parameter;
+    use crate::model::Model;
+    use crate::tmod::PlaybackData;
+
+    #[test]
+    fn bezier_is_ordered_rejects_crossed_controls() {
+        let mut m = Model::new();
+        let p = m
+            .parameters
+            .insert("P", Parameter::new(0.0, 1.0, 0.0))
+            .unwrap();
+        let bad = Curve {
+            target: CurveTarget::Parameter(p),
+            start: [0.0, 0.0],
+            segments: vec![Segment::Bezier([[0.8, 0.2], [0.2, 0.8], [1.0, 1.0]])],
+            fade_in: None,
+            fade_out: None,
+        };
+        assert!(!bad.is_ordered());
+    }
+
+    #[test]
+    fn move_key_and_move_control_preserve_tmod_monotonicity() {
+        let mut m = Model::new();
+        let p = m
+            .parameters
+            .insert("P", Parameter::new(0.0, 1.0, 0.0))
+            .unwrap();
+        let mut c = Curve {
+            target: CurveTarget::Parameter(p),
+            start: [0.0, 0.0],
+            segments: vec![
+                Segment::Bezier([[0.3, 0.1], [0.7, 0.9], [1.0, 1.0]]),
+                Segment::Bezier([[1.3, 0.9], [1.7, 0.1], [2.0, 0.0]]),
+            ],
+            fade_in: None,
+            fade_out: None,
+        };
+        // Dragging middle key far left and far right must keep both Bezier
+        // segments ordered and exportable to `.tmod`.
+        c.move_key(1, 0.05, 0.5).unwrap();
+        assert!(c.is_ordered());
+        c.move_key(1, 1.95, 0.5).unwrap();
+        assert!(c.is_ordered());
+        c.move_control(0, 0, [10.0, 0.5]).unwrap();
+        c.move_control(0, 1, [-10.0, 0.5]).unwrap();
+        assert!(c.is_ordered());
+
+        m.motions
+            .insert(
+                "M",
+                Motion {
+                    duration: 2.0,
+                    fps: 30.0,
+                    looped: false,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    curves: vec![c],
+                },
+            )
+            .unwrap();
+        assert!(PlaybackData::from_model(&m).is_ok());
+    }
 }

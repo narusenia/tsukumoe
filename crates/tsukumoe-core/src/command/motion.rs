@@ -353,12 +353,21 @@ mod tests {
             "not a Bezier yet"
         );
         c.set_kind(0, SegmentKind::Bezier).unwrap();
+        // Control 0 cannot cross control 1 (initially at 1 + 2/3), and control 1
+        // cannot cross control 0.
+        let Segment::Bezier([_, init_b, _]) = c.segments[0] else {
+            panic!()
+        };
         c.move_control(0, 0, [9.0, 7.0]).unwrap();
+        let Segment::Bezier([a, _, _]) = c.segments[0] else {
+            panic!()
+        };
+        assert_eq!(a, [init_b[0], 7.0]);
         c.move_control(0, 1, [-9.0, -7.0]).unwrap();
         let Segment::Bezier([a, b, _]) = c.segments[0] else {
             panic!()
         };
-        assert_eq!((a, b), ([2.0, 7.0], [1.0, -7.0]));
+        assert_eq!((a, b), ([init_b[0], 7.0], [init_b[0], -7.0]));
         assert!(c.is_ordered());
         assert!(c.move_control(0, 2, [1.5, 0.0]).is_err());
     }
