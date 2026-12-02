@@ -17,7 +17,7 @@ Adds a parameter with a value range and default.
 | `min` | number | yes |  |
 | `name` | string | yes |  |
 | `repeat` | boolean | no | `false` |
-| `type` | `"add_parameter"` | yes |  |
+| `type` | `"add_parameter"` | no |  |
 
 ```json
 {"type":"add_parameter","name":"ParamAngleX","min":-30.0,"max":30.0,"default":0.0,"repeat":false}
@@ -30,7 +30,7 @@ Removes a parameter by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_parameter"` | yes |  |
+| `type` | `"remove_parameter"` | no |  |
 
 ```json
 {"type":"remove_parameter","name":"ParamAngleX"}
@@ -46,7 +46,7 @@ Changes the range and default of a parameter.
 | `max` | number | yes |  |
 | `min` | number | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_parameter_range"` | yes |  |
+| `type` | `"set_parameter_range"` | no |  |
 
 ```json
 {"type":"set_parameter_range","name":"ParamAngleX","min":-45.0,"max":45.0,"default":0.0}
@@ -60,7 +60,7 @@ Adds a part, optionally under a parent part.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
-| `type` | `"add_part"` | yes |  |
+| `type` | `"add_part"` | no |  |
 
 ```json
 {"type":"add_part","name":"Face","parent":null}
@@ -73,7 +73,7 @@ Removes a part by name; fails while a mesh uses it.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_part"` | yes |  |
+| `type` | `"remove_part"` | no |  |
 
 ```json
 {"type":"remove_part","name":"Face"}
@@ -87,7 +87,7 @@ Sets the opacity of a part.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `opacity` | number | yes |  |
-| `type` | `"set_part_opacity"` | yes |  |
+| `type` | `"set_part_opacity"` | no |  |
 
 ```json
 {"type":"set_part_opacity","name":"Face","opacity":0.5}
@@ -100,7 +100,7 @@ Shows or hides a part; a hidden part hides every mesh under it.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"set_part_visible"` | yes |  |
+| `type` | `"set_part_visible"` | no |  |
 | `visible` | boolean | yes |  |
 
 ```json
@@ -117,7 +117,7 @@ Adds an art mesh to a part; positions and uvs are [x, y] pairs, indices are tria
 | `name` | string | yes |  |
 | `part` | string | yes |  |
 | `positions` | number[2][] | yes |  |
-| `type` | `"add_mesh"` | yes |  |
+| `type` | `"add_mesh"` | no |  |
 | `uvs` | number[2][] | yes |  |
 
 ```json
@@ -131,7 +131,7 @@ Removes an art mesh by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_mesh"` | yes |  |
+| `type` | `"remove_mesh"` | no |  |
 
 ```json
 {"type":"remove_mesh","name":"Skin"}
@@ -145,7 +145,7 @@ Replaces the vertex positions of a mesh; the count must match its uvs.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `positions` | number[2][] | yes |  |
-| `type` | `"set_mesh_positions"` | yes |  |
+| `type` | `"set_mesh_positions"` | no |  |
 
 ```json
 {"type":"set_mesh_positions","name":"Skin","positions":[[0.0,0.0],[2.0,0.0],[0.0,2.0]]}
@@ -160,7 +160,7 @@ Replaces the vertices, UVs and triangles of a mesh at once; counts must match as
 | `indices` | integer[] | yes |  |
 | `name` | string | yes |  |
 | `positions` | number[2][] | yes |  |
-| `type` | `"set_mesh_geometry"` | yes |  |
+| `type` | `"set_mesh_geometry"` | no |  |
 | `uvs` | number[2][] | yes |  |
 
 ```json
@@ -175,7 +175,7 @@ Sets the texture index of a mesh.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `texture` | integer | yes |  |
-| `type` | `"set_mesh_texture"` | yes |  |
+| `type` | `"set_mesh_texture"` | no |  |
 
 ```json
 {"type":"set_mesh_texture","name":"Skin","texture":1}
@@ -189,7 +189,7 @@ Sets how a mesh blends with what is behind it.
 |---|---|---|---|
 | `blend_mode` | string | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_mesh_blend_mode"` | yes |  |
+| `type` | `"set_mesh_blend_mode"` | no |  |
 
 ```json
 {"type":"set_mesh_blend_mode","name":"Skin","blend_mode":"multiply"}
@@ -203,7 +203,7 @@ Sets the opacity of a mesh.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `opacity` | number | yes |  |
-| `type` | `"set_mesh_opacity"` | yes |  |
+| `type` | `"set_mesh_opacity"` | no |  |
 
 ```json
 {"type":"set_mesh_opacity","name":"Skin","opacity":0.5}
@@ -217,7 +217,7 @@ Sets the draw order of a mesh (ascending order is back to front).
 |---|---|---|---|
 | `draw_order` | number | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_mesh_draw_order"` | yes |  |
+| `type` | `"set_mesh_draw_order"` | no |  |
 
 ```json
 {"type":"set_mesh_draw_order","name":"Skin","draw_order":700.0}
@@ -233,7 +233,7 @@ keyforms is edited at a key by `SetMeshKeyformColors`.
 | `multiply_color` | number[3] | yes |  |
 | `name` | string | yes |  |
 | `screen_color` | number[3] | yes |  |
-| `type` | `"set_mesh_colors"` | yes |  |
+| `type` | `"set_mesh_colors"` | no |  |
 
 ```json
 {"type":"set_mesh_colors","name":"Skin","multiply_color":[0.5,0.75,1.0],"screen_color":[0.25,0.0,0.0]}
@@ -246,7 +246,7 @@ Replaces the UVs of a mesh; the count must match its positions.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"set_mesh_uvs"` | yes |  |
+| `type` | `"set_mesh_uvs"` | no |  |
 | `uvs` | number[2][] | yes |  |
 
 ```json
@@ -262,7 +262,7 @@ Sets the meshes that clip a mesh (by name) and whether the clip is inverted; an 
 | `inverted` | boolean | no | `false` |
 | `masks` | string[] | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_mesh_masks"` | yes |  |
+| `type` | `"set_mesh_masks"` | no |  |
 
 ```json
 {"type":"set_mesh_masks","name":"Skin","masks":["Clip"],"inverted":false}
@@ -275,7 +275,7 @@ Shows or hides a mesh; a hidden mesh is not in the draw list.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"set_mesh_visible"` | yes |  |
+| `type` | `"set_mesh_visible"` | no |  |
 | `visible` | boolean | yes |  |
 
 ```json
@@ -296,7 +296,7 @@ space without one. Deformer names are shared by warp and rotation deformers.
 | `parent` | string or null | no | `null` |
 | `part` | string | yes |  |
 | `rows` | integer | yes |  |
-| `type` | `"add_warp_deformer"` | yes |  |
+| `type` | `"add_warp_deformer"` | no |  |
 
 ```json
 {"type":"add_warp_deformer","name":"FaceWarp","part":"Face","parent":null,"rows":1,"columns":1,"base_points":[[0.0,0.0],[1.0,0.0],[0.0,1.0],[1.0,1.0]]}
@@ -308,11 +308,11 @@ Adds a rotation deformer with its base shape.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `base` | Command | yes |  |
+| `base` | RotationBase | yes |  |
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
 | `part` | string | yes |  |
-| `type` | `"add_rotation_deformer"` | yes |  |
+| `type` | `"add_rotation_deformer"` | no |  |
 
 ```json
 {"type":"add_rotation_deformer","name":"HeadRotation","part":"Face","parent":"FaceWarp","base":{"origin":[0.0,0.0],"angle_degrees":0.0,"scale":1.0,"reflect_x":false,"reflect_y":false}}
@@ -325,7 +325,7 @@ Removes a deformer (warp or rotation) by name; fails while a mesh or a deformer 
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_deformer"` | yes |  |
+| `type` | `"remove_deformer"` | no |  |
 
 ```json
 {"type":"remove_deformer","name":"HeadRotation"}
@@ -341,7 +341,7 @@ it makes a cycle.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
-| `type` | `"set_deformer_parent"` | yes |  |
+| `type` | `"set_deformer_parent"` | no |  |
 
 ```json
 {"type":"set_deformer_parent","name":"HeadRotation","parent":"FaceWarp"}
@@ -356,7 +356,7 @@ not convert coordinates (also not those of the keyforms).
 |---|---|---|---|
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
-| `type` | `"set_mesh_parent"` | yes |  |
+| `type` | `"set_mesh_parent"` | no |  |
 
 ```json
 {"type":"set_mesh_parent","name":"Skin","parent":"FaceWarp"}
@@ -370,7 +370,7 @@ Replaces the base control points of a warp deformer; the count must stay `(rows 
 |---|---|---|---|
 | `name` | string | yes |  |
 | `points` | number[2][] | yes |  |
-| `type` | `"set_warp_base_points"` | yes |  |
+| `type` | `"set_warp_base_points"` | no |  |
 
 ```json
 {"type":"set_warp_base_points","name":"FaceWarp","points":[[0.0,0.0],[2.0,0.0],[0.0,2.0],[2.0,2.0]]}
@@ -385,7 +385,7 @@ the base points changed under it.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"clear_warp_rest_points"` | yes |  |
+| `type` | `"clear_warp_rest_points"` | no |  |
 
 ```json
 {"type":"clear_warp_rest_points","name":"FaceWarp"}
@@ -400,7 +400,7 @@ grid points) interpolation.
 |---|---|---|---|
 | `bezier` | boolean | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_warp_bezier"` | yes |  |
+| `type` | `"set_warp_bezier"` | no |  |
 
 ```json
 {"type":"set_warp_bezier","name":"FaceWarp","bezier":true}
@@ -415,7 +415,7 @@ rewritten to the new name; everything else refers to it by id.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_parameter"` | yes |  |
+| `type` | `"rename_parameter"` | no |  |
 
 ```json
 {"type":"rename_parameter","name":"ParamAngleX","new_name":"AngleX"}
@@ -429,7 +429,7 @@ Turns the wrap-around of a parameter on or off.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `repeat` | boolean | yes |  |
-| `type` | `"set_parameter_repeat"` | yes |  |
+| `type` | `"set_parameter_repeat"` | no |  |
 
 ```json
 {"type":"set_parameter_repeat","name":"ParamAngleX","repeat":true}
@@ -443,7 +443,7 @@ Puts a parameter into a group (`None` takes it out of its group).
 |---|---|---|---|
 | `group` | string or null | no |  |
 | `name` | string | yes |  |
-| `type` | `"set_parameter_group"` | yes |  |
+| `type` | `"set_parameter_group"` | no |  |
 
 ```json
 {"type":"set_parameter_group","name":"ParamAngleX","group":"Head"}
@@ -458,7 +458,7 @@ parameter order.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `to` | integer | yes |  |
-| `type` | `"move_parameter"` | yes |  |
+| `type` | `"move_parameter"` | no |  |
 
 ```json
 {"type":"move_parameter","name":"ParamAngleX","to":0}
@@ -475,7 +475,7 @@ element is on both parameters, or nothing is on `from`.
 |---|---|---|---|
 | `from` | string | yes |  |
 | `to` | string | yes |  |
-| `type` | `"move_parameter_keyforms"` | yes |  |
+| `type` | `"move_parameter_keyforms"` | no |  |
 
 ```json
 {"type":"move_parameter_keyforms","from":"ParamAngleX","to":"ParamAngleY"}
@@ -493,9 +493,9 @@ element that is bound to the parameter already.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `elements` | Command[] | yes |  |
+| `elements` | ElementRef[] | yes |  |
 | `parameter` | string | yes |  |
-| `type` | `"bind_parameter"` | yes |  |
+| `type` | `"bind_parameter"` | no |  |
 
 ```json
 {"type":"bind_parameter","parameter":"ParamAngleX","elements":[{"kind":"mesh","name":"Skin"},{"kind":"deformer","name":"FaceWarp"}]}
@@ -509,9 +509,9 @@ shape becomes the base shape.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `elements` | Command[] | yes |  |
+| `elements` | ElementRef[] | yes |  |
 | `parameter` | string | yes |  |
-| `type` | `"unbind_parameter"` | yes |  |
+| `type` | `"unbind_parameter"` | no |  |
 
 ```json
 {"type":"unbind_parameter","parameter":"ParamAngleX","elements":[{"kind":"mesh","name":"Skin"}]}
@@ -525,9 +525,9 @@ Every element on that binding gets the key.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `element` | Command | yes |  |
+| `element` | ElementRef | yes |  |
 | `parameter` | string | yes |  |
-| `type` | `"add_parameter_key"` | yes |  |
+| `type` | `"add_parameter_key"` | no |  |
 | `value` | number | yes |  |
 
 ```json
@@ -541,9 +541,9 @@ Removes the key at exactly `value` (and its keyforms) from the axis of
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `element` | Command | yes |  |
+| `element` | ElementRef | yes |  |
 | `parameter` | string | yes |  |
-| `type` | `"remove_parameter_key"` | yes |  |
+| `type` | `"remove_parameter_key"` | no |  |
 | `value` | number | yes |  |
 
 ```json
@@ -559,9 +559,9 @@ keyforms follow, so nothing drawn changes; only the order of the grid
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `element` | Command | yes |  |
+| `element` | ElementRef | yes |  |
 | `parameters` | string[] | yes |  |
-| `type` | `"set_axis_order"` | yes |  |
+| `type` | `"set_axis_order"` | no |  |
 
 ```json
 {"type":"set_axis_order","element":{"kind":"mesh","name":"Skin"},"parameters":["ParamAngleY","ParamAngleX"]}
@@ -581,7 +581,7 @@ the key does not exist.
 | `name` | string | yes |  |
 | `opacity` | number | yes |  |
 | `positions` | number[2][] | yes |  |
-| `type` | `"set_mesh_keyform"` | yes |  |
+| `type` | `"set_mesh_keyform"` | no |  |
 
 ```json
 {"type":"set_mesh_keyform","name":"Skin","key":[1],"positions":[[0.0,0.0],[2.0,0.0],[0.0,2.0]],"opacity":1.0,"draw_order":500.0}
@@ -598,7 +598,7 @@ shape, opacity and draw order of the keyform stay.
 | `multiply_color` | number[3] | yes |  |
 | `name` | string | yes |  |
 | `screen_color` | number[3] | yes |  |
-| `type` | `"set_mesh_keyform_colors"` | yes |  |
+| `type` | `"set_mesh_keyform_colors"` | no |  |
 
 ```json
 {"type":"set_mesh_keyform_colors","name":"Skin","key":[1],"multiply_color":[0.5,0.5,0.5],"screen_color":[0.0,0.25,0.0]}
@@ -615,7 +615,7 @@ at the key `key` (one key index per axis of its binding).
 | `name` | string | yes |  |
 | `opacity` | number | yes |  |
 | `points` | number[2][] | yes |  |
-| `type` | `"set_warp_keyform"` | yes |  |
+| `type` | `"set_warp_keyform"` | no |  |
 
 ```json
 {"type":"set_warp_keyform","name":"FaceWarp","key":[1],"points":[[0.0,0.0],[2.0,0.0],[0.0,2.0],[2.0,2.0]],"opacity":1.0}
@@ -628,11 +628,11 @@ the key `key` (one key index per axis of its binding).
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `base` | Command | yes |  |
+| `base` | RotationBase | yes |  |
 | `key` | integer[] | yes |  |
 | `name` | string | yes |  |
 | `opacity` | number | yes |  |
-| `type` | `"set_rotation_keyform"` | yes |  |
+| `type` | `"set_rotation_keyform"` | no |  |
 
 ```json
 {"type":"set_rotation_keyform","name":"HeadRotation","key":[1],"base":{"origin":[0.0,0.0],"angle_degrees":15.0,"scale":1.0,"reflect_x":false,"reflect_y":false},"opacity":1.0}
@@ -644,9 +644,9 @@ Replaces the base shape of a rotation deformer. Fails if it has keyforms.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `base` | Command | yes |  |
+| `base` | RotationBase | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_rotation_base"` | yes |  |
+| `type` | `"set_rotation_base"` | no |  |
 
 ```json
 {"type":"set_rotation_base","name":"HeadRotation","base":{"origin":[0.0,0.0],"angle_degrees":15.0,"scale":1.0,"reflect_x":false,"reflect_y":false}}
@@ -662,8 +662,8 @@ Adds a glue between two different meshes; `nodes` pair a vertex of `mesh_a` with
 | `mesh_a` | string | yes |  |
 | `mesh_b` | string | yes |  |
 | `name` | string | yes |  |
-| `nodes` | Command[] | yes |  |
-| `type` | `"add_glue"` | yes |  |
+| `nodes` | GlueNode[] | yes |  |
+| `type` | `"add_glue"` | no |  |
 
 ```json
 {"type":"add_glue","name":"Seam","mesh_a":"Skin","mesh_b":"Clip","nodes":[{"index_a":0,"index_b":1,"weight":0.5}],"intensity":1.0}
@@ -676,7 +676,7 @@ Removes a glue.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_glue"` | yes |  |
+| `type` | `"remove_glue"` | no |  |
 
 ```json
 {"type":"remove_glue","name":"Seam"}
@@ -690,7 +690,7 @@ Sets the base intensity of a glue. Fails if it has keyforms.
 |---|---|---|---|
 | `intensity` | number | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_glue_intensity"` | yes |  |
+| `type` | `"set_glue_intensity"` | no |  |
 
 ```json
 {"type":"set_glue_intensity","name":"Seam","intensity":0.5}
@@ -705,7 +705,7 @@ Replaces one keyform of a glue (the key is one index per axis of its binding).
 | `intensity` | number | yes |  |
 | `key` | integer[] | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_glue_keyform"` | yes |  |
+| `type` | `"set_glue_keyform"` | no |  |
 
 ```json
 {"type":"set_glue_keyform","name":"Seam","key":[2],"intensity":0.5}
@@ -719,7 +719,7 @@ Renames a part. Everything that refers to it keeps pointing at it.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_part"` | yes |  |
+| `type` | `"rename_part"` | no |  |
 
 ```json
 {"type":"rename_part","name":"Face","new_name":"Head"}
@@ -733,7 +733,7 @@ Renames a mesh.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_mesh"` | yes |  |
+| `type` | `"rename_mesh"` | no |  |
 
 ```json
 {"type":"rename_mesh","name":"Skin","new_name":"Scalp"}
@@ -747,7 +747,7 @@ Renames a warp deformer. Warp and rotation deformers share their names.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_warp"` | yes |  |
+| `type` | `"rename_warp"` | no |  |
 
 ```json
 {"type":"rename_warp","name":"FaceWarp","new_name":"HeadWarp"}
@@ -761,7 +761,7 @@ Renames a rotation deformer.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_rotation"` | yes |  |
+| `type` | `"rename_rotation"` | no |  |
 
 ```json
 {"type":"rename_rotation","name":"HeadRotation","new_name":"Turn"}
@@ -775,7 +775,7 @@ Renames a glue.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_glue"` | yes |  |
+| `type` | `"rename_glue"` | no |  |
 
 ```json
 {"type":"rename_glue","name":"Seam","new_name":"Stitch"}
@@ -789,7 +789,7 @@ Moves a mesh to another part.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `part` | string | yes |  |
-| `type` | `"set_mesh_part"` | yes |  |
+| `type` | `"set_mesh_part"` | no |  |
 
 ```json
 {"type":"set_mesh_part","name":"Skin","part":"Head"}
@@ -803,7 +803,7 @@ Moves a deformer (warp or rotation) to another part.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `part` | string | yes |  |
-| `type` | `"set_deformer_part"` | yes |  |
+| `type` | `"set_deformer_part"` | no |  |
 
 ```json
 {"type":"set_deformer_part","name":"FaceWarp","part":"Head"}
@@ -817,7 +817,7 @@ Sets the parent part of a part (`null` for none); fails if it makes a cycle.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
-| `type` | `"set_part_parent"` | yes |  |
+| `type` | `"set_part_parent"` | no |  |
 
 ```json
 {"type":"set_part_parent","name":"Face","parent":"Body"}
@@ -833,7 +833,7 @@ Adds an empty motion (no curves). `duration` is in seconds.
 | `fps` | number | yes |  |
 | `looped` | boolean | no | `false` |
 | `name` | string | yes |  |
-| `type` | `"add_motion"` | yes |  |
+| `type` | `"add_motion"` | no |  |
 
 ```json
 {"type":"add_motion","name":"Idle","duration":2.0,"fps":30.0,"looped":true}
@@ -846,7 +846,7 @@ Removes a motion by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_motion"` | yes |  |
+| `type` | `"remove_motion"` | no |  |
 
 ```json
 {"type":"remove_motion","name":"Idle"}
@@ -860,7 +860,7 @@ Renames a motion.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_motion"` | yes |  |
+| `type` | `"rename_motion"` | no |  |
 
 ```json
 {"type":"rename_motion","name":"Idle","new_name":"Breathe"}
@@ -878,7 +878,7 @@ Sets the length, frame rate, loop flag and fades (seconds) of a motion.
 | `fps` | number | yes |  |
 | `looped` | boolean | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_motion_timing"` | yes |  |
+| `type` | `"set_motion_timing"` | no |  |
 
 ```json
 {"type":"set_motion_timing","name":"Idle","duration":3.0,"fps":30.0,"looped":false,"fade_in":0.5,"fade_out":0.5}
@@ -893,8 +893,8 @@ has a curve for the target.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `motion` | string | yes |  |
-| `target` | Command | yes |  |
-| `type` | `"add_motion_curve"` | yes |  |
+| `target` | MotionTarget | yes |  |
+| `type` | `"add_motion_curve"` | no |  |
 
 ```json
 {"type":"add_motion_curve","motion":"Idle","target":{"kind":"parameter","name":"ParamAngleX"}}
@@ -908,7 +908,7 @@ Removes a curve of a motion by its index.
 |---|---|---|---|
 | `curve` | integer | yes |  |
 | `motion` | string | yes |  |
-| `type` | `"remove_motion_curve"` | yes |  |
+| `type` | `"remove_motion_curve"` | no |  |
 
 ```json
 {"type":"remove_motion_curve","motion":"Idle","curve":0}
@@ -924,7 +924,7 @@ Overrides (or, with `null`, clears the override of) the fades of one curve.
 | `fade_in` | number or null | no | `null` |
 | `fade_out` | number or null | no | `null` |
 | `motion` | string | yes |  |
-| `type` | `"set_motion_curve_fade"` | yes |  |
+| `type` | `"set_motion_curve_fade"` | no |  |
 
 ```json
 {"type":"set_motion_curve_fade","motion":"Idle","curve":0,"fade_in":0.25,"fade_out":null}
@@ -940,9 +940,9 @@ previous key and its end.
 |---|---|---|---|
 | `curve` | integer | yes |  |
 | `motion` | string | yes |  |
-| `segments` | Command[] | yes |  |
+| `segments` | Segment[] | yes |  |
 | `start` | number[2] | yes |  |
-| `type` | `"set_motion_curve"` | yes |  |
+| `type` | `"set_motion_curve"` | no |  |
 
 ```json
 {"type":"set_motion_curve","motion":"Idle","curve":0,"start":[0.0,0.0],"segments":[{"linear":[1.0,10.0]},{"bezier":[[1.2,10.0],[1.8,0.0],[2.0,0.0]]}]}
@@ -957,7 +957,7 @@ Adds an expression with no items and the given fades (seconds).
 | `fade_in` | number | no | `0.0` |
 | `fade_out` | number | no | `0.0` |
 | `name` | string | yes |  |
-| `type` | `"add_expression"` | yes |  |
+| `type` | `"add_expression"` | no |  |
 
 ```json
 {"type":"add_expression","name":"Smile","fade_in":0.5,"fade_out":0.5}
@@ -970,7 +970,7 @@ Removes an expression by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_expression"` | yes |  |
+| `type` | `"remove_expression"` | no |  |
 
 ```json
 {"type":"remove_expression","name":"Smile"}
@@ -984,7 +984,7 @@ Renames an expression.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_expression"` | yes |  |
+| `type` | `"rename_expression"` | no |  |
 
 ```json
 {"type":"rename_expression","name":"Smile","new_name":"Grin"}
@@ -999,7 +999,7 @@ Sets the fades (seconds) of an expression.
 | `fade_in` | number | yes |  |
 | `fade_out` | number | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_expression_fade"` | yes |  |
+| `type` | `"set_expression_fade"` | no |  |
 
 ```json
 {"type":"set_expression_fade","name":"Smile","fade_in":1.0,"fade_out":1.0}
@@ -1012,10 +1012,10 @@ replaces the one for that parameter.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `blend` | Command | yes |  |
+| `blend` | ExpressionBlend | yes |  |
 | `expression` | string | yes |  |
 | `parameter` | string | yes |  |
-| `type` | `"set_expression_parameter"` | yes |  |
+| `type` | `"set_expression_parameter"` | no |  |
 | `value` | number | yes |  |
 
 ```json
@@ -1030,7 +1030,7 @@ Removes the item of an expression for a parameter.
 |---|---|---|---|
 | `expression` | string | yes |  |
 | `parameter` | string | yes |  |
-| `type` | `"remove_expression_parameter"` | yes |  |
+| `type` | `"remove_expression_parameter"` | no |  |
 
 ```json
 {"type":"remove_expression_parameter","expression":"Smile","parameter":"ParamMouthForm"}
@@ -1043,7 +1043,7 @@ Adds a pendulum group: a root and one particle, no inputs or outputs.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"add_pendulum"` | yes |  |
+| `type` | `"add_pendulum"` | no |  |
 
 ```json
 {"type":"add_pendulum","name":"Hair"}
@@ -1056,7 +1056,7 @@ Removes a pendulum group by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_pendulum"` | yes |  |
+| `type` | `"remove_pendulum"` | no |  |
 
 ```json
 {"type":"remove_pendulum","name":"Hair"}
@@ -1070,7 +1070,7 @@ Renames a pendulum group.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_pendulum"` | yes |  |
+| `type` | `"rename_pendulum"` | no |  |
 
 ```json
 {"type":"rename_pendulum","name":"Hair","new_name":"Tail"}
@@ -1083,13 +1083,13 @@ Particle 0 is the root; an output's `particle` indexes `particles`.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `angle_range` | Command | yes |  |
-| `inputs` | Command[] | yes |  |
+| `angle_range` | Range | yes |  |
+| `inputs` | PhysicsInputDef[] | yes |  |
 | `name` | string | yes |  |
-| `outputs` | Command[] | yes |  |
-| `particles` | Command[] | yes |  |
-| `position_range` | Command | yes |  |
-| `type` | `"set_pendulum"` | yes |  |
+| `outputs` | PhysicsOutputDef[] | yes |  |
+| `particles` | Particle[] | yes |  |
+| `position_range` | Range | yes |  |
+| `type` | `"set_pendulum"` | no |  |
 
 ```json
 {"type":"set_pendulum","name":"Hair","inputs":[{"parameter":"ParamAngleX","channel":"angle","weight":60.0,"reflect":false}],"outputs":[{"parameter":"ParamHairSway","channel":"angle","particle":1,"scale":1.0,"weight":100.0,"reflect":false}],"particles":[{"position":[0.0,0.0],"mobility":1.0,"delay":1.0,"acceleration":1.0,"radius":0.0},{"position":[0.0,10.0],"mobility":0.9,"delay":0.9,"acceleration":1.5,"radius":10.0}],"position_range":{"min":-10.0,"max":10.0,"default":0.0},"angle_range":{"min":-10.0,"max":10.0,"default":0.0}}
@@ -1102,7 +1102,7 @@ Adds a physics chain of three joints, no inputs or outputs.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"add_physics_chain"` | yes |  |
+| `type` | `"add_physics_chain"` | no |  |
 
 ```json
 {"type":"add_physics_chain","name":"Rope"}
@@ -1115,7 +1115,7 @@ Removes a physics chain by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_physics_chain"` | yes |  |
+| `type` | `"remove_physics_chain"` | no |  |
 
 ```json
 {"type":"remove_physics_chain","name":"Rope"}
@@ -1129,7 +1129,7 @@ Renames a physics chain.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_physics_chain"` | yes |  |
+| `type` | `"rename_physics_chain"` | no |  |
 
 ```json
 {"type":"rename_physics_chain","name":"Rope","new_name":"Cord"}
@@ -1142,11 +1142,11 @@ Replaces the joints, gravity, wind, inputs and outputs of a chain.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `gravity` | number[2] | yes |  |
-| `inputs` | Command[] | yes |  |
-| `joints` | Command[] | yes |  |
+| `inputs` | PhysicsInputDef[] | yes |  |
+| `joints` | ChainJoint[] | yes |  |
 | `name` | string | yes |  |
-| `outputs` | Command[] | yes |  |
-| `type` | `"set_physics_chain"` | yes |  |
+| `outputs` | PhysicsOutputDef[] | yes |  |
+| `type` | `"set_physics_chain"` | no |  |
 | `wind` | number[2] | yes |  |
 
 ```json
@@ -1163,7 +1163,7 @@ Sets the title, author, license and notes of the model.
 | `license` | string | no | `""` |
 | `notes` | string | no | `""` |
 | `title` | string | no | `""` |
-| `type` | `"set_model_info"` | yes |  |
+| `type` | `"set_model_info"` | no |  |
 
 ```json
 {"type":"set_model_info","title":"Demo","author":"Someone","license":"CC0","notes":""}
@@ -1177,7 +1177,7 @@ Adds a hit area: a name for the region a mesh covers.
 |---|---|---|---|
 | `mesh` | string | yes |  |
 | `name` | string | yes |  |
-| `type` | `"add_hit_area"` | yes |  |
+| `type` | `"add_hit_area"` | no |  |
 
 ```json
 {"type":"add_hit_area","name":"Head","mesh":"Skin"}
@@ -1190,7 +1190,7 @@ Removes a hit area by name.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_hit_area"` | yes |  |
+| `type` | `"remove_hit_area"` | no |  |
 
 ```json
 {"type":"remove_hit_area","name":"Head"}
@@ -1204,7 +1204,7 @@ Renames a hit area.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_hit_area"` | yes |  |
+| `type` | `"rename_hit_area"` | no |  |
 
 ```json
 {"type":"rename_hit_area","name":"Head","new_name":"Face"}
@@ -1218,7 +1218,7 @@ Points a hit area at another mesh.
 |---|---|---|---|
 | `mesh` | string | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_hit_area_mesh"` | yes |  |
+| `type` | `"set_hit_area_mesh"` | no |  |
 
 ```json
 {"type":"set_hit_area_mesh","name":"Head","mesh":"Skin"}
@@ -1231,8 +1231,8 @@ Names the parameter that plays a standard role; `None` clears the role.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `parameter` | string or null | no | `null` |
-| `role` | Command | yes |  |
-| `type` | `"set_standard_parameter"` | yes |  |
+| `role` | StandardRole | yes |  |
+| `type` | `"set_standard_parameter"` | no |  |
 
 ```json
 {"type":"set_standard_parameter","role":"angle_x","parameter":"ParamAngleX"}
@@ -1245,10 +1245,10 @@ the parent (to the mesh's parent deformer for a root).
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `base` | Command | yes |  |
+| `base` | BoneBase | yes |  |
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
-| `type` | `"add_bone"` | yes |  |
+| `type` | `"add_bone"` | no |  |
 
 ```json
 {"type":"add_bone","name":"Root","parent":null,"base":{"translation":[0.0,0.0],"rotation_degrees":0.0,"scale":[1.0,1.0]}}
@@ -1261,7 +1261,7 @@ Removes a bone by name; fails while a bone or a mesh refers to it.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `type` | `"remove_bone"` | yes |  |
+| `type` | `"remove_bone"` | no |  |
 
 ```json
 {"type":"remove_bone","name":"Root"}
@@ -1275,7 +1275,7 @@ Renames a bone.
 |---|---|---|---|
 | `name` | string | yes |  |
 | `new_name` | string | yes |  |
-| `type` | `"rename_bone"` | yes |  |
+| `type` | `"rename_bone"` | no |  |
 
 ```json
 {"type":"rename_bone","name":"Root","new_name":"Hip"}
@@ -1289,7 +1289,7 @@ Moves a bone under another bone, or to the top (`None`).
 |---|---|---|---|
 | `name` | string | yes |  |
 | `parent` | string or null | no | `null` |
-| `type` | `"set_bone_parent"` | yes |  |
+| `type` | `"set_bone_parent"` | no |  |
 
 ```json
 {"type":"set_bone_parent","name":"Arm","parent":"Root"}
@@ -1301,9 +1301,9 @@ Sets the base transform of a bone. Fails if it has keyforms.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `base` | Command | yes |  |
+| `base` | BoneBase | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_bone_base"` | yes |  |
+| `type` | `"set_bone_base"` | no |  |
 
 ```json
 {"type":"set_bone_base","name":"Arm","base":{"translation":[1.0,0.0],"rotation_degrees":15.0,"scale":[1.0,1.0]}}
@@ -1315,10 +1315,10 @@ Replaces one keyform of a bone (the key is one index per axis of its binding).
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `base` | Command | yes |  |
+| `base` | BoneBase | yes |  |
 | `key` | integer[] | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_bone_keyform"` | yes |  |
+| `type` | `"set_bone_keyform"` | no |  |
 
 ```json
 {"type":"set_bone_keyform","name":"Arm","key":[0],"base":{"translation":[1.0,0.0],"rotation_degrees":30.0,"scale":[1.0,1.0]}}
@@ -1333,9 +1333,9 @@ with the vertex). An empty list takes the skin off the mesh.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
-| `influences` | Command[][] | yes |  |
+| `influences` | BoneWeight[][] | yes |  |
 | `name` | string | yes |  |
-| `type` | `"set_mesh_influences"` | yes |  |
+| `type` | `"set_mesh_influences"` | no |  |
 
 ```json
 {"type":"set_mesh_influences","name":"Skin","influences":[[{"bone":"Arm","weight":1.0}]]}
@@ -1349,7 +1349,7 @@ of them is applied.
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `commands` | Command[] | yes |  |
-| `type` | `"batch"` | yes |  |
+| `type` | `"batch"` | no |  |
 
 ```json
 {"type":"batch","commands":[{"type":"add_parameter","name":"ParamAngleX","min":-30.0,"max":30.0,"default":0.0,"repeat":false},{"type":"add_part","name":"Face","parent":null}]}
@@ -1362,5 +1362,6 @@ These take no arguments.
 - `undo`: Reverts the last applied command or batch.
 - `redo`: Re-applies the last undone command.
 - `validate`: Checks the model; returns {ok, errors} (see Model::validate).
-- `get_model`: Summarizes the model: names and counts of its elements.
+- `get_model`: Summarizes the model: names and counts of all elements, textures, and settings.
 - `save`: Writes the model to the project; nothing is saved until this is called.
+- `inspect_element`: Returns details of one named element (parameter, part, mesh, warp, rotation, bone, glue, motion, expression, or driver).

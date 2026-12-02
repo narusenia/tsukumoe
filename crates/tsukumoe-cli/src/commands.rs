@@ -5,7 +5,9 @@
 //! from [`Command`]'s JSON Schema, so `tsukumoe commands`, the MCP `tools/list`
 //! and `docs/reference/commands.md` cannot drift from the type.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
+use std::sync::OnceLock;
 
 use schemars::schema_for;
 use serde_json::{Value, json};
@@ -19,14 +21,86 @@ use tsukumoe_core::playback::Segment;
 use tsukumoe_core::rig::{BlendMode, GlueNode};
 use tsukumoe_core::settings::StandardRole;
 
+/// Cached tool list built once per process.
+pub fn command_tools_cached() -> &'static [Value] {
+    static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();
+    TOOLS.get_or_init(build_command_tools)
+}
+
+/// Fast O(1) check whether `name` is one of the generated edit command tools.
+pub fn is_command_tool(name: &str) -> bool {
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        command_tools_cached()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect()
+    });
+    names.contains(name)
+}
+
 /// One tool per `Command` variant, as `{name, description, inputSchema}`.
 /// The name is the variant's `type`; the schema is that variant's.
 pub fn command_tools() -> Vec<Value> {
+    command_tools_cached().to_vec()
+}
+
+fn collect_refs(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(r) = map.get("$ref").and_then(Value::as_str)
+                && let Some(name) = r.strip_prefix("#/$defs/")
+            {
+                out.insert(name.to_owned());
+            }
+            for (k, v) in map {
+                if k != "$defs" {
+                    collect_refs(v, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for v in items {
+                collect_refs(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prune_defs(
+    schema: &Value,
+    all_defs: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut needed = BTreeSet::new();
+    collect_refs(schema, &mut needed);
+    let mut kept = serde_json::Map::new();
+    let mut queue: Vec<String> = needed.into_iter().collect();
+    while let Some(name) = queue.pop() {
+        if kept.contains_key(&name) {
+            continue;
+        }
+        if let Some(def) = all_defs.get(&name) {
+            let mut sub = BTreeSet::new();
+            collect_refs(def, &mut sub);
+            for s in sub {
+                if !kept.contains_key(&s) {
+                    queue.push(s);
+                }
+            }
+            kept.insert(name, def.clone());
+        }
+    }
+    kept
+}
+
+fn build_command_tools() -> Vec<Value> {
     let mut root = serde_json::to_value(schema_for!(Command)).expect("schema is JSON");
     let variants = root["oneOf"].take();
     let variants = variants.as_array().expect("Command is an enum");
     // Definitions the variants share (a type used by two variants is not inlined).
     let defs = root["$defs"].as_object().cloned().unwrap_or_default();
+    let whole_command = command_schema();
     variants
         .iter()
         .map(|variant| {
@@ -39,16 +113,22 @@ pub fn command_tools() -> Vec<Value> {
                 .as_object_mut()
                 .and_then(|o| o.remove("description"))
                 .unwrap_or_default();
+            // MCP callers supply tool arguments without repeating `"type"`,
+            // which the server injects; keeping `properties.type.const` while
+            // dropping `"type"` from `required` satisfies both JSON Command
+            // validation and strict MCP argument validators.
+            if let Some(req) = schema.get_mut("required").and_then(Value::as_array_mut) {
+                req.retain(|v| v.as_str() != Some("type"));
+            }
             // Batch refers to the whole enum (`$ref: "#"`), which a lone
             // variant schema does not contain.
+            let mut pool = defs.clone();
             if retarget(&mut schema) {
-                schema["$defs"] = json!({ "Command": command_schema() });
+                pool.insert("Command".into(), whole_command.clone());
             }
-            if schema.to_string().contains("#/$defs/") {
-                let own = schema["$defs"].as_object().cloned().unwrap_or_default();
-                let all: serde_json::Map<String, Value> =
-                    defs.clone().into_iter().chain(own).collect();
-                schema["$defs"] = Value::Object(all);
+            let reachable = prune_defs(&schema, &pool);
+            if !reachable.is_empty() {
+                schema["$defs"] = Value::Object(reachable);
             }
             json!({ "name": name, "description": description, "inputSchema": schema })
         })
@@ -80,10 +160,10 @@ fn retarget(value: &mut Value) -> bool {
     }
 }
 
-/// Tools of an MCP session that are not commands (they take no arguments).
+/// Tools of an MCP session that are not commands.
 pub fn session_tools() -> Vec<Value> {
-    let none = json!({ "type": "object", "properties": {} });
-    [
+    let none = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    let mut tools: Vec<Value> = [
         ("undo", "Reverts the last applied command or batch."),
         ("redo", "Re-applies the last undone command."),
         (
@@ -92,7 +172,7 @@ pub fn session_tools() -> Vec<Value> {
         ),
         (
             "get_model",
-            "Summarizes the model: names and counts of its elements.",
+            "Summarizes the model: names and counts of all elements, textures, and settings.",
         ),
         (
             "save",
@@ -100,8 +180,27 @@ pub fn session_tools() -> Vec<Value> {
         ),
     ]
     .into_iter()
-    .map(|(name, description)| json!({ "name": name, "description": description, "inputSchema": none }))
-    .collect()
+    .map(|(name, description)| {
+        json!({ "name": name, "description": description, "inputSchema": none })
+    })
+    .collect();
+    tools.push(json!({
+        "name": "inspect_element",
+        "description": "Returns details of one named element (parameter, part, mesh, warp, rotation, bone, glue, motion, expression, or driver).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["parameter", "part", "mesh", "warp", "rotation", "bone", "glue", "motion", "expression", "driver"]
+                },
+                "name": { "type": "string" }
+            },
+            "required": ["kind", "name"],
+            "additionalProperties": false
+        }
+    }));
+    tools
 }
 
 /// A command of each variant (a test checks that none is missing).
@@ -773,8 +872,8 @@ pub fn reference() -> String {
 
 /// A short type name for an argument table.
 fn type_name(schema: &Value) -> String {
-    if schema.get("$ref").is_some() {
-        return "Command".into();
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        return r.strip_prefix("#/$defs/").unwrap_or("Command").to_owned();
     }
     if let Some(constant) = schema.get("const") {
         return format!("`{constant}`");

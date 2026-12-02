@@ -288,6 +288,25 @@ fn an_oversized_line_is_rejected_and_the_next_one_served() {
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0]["error"]["code"], -32600);
     assert_eq!(lines[1]["id"], 7);
+
+    // Exactly MAX_MESSAGE_BYTES payload + '\n' (1 byte over when counting '\n'):
+    // the newline was already consumed, so the next ping request MUST NOT be swallowed!
+    let mut exact = vec![b' '; MAX_MESSAGE_BYTES - 2];
+    exact.extend_from_slice(b"{}");
+    exact.push(b'\n');
+    exact.extend_from_slice(request(8, "ping", Value::Null).to_string().as_bytes());
+    exact.push(b'\n');
+    let mut output2 = Vec::new();
+    serve(Cursor::new(exact), &mut output2, &mut s).unwrap();
+    let lines2: Vec<Value> = output2
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).unwrap())
+        .collect();
+    assert!(
+        lines2.iter().any(|l| l["id"] == 8),
+        "follow-up ping after MAX_MESSAGE_BYTES line was swallowed: {lines2:?}"
+    );
 }
 
 #[test]
