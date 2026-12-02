@@ -17,8 +17,10 @@ for variant in simd nosimd; do
   out="$pkg/src/wasm/$variant"
   wasm-bindgen --target web --out-dir "$out" --out-name tsukumoe \
     "target/web-$variant/wasm32-unknown-unknown/wasm/tsukumoe_wasm.wasm"
-  wasm-opt -Oz --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int \
-    --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue \
+  opt_flags=(--enable-bulk-memory --enable-nontrapping-float-to-int \
+    --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue)
+  [ "$variant" = simd ] && opt_flags=(--enable-simd "${opt_flags[@]}")
+  wasm-opt -Oz "${opt_flags[@]}" \
     "$out/tsukumoe_bg.wasm" -o "$out/tsukumoe_bg.wasm.opt"
   mv "$out/tsukumoe_bg.wasm.opt" "$out/tsukumoe_bg.wasm"
 done

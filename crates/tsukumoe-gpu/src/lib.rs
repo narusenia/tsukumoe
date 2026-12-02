@@ -4,9 +4,11 @@
 //! The wgpu reference renderer: a draw list in, an image out. The rules it
 //! follows are in `docs/specifications/rendering.md`.
 
+#[cfg(feature = "headless")]
 mod headless;
 mod renderer;
 
+#[cfg(feature = "headless")]
 pub use headless::{Diff, Headless, Image};
 pub use renderer::{DrawOptions, OUTPUT_FORMAT, Renderer, Texture};
 
@@ -57,18 +59,21 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
             .ok_or_else(|| Error::BadPng("too large".into()))?
     ];
     let info = reader.next_frame(&mut buf).map_err(bad)?;
-    let data = &buf[..info.buffer_size()];
+    let len = info.buffer_size();
     let rgba = match info.color_type {
-        png::ColorType::Rgba => data.to_vec(),
-        png::ColorType::Rgb => data
+        png::ColorType::Rgba => {
+            buf.truncate(len);
+            buf
+        }
+        png::ColorType::Rgb => buf[..len]
             .chunks(3)
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect(),
-        png::ColorType::GrayscaleAlpha => data
+        png::ColorType::GrayscaleAlpha => buf[..len]
             .chunks(2)
             .flat_map(|p| [p[0], p[0], p[0], p[1]])
             .collect(),
-        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Grayscale => buf[..len].iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => {
             return Err(Error::BadPng("indexed color was not expanded".into()));
         }

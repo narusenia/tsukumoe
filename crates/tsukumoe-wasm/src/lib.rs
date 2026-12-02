@@ -29,11 +29,22 @@ fn now() -> f64 {
         .map_or(0.0, |p| p.now())
 }
 
-/// Resolves on the next task, so the browser can run GPU callbacks.
+/// Resolves on the next task so the browser/Worker can run GPU callbacks.
+/// Works on both `Window` and `WorkerGlobalScope` (never hangs without `window`).
 async fn yield_task() {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback(&resolve);
+        } else {
+            let global = js_sys::global();
+            let scheduled = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
+                .ok()
+                .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+                .and_then(|f| f.call2(&global, &resolve, &JsValue::from_f64(0.0)).ok())
+                .is_some();
+            if !scheduled {
+                let _ = resolve.call0(&JsValue::UNDEFINED);
+            }
         }
     });
     let _ = JsFuture::from(promise).await;
@@ -218,13 +229,6 @@ impl Screen {
             "webgl2" => Choice::WebGl2,
             other => return Err(err(format!("unknown backend {other:?}"))),
         };
-        let t0 = now();
-        let textures = (0..model.texture_count())
-            .map(|i| Texture::from_png(&model.texture_png(i).unwrap_or_default()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        let t_decode = now() - t0;
-
         let gpu = match choice {
             Choice::WebGl2 => open_webgl2(&canvas).await?,
             Choice::WebGpu => open_webgpu(&canvas).await?,
@@ -243,12 +247,21 @@ impl Screen {
         } = gpu;
         surface.configure(&device, &config);
 
+        let t0 = now();
+        let textures = model
+            .pngs
+            .iter()
+            .map(|png| Texture::from_png(png))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        let t_decode = now() - t0;
+
         let t = now();
         let mut renderer = Renderer::new_with_format(&device, config.format);
         let t_renderer = now() - t;
         let t = now();
         renderer
-            .set_textures(&device, &queue, &textures)
+            .set_textures_owned(&device, &queue, textures)
             .map_err(err)?;
         let t_textures = now() - t;
 

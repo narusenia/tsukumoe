@@ -222,6 +222,13 @@ impl MotionPlayer {
         }
     }
 
+    /// Fades out motions on every layer.
+    pub fn stop_all(&mut self) {
+        for layer in 0..self.layers.len() {
+            self.stop(layer);
+        }
+    }
+
     /// Whether `layer` has a motion that has not been told to stop or ended.
     pub fn is_playing(&self, pb: &PlaybackData, layer: usize) -> bool {
         self.layers

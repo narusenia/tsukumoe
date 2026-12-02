@@ -594,8 +594,49 @@ fn what_the_runtime_returns_follows_the_lifetime_rules() {
 }
 
 #[test]
-fn the_version_is_one_one() {
-    assert_eq!(tsukumoe_abi_version(), (1 << 16) | 1);
+fn the_version_is_one_two() {
+    assert_eq!(tsukumoe_abi_version(), (1 << 16) | 2);
+}
+
+#[test]
+fn abi_1_2_queries_and_bulk_controls_work() {
+    let bytes = rich_model();
+    let h = Handle::load(&bytes);
+    let mut info = TsukumoeModelInfo {
+        title: std::ptr::null(),
+        author: std::ptr::null(),
+        license: std::ptr::null(),
+        notes: std::ptr::null(),
+    };
+    assert_eq!(
+        unsafe { tsukumoe_runtime_model_info(h.0, &mut info) },
+        TsukumoeStatus::Ok
+    );
+    assert!(!info.title.is_null());
+    let mut hit_count = 99u32;
+    assert_eq!(
+        unsafe { tsukumoe_runtime_hit_area_count(h.0, &mut hit_count) },
+        TsukumoeStatus::Ok
+    );
+    assert_eq!(hit_count, 0);
+    let mut active = true;
+    assert_eq!(
+        unsafe { tsukumoe_runtime_is_expression_active(h.0, c"Smile".as_ptr(), &mut active) },
+        TsukumoeStatus::Ok
+    );
+    assert!(!active);
+    assert_eq!(
+        unsafe { tsukumoe_runtime_reset_physics(h.0) },
+        TsukumoeStatus::Ok
+    );
+    assert_eq!(
+        unsafe { tsukumoe_runtime_stop_all_motions(h.0) },
+        TsukumoeStatus::Ok
+    );
+    assert_eq!(
+        unsafe { tsukumoe_runtime_stop_all_expressions(h.0) },
+        TsukumoeStatus::Ok
+    );
 }
 
 #[test]

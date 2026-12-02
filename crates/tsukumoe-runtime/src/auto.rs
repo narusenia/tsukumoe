@@ -148,46 +148,69 @@ impl Auto {
         config: &AutoConfig,
         index: impl Fn(&str) -> Option<usize>,
     ) -> Result<Self, Error> {
-        let find = |name: &str| index(name).ok_or_else(|| Error::UnknownParameter(name.into()));
         let mut auto = Self::default();
-        if let Some(b) = &config.blink {
-            let ok = b.interval.is_finite()
-                && b.interval >= 0.001
-                && time_ok(b.close_time)
-                && time_ok(b.closed_time)
-                && time_ok(b.open_time);
-            if !ok {
-                return Err(Error::BadAutoValue("blink times"));
-            }
-            let mut blink = Blink {
-                left: find(&b.left_eye)?,
-                right: find(&b.right_eye)?,
-                interval: f64::from(b.interval),
-                close: f64::from(b.close_time),
-                closed: f64::from(b.closed_time),
-                open: f64::from(b.open_time),
-                rng: Rng::new(b.seed),
-                start: 0.0,
-            };
-            blink.start = blink.gap();
-            auto.blink = Some(blink);
-        }
-        if let Some(b) = &config.breath {
-            let ok = b.cycle.is_finite()
-                && b.cycle > 0.0
-                && b.amplitude.is_finite()
-                && b.offset.is_finite();
-            if !ok {
-                return Err(Error::BadAutoValue("breath cycle, amplitude or offset"));
-            }
-            auto.breath = Some(Breath {
-                parameter: find(&b.parameter)?,
-                cycle: f64::from(b.cycle),
-                amplitude: f64::from(b.amplitude),
-                offset: f64::from(b.offset),
-            });
-        }
+        auto.set_blink(config.blink.as_ref(), &index)?;
+        auto.set_breath(config.breath.as_ref(), &index)?;
         Ok(auto)
+    }
+
+    /// Replaces only blinking without resetting the breathing phase.
+    pub fn set_blink(
+        &mut self,
+        config: Option<&BlinkConfig>,
+        index: impl Fn(&str) -> Option<usize>,
+    ) -> Result<(), Error> {
+        let Some(b) = config else {
+            self.blink = None;
+            return Ok(());
+        };
+        let find = |name: &str| index(name).ok_or_else(|| Error::UnknownParameter(name.into()));
+        let ok = b.interval.is_finite()
+            && b.interval >= 0.001
+            && time_ok(b.close_time)
+            && time_ok(b.closed_time)
+            && time_ok(b.open_time);
+        if !ok {
+            return Err(Error::BadAutoValue("blink times"));
+        }
+        let mut blink = Blink {
+            left: find(&b.left_eye)?,
+            right: find(&b.right_eye)?,
+            interval: f64::from(b.interval),
+            close: f64::from(b.close_time),
+            closed: f64::from(b.closed_time),
+            open: f64::from(b.open_time),
+            rng: Rng::new(b.seed),
+            start: 0.0,
+        };
+        blink.start = self.time + blink.gap();
+        self.blink = Some(blink);
+        Ok(())
+    }
+
+    /// Replaces only breathing without resetting the blinking schedule.
+    pub fn set_breath(
+        &mut self,
+        config: Option<&BreathConfig>,
+        index: impl Fn(&str) -> Option<usize>,
+    ) -> Result<(), Error> {
+        let Some(b) = config else {
+            self.breath = None;
+            return Ok(());
+        };
+        let find = |name: &str| index(name).ok_or_else(|| Error::UnknownParameter(name.into()));
+        let ok =
+            b.cycle.is_finite() && b.cycle > 0.0 && b.amplitude.is_finite() && b.offset.is_finite();
+        if !ok {
+            return Err(Error::BadAutoValue("breath cycle, amplitude or offset"));
+        }
+        self.breath = Some(Breath {
+            parameter: find(&b.parameter)?,
+            cycle: f64::from(b.cycle),
+            amplitude: f64::from(b.amplitude),
+            offset: f64::from(b.offset),
+        });
+        Ok(())
     }
 
     /// Moves time by `dt` seconds and writes into `work`. Writes nothing

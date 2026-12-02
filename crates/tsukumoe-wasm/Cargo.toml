@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 tsukumoe-core = { workspace = true, default-features = false }
 tsukumoe-runtime.workspace = true
-tsukumoe-gpu.workspace = true
+tsukumoe-gpu = { workspace = true, default-features = false }
 
 # Everything below is for wasm32 only; the crate is empty on other targets so
 # that `cargo build --workspace` still works.

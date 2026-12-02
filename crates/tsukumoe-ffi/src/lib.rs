@@ -17,13 +17,15 @@ use std::ffi::{CStr, CString, c_char};
 
 use guard::{Failure, fail, guard};
 use tsukumoe_core::tmod::{AlignedBuf, Tmod};
-use tsukumoe_runtime::{AutoConfig, BlinkConfig, BreathConfig, MAX_LAYERS, Priority, Runtime};
+use tsukumoe_runtime::{
+    AutoConfig, BlinkConfig, BreathConfig, MAX_LAYERS, Priority, Runtime, StandardRole,
+};
 
 pub use guard::{TsukumoeStatus, tsukumoe_last_error_message};
 
 /// Incompatible changes raise the major version, additions the minor one.
 pub const TSUKUMOE_ABI_MAJOR: u32 = 1;
-pub const TSUKUMOE_ABI_MINOR: u32 = 1;
+pub const TSUKUMOE_ABI_MINOR: u32 = 2;
 
 /// `(major << 16) | minor` of the ABI the library implements.
 #[unsafe(no_mangle)]
@@ -132,6 +134,35 @@ pub struct TsukumoeDrawBuffers {
     pub index_count: u32,
 }
 
+/// Model metadata strings. Valid until `tsukumoe_runtime_destroy`.
+#[repr(C)]
+pub struct TsukumoeModelInfo {
+    pub title: *const c_char,
+    pub author: *const c_char,
+    pub license: *const c_char,
+    pub notes: *const c_char,
+}
+
+/// Standard parameter role codes (same numbering as `.tmod`).
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TsukumoeStandardRole {
+    AngleX = 0,
+    AngleY = 1,
+    AngleZ = 2,
+    BodyAngleX = 3,
+    BodyAngleY = 4,
+    BodyAngleZ = 5,
+    EyeLOpen = 6,
+    EyeROpen = 7,
+    EyeBallX = 8,
+    EyeBallY = 9,
+    MouthOpen = 10,
+    MouthForm = 11,
+    BrowLY = 12,
+    BrowRY = 13,
+}
+
 /// A loaded model with its playback state. Opaque.
 pub struct TsukumoeRuntime {
     rt: Runtime<'static>,
@@ -140,13 +171,22 @@ pub struct TsukumoeRuntime {
     mesh_names: Vec<CString>,
     motion_names: Vec<CString>,
     expression_names: Vec<CString>,
+    hit_area_names: Vec<CString>,
+    model_info: [CString; 4],
+}
+
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<TsukumoeRuntime>();
+};
+
+fn cstring(s: &str) -> CString {
+    CString::new(s.replace('\0', "\u{FFFD}")).unwrap_or_default()
 }
 
 fn cstrings<'a>(names: impl Iterator<Item = &'a str>) -> Vec<CString> {
     // An interior NUL would cut a name; none is expected.
-    names
-        .map(|n| CString::new(n.replace('\0', "\u{FFFD}")).unwrap_or_default())
-        .collect()
+    names.map(cstring).collect()
 }
 
 impl TsukumoeRuntime {
@@ -158,12 +198,21 @@ impl TsukumoeRuntime {
             .collect();
         let rt = Runtime::new(tmod.model.into_owned(), tmod.playback.into_owned())?;
         let (model, pb) = (rt.model(), rt.playback());
+        let info = model.model_info();
+        let model_info = [
+            cstring(info.title),
+            cstring(info.author),
+            cstring(info.license),
+            cstring(info.notes),
+        ];
         Ok(Self {
             textures,
             parameter_names: cstrings((0..model.parameters.len()).map(|i| model.parameter_name(i))),
             mesh_names: cstrings((0..model.meshes.len()).map(|i| model.mesh_name(i))),
             motion_names: cstrings((0..pb.motions.len()).map(|i| pb.motion_name(i))),
             expression_names: cstrings((0..pb.expressions.len()).map(|i| pb.expression_name(i))),
+            hit_area_names: cstrings(rt.hit_areas()),
+            model_info,
             rt,
         })
     }
@@ -697,6 +746,169 @@ pub unsafe extern "C" fn tsukumoe_runtime_texture(
         let t = &r.textures[index(idx, r.textures.len(), "texture")?];
         *out_data = t.as_ptr();
         *out_len = count(t.len());
+        Ok(())
+    })
+}
+
+/// Model metadata strings (title, author, license, notes). Pointers are valid
+/// until `tsukumoe_runtime_destroy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_model_info(
+    runtime: *const TsukumoeRuntime,
+    out: *mut TsukumoeModelInfo,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let out = unsafe { outp(out, "out")? };
+        *out = TsukumoeModelInfo {
+            title: r.model_info[0].as_ptr(),
+            author: r.model_info[1].as_ptr(),
+            license: r.model_info[2].as_ptr(),
+            notes: r.model_info[3].as_ptr(),
+        };
+        Ok(())
+    })
+}
+
+/// Parameter index assigned to `role`, or `NotFound` when unassigned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_standard_parameter(
+    runtime: *const TsukumoeRuntime,
+    role: i32,
+    out: *mut u32,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let out = unsafe { outp(out, "out")? };
+        let role = u8::try_from(role)
+            .ok()
+            .and_then(StandardRole::from_u8)
+            .ok_or_else(|| fail(TsukumoeStatus::OutOfRange, "unknown standard role"))?;
+        let i =
+            r.rt.standard_parameter(role)
+                .ok_or_else(|| fail(TsukumoeStatus::NotFound, "standard role not assigned"))?;
+        *out = count(i);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_hit_area_count(
+    runtime: *const TsukumoeRuntime,
+    out: *mut u32,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        *unsafe { outp(out, "out")? } = count(r.hit_area_names.len());
+        Ok(())
+    })
+}
+
+/// Name of hit area `idx`, valid until `tsukumoe_runtime_destroy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_hit_area_name(
+    runtime: *const TsukumoeRuntime,
+    idx: u32,
+    out: *mut *const c_char,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let out = unsafe { outp(out, "out")? };
+        *out = r.hit_area_names[index(idx, r.hit_area_names.len(), "hit area")?].as_ptr();
+        Ok(())
+    })
+}
+
+/// Writes the indices (into `hit_area_name`) of hit areas covering `(x, y)` in
+/// drawing space into `out_indices[..capacity]`, and stores the total match
+/// count in `*out_count`. `out_indices` may be NULL when `capacity == 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_hit_test(
+    runtime: *const TsukumoeRuntime,
+    x: f32,
+    y: f32,
+    out_indices: *mut u32,
+    capacity: u32,
+    out_count: *mut u32,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let out_count = unsafe { outp(out_count, "out_count")? };
+        if capacity > 0 && out_indices.is_null() {
+            return Err(fail(TsukumoeStatus::NullArgument, "out_indices is NULL"));
+        }
+        let hits = r.rt.hit_test(x, y);
+        let mut total = 0u32;
+        for (i, area) in r.rt.hit_areas().enumerate() {
+            if hits.contains(&area) {
+                if total < capacity {
+                    unsafe { *out_indices.add(total as usize) = count(i) };
+                }
+                total = total.saturating_add(1);
+            }
+        }
+        *out_count = total;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_is_expression_active(
+    runtime: *const TsukumoeRuntime,
+    name: *const c_char,
+    out: *mut bool,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let name = unsafe { text(name, "name")? };
+        *unsafe { outp(out, "out")? } = r.rt.is_expression_active(name);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_expression_weight(
+    runtime: *const TsukumoeRuntime,
+    name: *const c_char,
+    out: *mut f32,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let name = unsafe { text(name, "name")? };
+        *unsafe { outp(out, "out")? } = r.rt.expression_weight(name);
+        Ok(())
+    })
+}
+
+/// Resets the physics simulation state back to its rest pose.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_reset_physics(
+    runtime: *mut TsukumoeRuntime,
+) -> TsukumoeStatus {
+    guard(|| {
+        unsafe { handle_mut(runtime)? }.rt.reset_physics();
+        Ok(())
+    })
+}
+
+/// Fades out motions on every layer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_stop_all_motions(
+    runtime: *mut TsukumoeRuntime,
+) -> TsukumoeStatus {
+    guard(|| {
+        unsafe { handle_mut(runtime)? }.rt.stop_all_motions();
+        Ok(())
+    })
+}
+
+/// Fades out every active expression.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_stop_all_expressions(
+    runtime: *mut TsukumoeRuntime,
+) -> TsukumoeStatus {
+    guard(|| {
+        unsafe { handle_mut(runtime)? }.rt.stop_all_expressions();
         Ok(())
     })
 }

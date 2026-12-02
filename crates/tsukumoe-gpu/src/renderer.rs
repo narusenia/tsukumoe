@@ -342,62 +342,79 @@ impl Renderer {
         queue: &wgpu::Queue,
         textures: &[Texture],
     ) -> Result<(), Error> {
+        let mut scratch = Vec::new();
         let mut bound = Vec::with_capacity(textures.len());
         for t in textures {
-            let expected = (t.width as usize)
-                .checked_mul(t.height as usize)
-                .and_then(|n| n.checked_mul(4));
-            if expected != Some(t.rgba.len()) || t.width == 0 || t.height == 0 {
-                return Err(Error::BadTexture {
-                    width: t.width,
-                    height: t.height,
-                    len: t.rgba.len(),
-                });
-            }
-            let mut data = t.rgba.clone();
-            for px in data.as_chunks_mut::<4>().0 {
-                let a = u32::from(px[3]);
-                for c in &mut px[..3] {
-                    *c = ((u32::from(*c) * a + 127) / 255) as u8;
-                }
-            }
-            let texture = device.create_texture_with_data(
-                queue,
-                &wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: t.width,
-                        height: t.height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                &data,
-            );
-            let view = texture.create_view(&Default::default());
-            bound.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            }));
+            validate_texture(t)?;
+            scratch.clear();
+            scratch.extend_from_slice(&t.rgba);
+            premultiply_rgba_in_place(&mut scratch);
+            bound.push(self.upload_premultiplied(device, queue, t.width, t.height, &scratch));
         }
         self.textures = bound;
         Ok(())
+    }
+
+    /// Like [`Renderer::set_textures`], but takes ownership of `textures` and
+    /// premultiplies each pixel buffer in place without an extra allocation.
+    pub fn set_textures_owned(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut textures: Vec<Texture>,
+    ) -> Result<(), Error> {
+        let mut bound = Vec::with_capacity(textures.len());
+        for t in &mut textures {
+            validate_texture(t)?;
+            premultiply_rgba_in_place(&mut t.rgba);
+            bound.push(self.upload_premultiplied(device, queue, t.width, t.height, &t.rgba));
+        }
+        self.textures = bound;
+        Ok(())
+    }
+
+    fn upload_premultiplied(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> wgpu::BindGroup {
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            data,
+        );
+        let view = texture.create_view(&Default::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
     }
 
     /// Clears `target` and draws `list` into it. `view` is
@@ -738,5 +755,28 @@ impl Renderer {
             }],
         });
         self.mask = Some(Mask { size, view, bind });
+    }
+}
+
+fn validate_texture(t: &Texture) -> Result<(), Error> {
+    let expected = (t.width as usize)
+        .checked_mul(t.height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if expected != Some(t.rgba.len()) || t.width == 0 || t.height == 0 {
+        return Err(Error::BadTexture {
+            width: t.width,
+            height: t.height,
+            len: t.rgba.len(),
+        });
+    }
+    Ok(())
+}
+
+fn premultiply_rgba_in_place(data: &mut [u8]) {
+    for px in data.as_chunks_mut::<4>().0 {
+        let a = u32::from(px[3]);
+        for c in &mut px[..3] {
+            *c = ((u32::from(*c) * a + 127) / 255) as u8;
+        }
     }
 }

@@ -51,17 +51,53 @@ fn bezier(p0: [f32; 2], s: &SegmentDef, t: f32) -> f32 {
         let v = 1.0 - u;
         v * v * v * c[0] + 3.0 * v * v * u * c[1] + 3.0 * v * u * u * c[2] + u * u * u * c[3]
     };
-    // The time axis is monotonic, so bisection finds the parameter.
+    let deriv = |c: [f32; 4], u: f32| {
+        let v = 1.0 - u;
+        3.0 * v * v * (c[1] - c[0]) + 6.0 * v * u * (c[2] - c[1]) + 3.0 * u * u * (c[3] - c[2])
+    };
+    let span = times[3] - times[0];
+    let mut u = if span > 0.0 {
+        ((t - times[0]) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let mid = 0.5 * (lo + hi);
-        if cubic(times, mid) < t {
-            lo = mid;
-        } else {
-            hi = mid;
+    // Newton-Raphson with bracketed bisection fallback: ~3 iterations on smooth curves.
+    let eps = span.abs().max(1.0) * 1e-6;
+    let mut converged = false;
+    for _ in 0..8 {
+        let err = cubic(times, u) - t;
+        if err.abs() <= eps {
+            converged = true;
+            break;
         }
+        if err < 0.0 {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        let d = deriv(times, u);
+        if d.abs() > 1e-7 {
+            let next = u - err / d;
+            if next > lo && next < hi {
+                u = next;
+                continue;
+            }
+        }
+        u = 0.5 * (lo + hi);
     }
-    cubic(values, 0.5 * (lo + hi))
+    if !converged {
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if cubic(times, mid) < t {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        u = 0.5 * (lo + hi);
+    }
+    cubic(values, u)
 }
 
 #[cfg(test)]

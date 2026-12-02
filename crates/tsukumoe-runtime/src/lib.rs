@@ -261,6 +261,11 @@ impl Runtime<'_> {
         self.motions.stop(layer);
     }
 
+    /// Fades out motions on every layer.
+    pub fn stop_all_motions(&mut self) {
+        self.motions.stop_all();
+    }
+
     /// Whether `layer` has a motion that is still going.
     pub fn is_playing(&self, layer: usize) -> bool {
         self.motions.is_playing(&self.playback, layer)
@@ -286,11 +291,47 @@ impl Runtime<'_> {
         Ok(())
     }
 
+    /// Fades out every active expression.
+    pub fn stop_all_expressions(&mut self) {
+        self.expressions.stop_all();
+    }
+
+    /// Whether expression `name` is currently active (fading in, held, or fading out).
+    pub fn is_expression_active(&self, name: &str) -> bool {
+        self.playback
+            .expression_index(name)
+            .is_some_and(|i| self.expressions.is_active(i))
+    }
+
+    /// Current blend weight (0..=1) of expression `name`, or 0 when inactive/unknown.
+    pub fn expression_weight(&self, name: &str) -> f32 {
+        self.playback
+            .expression_index(name)
+            .map_or(0.0, |i| self.expressions.weight(i) as f32)
+    }
+
+    /// Resets the physics simulation state back to its rest pose.
+    pub fn reset_physics(&mut self) {
+        self.frame.reset_physics(&self.model);
+    }
+
     /// Replaces the automatic motion; its clock starts again. An
     /// `AutoConfig::default()` turns it off. On an error nothing changes.
     pub fn set_auto(&mut self, config: &AutoConfig) -> Result<(), Error> {
         self.auto = auto::Auto::configure(config, |n| self.model.parameter_index(n))?;
         Ok(())
+    }
+
+    /// Replaces only automatic blinking without resetting breathing.
+    pub fn set_blink(&mut self, config: Option<&BlinkConfig>) -> Result<(), Error> {
+        self.auto
+            .set_blink(config, |n| self.model.parameter_index(n))
+    }
+
+    /// Replaces only automatic breathing without resetting blinking.
+    pub fn set_breath(&mut self, config: Option<&BreathConfig>) -> Result<(), Error> {
+        self.auto
+            .set_breath(config, |n| self.model.parameter_index(n))
     }
 
     /// Advances everything by `dt` seconds (negative and non-finite count as

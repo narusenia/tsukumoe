@@ -46,6 +46,13 @@ impl ExpressionPlayer {
         }
     }
 
+    /// Fades every active expression out.
+    pub fn stop_all(&mut self) {
+        for a in &mut self.active {
+            a.fading_in = false;
+        }
+    }
+
     pub fn is_active(&self, expression: usize) -> bool {
         self.active.iter().any(|a| a.expression == expression)
     }

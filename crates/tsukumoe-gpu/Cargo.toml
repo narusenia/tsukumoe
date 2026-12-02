@@ -7,11 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["headless"]
+headless = ["dep:pollster"]
+
 [dependencies]
 tsukumoe-core = { workspace = true, default-features = false }
 wgpu.workspace = true
 bytemuck.workspace = true
-pollster.workspace = true
+pollster = { workspace = true, optional = true }
 png.workspace = true
 
 [dev-dependencies]

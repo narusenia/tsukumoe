@@ -16,7 +16,7 @@
 // Incompatible changes raise the major version, additions the minor one.
 #define TSUKUMOE_ABI_MAJOR 1
 
-#define TSUKUMOE_ABI_MINOR 1
+#define TSUKUMOE_ABI_MINOR 2
 
 // `TsukumoeAutoConfig::flags`: run the blink / the breath.
 #define TSUKUMOE_AUTO_BLINK 1
@@ -164,6 +164,14 @@ typedef struct TsukumoeDrawable {
   bool style_changed;
 } TsukumoeDrawable;
 
+// Model metadata strings. Valid until `tsukumoe_runtime_destroy`.
+typedef struct TsukumoeModelInfo {
+  const char *title;
+  const char *author;
+  const char *license;
+  const char *notes;
+} TsukumoeModelInfo;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -277,6 +285,51 @@ TsukumoeStatus tsukumoe_runtime_texture(const struct TsukumoeRuntime *runtime,
                                         uint32_t idx,
                                         const uint8_t **out_data,
                                         uint32_t *out_len);
+
+// Model metadata strings (title, author, license, notes). Pointers are valid
+// until `tsukumoe_runtime_destroy`.
+TsukumoeStatus tsukumoe_runtime_model_info(const struct TsukumoeRuntime *runtime,
+                                           struct TsukumoeModelInfo *out);
+
+// Parameter index assigned to `role`, or `NotFound` when unassigned.
+TsukumoeStatus tsukumoe_runtime_standard_parameter(const struct TsukumoeRuntime *runtime,
+                                                   int32_t role,
+                                                   uint32_t *out);
+
+TsukumoeStatus tsukumoe_runtime_hit_area_count(const struct TsukumoeRuntime *runtime,
+                                               uint32_t *out);
+
+// Name of hit area `idx`, valid until `tsukumoe_runtime_destroy`.
+TsukumoeStatus tsukumoe_runtime_hit_area_name(const struct TsukumoeRuntime *runtime,
+                                              uint32_t idx,
+                                              const char **out);
+
+// Writes the indices (into `hit_area_name`) of hit areas covering `(x, y)` in
+// drawing space into `out_indices[..capacity]`, and stores the total match
+// count in `*out_count`. `out_indices` may be NULL when `capacity == 0`.
+TsukumoeStatus tsukumoe_runtime_hit_test(const struct TsukumoeRuntime *runtime,
+                                         float x,
+                                         float y,
+                                         uint32_t *out_indices,
+                                         uint32_t capacity,
+                                         uint32_t *out_count);
+
+TsukumoeStatus tsukumoe_runtime_is_expression_active(const struct TsukumoeRuntime *runtime,
+                                                     const char *name,
+                                                     bool *out);
+
+TsukumoeStatus tsukumoe_runtime_expression_weight(const struct TsukumoeRuntime *runtime,
+                                                  const char *name,
+                                                  float *out);
+
+// Resets the physics simulation state back to its rest pose.
+TsukumoeStatus tsukumoe_runtime_reset_physics(struct TsukumoeRuntime *runtime);
+
+// Fades out motions on every layer.
+TsukumoeStatus tsukumoe_runtime_stop_all_motions(struct TsukumoeRuntime *runtime);
+
+// Fades out every active expression.
+TsukumoeStatus tsukumoe_runtime_stop_all_expressions(struct TsukumoeRuntime *runtime);
 
 // The message of the last failed call on this thread: UTF-8, NUL-terminated,
 // empty after a successful call. Valid until the next call into the library

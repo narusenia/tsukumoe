@@ -57,20 +57,28 @@ impl From<tmod::Error> for Failure {
 }
 
 thread_local! {
-    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
+}
+
+fn clear_last_error() {
+    let _ = LAST_ERROR.try_with(|e| {
+        if e.borrow().is_some() {
+            *e.borrow_mut() = None;
+        }
+    });
 }
 
 fn set_last_error(message: &str) {
     // An interior NUL would cut the string; the message is for people.
     let c = CString::new(message.replace('\0', " ")).unwrap_or_default();
-    let _ = LAST_ERROR.try_with(|e| *e.borrow_mut() = c);
+    let _ = LAST_ERROR.try_with(|e| *e.borrow_mut() = Some(c));
 }
 
 /// Runs `f`, turning an error or a panic into a status and a message.
 pub(crate) fn guard(f: impl FnOnce() -> Res) -> TsukumoeStatus {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => {
-            set_last_error("");
+            clear_last_error();
             TsukumoeStatus::Ok
         }
         Ok(Err(Failure(status, message))) => {
@@ -95,7 +103,7 @@ pub(crate) fn guard(f: impl FnOnce() -> Res) -> TsukumoeStatus {
 #[unsafe(no_mangle)]
 pub extern "C" fn tsukumoe_last_error_message() -> *const c_char {
     LAST_ERROR
-        .try_with(|e| e.borrow().as_ptr())
+        .try_with(|e| e.borrow().as_ref().map_or(c"".as_ptr(), |s| s.as_ptr()))
         .unwrap_or(c"".as_ptr())
 }
 

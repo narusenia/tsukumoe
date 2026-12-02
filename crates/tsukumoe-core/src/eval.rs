@@ -170,6 +170,11 @@ impl Frame {
         self.advance(model, 0.0);
     }
 
+    /// Resets the physics simulation state back to its rest pose.
+    pub fn reset_physics(&mut self, model: &CompiledModel) {
+        self.physics = simulate::State::new(model);
+    }
+
     /// Evaluates after `dt` seconds. Physics runs in fixed steps and keeps
     /// the time left over (ADR-0022).
     pub fn advance(&mut self, model: &CompiledModel, dt: f32) {

@@ -34,6 +34,55 @@ export interface ParameterInfo {
   min: number;
   max: number;
   default: number;
+  repeat: boolean;
+}
+
+export interface ModelInfo {
+  title: string;
+  author: string;
+  license: string;
+  notes: string;
+}
+
+export type StandardRole =
+  | "angle_x"
+  | "angle_y"
+  | "angle_z"
+  | "body_angle_x"
+  | "body_angle_y"
+  | "body_angle_z"
+  | "eye_l_open"
+  | "eye_r_open"
+  | "eye_ball_x"
+  | "eye_ball_y"
+  | "mouth_open"
+  | "mouth_form"
+  | "brow_l_y"
+  | "brow_r_y";
+
+const STANDARD_ROLES: Record<StandardRole, number> = {
+  angle_x: 0,
+  angle_y: 1,
+  angle_z: 2,
+  body_angle_x: 3,
+  body_angle_y: 4,
+  body_angle_z: 5,
+  eye_l_open: 6,
+  eye_r_open: 7,
+  eye_ball_x: 8,
+  eye_ball_y: 9,
+  mouth_open: 10,
+  mouth_form: 11,
+  brow_l_y: 12,
+  brow_r_y: 13,
+};
+
+export interface BlinkOptions {
+  interval?: number;
+  closeTime?: number;
+  closedTime?: number;
+  openTime?: number;
+  seed?: bigint | number;
 }
 
 export type BlendMode = "normal" | "additive" | "multiply";
@@ -99,6 +148,14 @@ export class Model {
   readonly #raw: Glue.Model;
   readonly #wasm: Wasm;
   #meshNames: string[] | undefined;
+  #parameters: ParameterInfo[] | undefined;
+  #motionNames: string[] | undefined;
+  #expressionNames: string[] | undefined;
+  #hitAreas: string[] | undefined;
+  #modelInfo: ModelInfo | undefined;
+  #textures: Uint8Array[] | undefined;
+  #freed = false;
+  #ownedByPlayer = false;
 
   private constructor(raw: Glue.Model, wasm: Wasm) {
     this.#raw = raw;
@@ -121,16 +178,63 @@ export class Model {
     return this.#wasm;
   }
 
+  /** @internal */
+  markOwnedByPlayer(): void {
+    this.#ownedByPlayer = true;
+  }
+
+  /** @internal */
+  freeInternal(): void {
+    if (!this.#freed) {
+      this.#freed = true;
+      this.#raw.free();
+    }
+  }
+
   get parameters(): ParameterInfo[] {
-    const names = this.#raw.parameter_names();
-    const ranges = this.#raw.parameter_ranges();
-    return names.map((name, index) => ({
-      index,
-      name,
-      min: ranges[index * 3] ?? 0,
-      max: ranges[index * 3 + 1] ?? 0,
-      default: ranges[index * 3 + 2] ?? 0,
-    }));
+    if (!this.#parameters) {
+      const names = this.#raw.parameter_names();
+      const ranges = this.#raw.parameter_ranges();
+      const repeats = this.#raw.parameter_repeats();
+      this.#parameters = names.map((name, index) => ({
+        index,
+        name,
+        min: ranges[index * 3] ?? 0,
+        max: ranges[index * 3 + 1] ?? 0,
+        default: ranges[index * 3 + 2] ?? 0,
+        repeat: (repeats[index] ?? 0) !== 0,
+      }));
+    }
+    return this.#parameters;
+  }
+
+  get modelInfo(): ModelInfo {
+    if (!this.#modelInfo) {
+      const info = this.#raw.model_info();
+      this.#modelInfo = {
+        title: info[0] ?? "",
+        author: info[1] ?? "",
+        license: info[2] ?? "",
+        notes: info[3] ?? "",
+      };
+    }
+    return this.#modelInfo;
+  }
+
+  standardParameter(role: StandardRole): number | undefined {
+    const code = STANDARD_ROLES[role];
+    if (code === undefined) {
+      throw new RangeError(`unknown standard role: ${String(role)}`);
+    }
+    return this.#raw.standard_parameter(code);
+  }
+
+  get hitAreas(): string[] {
+    return (this.#hitAreas ??= this.#raw.hit_area_names());
+  }
+
+  hitTest(x: number, y: number): string[] {
+    return this.#raw.hit_test(x, y);
   }
 
   /** The index of a parameter, `undefined` when there is none. */
@@ -140,40 +244,66 @@ export class Model {
 
   /** Holds the parameter at `value` until `clearParameter`. False when `index` is out of range. */
   setParameter(index: number, value: number): boolean {
+    if (!Number.isInteger(index) || index < 0) return false;
     return this.#raw.set_parameter(index, value);
   }
 
   /** Gives the parameter back to motions, expressions and automatic motion. */
   clearParameter(index: number): boolean {
+    if (!Number.isInteger(index) || index < 0) return false;
     return this.#raw.clear_parameter(index);
   }
 
-  /** The parameter values of the last update, before drivers and clamping. */
+  /**
+   * The parameter values of the last update, before drivers and clamping, as a
+   * zero-copy view over WASM memory (valid until the next call that grows memory).
+   */
   get parameterValues(): Float32Array {
-    return this.#raw.parameter_values();
+    return new Float32Array(
+      this.#wasm.memory.buffer,
+      this.#raw.parameter_values_ptr(),
+      this.#raw.parameter_count(),
+    );
   }
 
   get motionNames(): string[] {
-    return this.#raw.motion_names();
+    return (this.#motionNames ??= this.#raw.motion_names());
   }
 
   get expressionNames(): string[] {
-    return this.#raw.expression_names();
+    return (this.#expressionNames ??= this.#raw.expression_names());
   }
 
   /**
    * Plays a motion on `layer`. Returns false when a motion of a higher
-   * priority keeps playing. Throws for an unknown name or layer.
+   * priority keeps playing. Throws for an unknown name, layer or priority.
    */
   playMotion(name: string, layer = 0, priority: "idle" | "normal" | "force" = "normal"): boolean {
-    return this.#raw.play_motion(name, layer, { idle: 0, normal: 1, force: 2 }[priority]);
+    if (!Number.isInteger(layer) || layer < 0) {
+      throw new RangeError(`layer ${layer} is out of range`);
+    }
+    const code = ({ idle: 0, normal: 1, force: 2 } as const)[priority];
+    if (code === undefined) {
+      throw new RangeError(`unknown priority: ${String(priority)}`);
+    }
+    return this.#raw.play_motion(name, layer, code);
   }
 
   stopMotion(layer = 0): void {
+    if (!Number.isInteger(layer) || layer < 0) {
+      throw new RangeError(`layer ${layer} is out of range`);
+    }
     this.#raw.stop_motion(layer);
   }
 
+  stopAllMotions(): void {
+    this.#raw.stop_all_motions();
+  }
+
   isMotionPlaying(layer = 0): boolean {
+    if (!Number.isInteger(layer) || layer < 0) {
+      throw new RangeError(`layer ${layer} is out of range`);
+    }
     return this.#raw.is_motion_playing(layer);
   }
 
@@ -185,14 +315,47 @@ export class Model {
     this.#raw.stop_expression(name);
   }
 
-  /** Blinking: the two eye parameters are multiplied by the openness. `interval` is seconds between blinks. */
-  setBlink(leftEye: string, rightEye: string, interval = 4): void {
-    this.#raw.set_blink(leftEye, rightEye, interval);
+  stopAllExpressions(): void {
+    this.#raw.stop_all_expressions();
+  }
+
+  isExpressionActive(name: string): boolean {
+    return this.#raw.is_expression_active(name);
+  }
+
+  expressionWeight(name: string): number {
+    return this.#raw.expression_weight(name);
+  }
+
+  resetPhysics(): void {
+    this.#raw.reset_physics();
+  }
+
+  /** Blinking: the two eye parameters are multiplied by the openness. */
+  setBlink(leftEye: string, rightEye: string, intervalOrOptions: number | BlinkOptions = 4): void {
+    if (typeof intervalOrOptions === "number") {
+      this.#raw.set_blink(leftEye, rightEye, intervalOrOptions);
+    } else {
+      const interval = intervalOrOptions.interval ?? 4;
+      const closeTime = intervalOrOptions.closeTime ?? 0.1;
+      const closedTime = intervalOrOptions.closedTime ?? 0.05;
+      const openTime = intervalOrOptions.openTime ?? 0.2;
+      const seed = BigInt(intervalOrOptions.seed ?? 1);
+      this.#raw.set_blink_config(leftEye, rightEye, interval, closeTime, closedTime, openTime, seed);
+    }
+  }
+
+  clearBlink(): void {
+    this.#raw.clear_blink();
   }
 
   /** Breathing: `offset + amplitude * sin(2 pi t / cycle)` is added to the parameter. */
   setBreath(parameter: string, cycle: number, amplitude: number, offset = 0): void {
     this.#raw.set_breath(parameter, cycle, amplitude, offset);
+  }
+
+  clearBreath(): void {
+    this.#raw.clear_breath();
   }
 
   /** Turns all automatic motion off. */
@@ -205,14 +368,17 @@ export class Model {
     this.#raw.update(dt);
   }
 
-  /** The PNG files embedded in the `.tmod`, in texture index order (copies). */
+  /** The PNG files embedded in the `.tmod`, in texture index order (cached copies). */
   get textures(): Uint8Array[] {
-    const out: Uint8Array[] = [];
-    for (let i = 0; i < this.#raw.texture_count(); i++) {
-      const png = this.#raw.texture_png(i);
-      if (png) out.push(png);
+    if (!this.#textures) {
+      const out: Uint8Array[] = [];
+      for (let i = 0; i < this.#raw.texture_count(); i++) {
+        const png = this.#raw.texture_png(i);
+        if (png) out.push(png);
+      }
+      this.#textures = out;
     }
-    return out;
+    return this.#textures;
   }
 
   get meshNames(): string[] {
@@ -295,7 +461,16 @@ export class Model {
 
   /** Releases the model's memory. The object is unusable afterwards. */
   free(): void {
-    this.#raw.free();
+    if (this.#ownedByPlayer) {
+      throw new Error("cannot free a Model owned by a Player; call player.free() instead");
+    }
+    this.freeInternal();
+  }
+
+  [Symbol.dispose](): void {
+    if (!this.#ownedByPlayer) {
+      this.freeInternal();
+    }
   }
 }
 
@@ -303,9 +478,11 @@ export class Model {
 export class Player {
   readonly model: Model;
   readonly #screen: Glue.Screen;
+  #freed = false;
 
   /** @internal */
   constructor(model: Model, screen: Glue.Screen) {
+    model.markOwnedByPlayer();
     this.model = model;
     this.#screen = screen;
   }
@@ -354,7 +531,7 @@ export class Player {
 
   /**
    * Draws into an off-screen target and returns its premultiplied RGBA8
-   * pixels, rows top to bottom. `width * 4` must be a multiple of 256.
+   * pixels, rows top to bottom. Supports any positive width and height.
    */
   readPixels(width: number, height: number): Promise<Uint8Array> {
     return this.#screen.read_pixels(this.model.raw, width, height);
@@ -362,8 +539,15 @@ export class Player {
 
   /** Releases the model and the graphics resources. */
   free(): void {
-    this.#screen.free();
-    this.model.free();
+    if (!this.#freed) {
+      this.#freed = true;
+      this.#screen.free();
+      this.model.freeInternal();
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.free();
   }
 }
 
@@ -394,23 +578,43 @@ export function supportsSimd(): boolean {
   return typeof WebAssembly === "object" && WebAssembly.validate(new Uint8Array(bytes));
 }
 
-const loaded = new Map<boolean, Promise<Wasm>>();
+const loadedDefault = new Map<boolean, Promise<Wasm>>();
+const loadedByUrl = new Map<string, Promise<Wasm>>();
 
-/** Loads and starts the module once per variant. */
+/** Loads and starts the module once per variant/URL. */
 function loadWasm(options: LoadOptions): Promise<Wasm> {
   const simd = options.simd ?? supportsSimd();
-  let p = loaded.get(simd);
-  if (!p) {
-    p = (async () => {
-      const glue = (await (simd
-        ? import("./wasm/simd/tsukumoe.js")
-        : import("./wasm/nosimd/tsukumoe.js"))) as typeof Glue;
-      const exports = await glue.default(options.wasm === undefined ? undefined : { module_or_path: options.wasm });
-      return { glue, memory: exports.memory };
-    })();
-    // A failed load is tried again next time.
-    p.catch(() => loaded.delete(simd));
-    loaded.set(simd, p);
+  const customKey =
+    typeof options.wasm === "string"
+      ? `${simd}:${options.wasm}`
+      : options.wasm instanceof URL
+        ? `${simd}:${options.wasm.href}`
+        : undefined;
+  if (options.wasm === undefined) {
+    let p = loadedDefault.get(simd);
+    if (!p) {
+      p = initWasm(simd, undefined);
+      p.catch(() => loadedDefault.delete(simd));
+      loadedDefault.set(simd, p);
+    }
+    return p;
   }
-  return p;
+  if (customKey !== undefined) {
+    let p = loadedByUrl.get(customKey);
+    if (!p) {
+      p = initWasm(simd, options.wasm);
+      p.catch(() => loadedByUrl.delete(customKey));
+      loadedByUrl.set(customKey, p);
+    }
+    return p;
+  }
+  return initWasm(simd, options.wasm);
+}
+
+async function initWasm(simd: boolean, wasm: LoadOptions["wasm"]): Promise<Wasm> {
+  const glue = (await (simd
+    ? import("./wasm/simd/tsukumoe.js")
+    : import("./wasm/nosimd/tsukumoe.js"))) as typeof Glue;
+  const exports = await glue.default(wasm === undefined ? undefined : { module_or_path: wasm });
+  return { glue, memory: exports.memory };
 }
