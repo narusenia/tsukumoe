@@ -10,6 +10,18 @@ host-hint-drive = Hold Space and move the mouse over the model: the first two pa
 host-theme = Theme
 host-density = Density
 host-language = Language
+host-playback = Playback
+host-auto-blink = Auto blink
+host-auto-breath = Auto breath
+host-expressions = Expressions
+host-motions = Motions
+host-stop-motions = Stop motions
+host-reset-physics = Reset physics
+host-reset-camera = Reset camera
+host-window = Window & output
+host-appearance = Appearance
+host-panel-show = Show panel
+host-panel-hide = Hide panel
 
 theme-dark = Dark
 theme-light = Light
@@ -33,6 +45,8 @@ live-transparent = Transparent window
 live-borderless = Borderless
 live-on-top = Always on top
 live-hint-panel = F1 hides or shows this panel
+live-bind-lan = Allow LAN (0.0.0.0)
+live-packets = Packets: { $packets }
 
 syphon-title = Syphon output
 syphon-name = Server name

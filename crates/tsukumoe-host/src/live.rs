@@ -5,8 +5,10 @@
 //! `Scene::set_parameter`. Knows nothing about the UI toolkit; the adapter is a
 //! trait object, so tests run with a fake one.
 
+use tsukumoe_runtime::StandardRole;
 use tsukumoe_tracking::{
-    Mapper, PostConfig, Postprocess, Rule, TrackingAdapter, TrackingFrame, default_rules,
+    DecodeStats, Mapper, PostConfig, Postprocess, Rule, TrackingAdapter, TrackingFrame,
+    default_rules,
 };
 
 use crate::viewer::Scene;
@@ -34,11 +36,43 @@ pub struct Live {
     received: bool,
 }
 
+fn resolve_rules_with_standard_roles(scene: &Scene, mut rules: Vec<Rule>) -> Vec<Rule> {
+    let roles: [(&str, StandardRole); 14] = [
+        ("ParamAngleX", StandardRole::AngleX),
+        ("ParamAngleY", StandardRole::AngleY),
+        ("ParamAngleZ", StandardRole::AngleZ),
+        ("ParamBodyAngleX", StandardRole::BodyAngleX),
+        ("ParamBodyAngleY", StandardRole::BodyAngleY),
+        ("ParamBodyAngleZ", StandardRole::BodyAngleZ),
+        ("ParamEyeLOpen", StandardRole::EyeLOpen),
+        ("ParamEyeROpen", StandardRole::EyeROpen),
+        ("ParamEyeBallX", StandardRole::EyeBallX),
+        ("ParamEyeBallY", StandardRole::EyeBallY),
+        ("ParamMouthOpenY", StandardRole::MouthOpen),
+        ("ParamMouthForm", StandardRole::MouthForm),
+        ("ParamBrowLY", StandardRole::BrowLY),
+        ("ParamBrowRY", StandardRole::BrowRY),
+    ];
+    for rule in &mut rules {
+        if let Some((_, role)) = roles.iter().find(|(std_name, _)| *std_name == rule.output)
+            && let Some(idx) = scene.standard_parameter(*role)
+        {
+            rule.output = scene.parameters()[idx].name.clone();
+        }
+    }
+    rules
+}
+
 impl Live {
-    /// Binds `rules` (the defaults when `None`) to the scene's parameter names.
+    /// Binds `rules` (the defaults when `None`, resolving `StandardRole` assignments)
+    /// to the scene's parameter names.
     pub fn new(scene: &Scene, rules: Option<Vec<Rule>>) -> Self {
         let names: Vec<&str> = scene.parameters().iter().map(|p| p.name.as_str()).collect();
-        let (mapper, skipped) = Mapper::bind(&rules.unwrap_or_else(default_rules), &names);
+        let rules = match rules {
+            Some(custom) => custom,
+            None => resolve_rules_with_standard_roles(scene, default_rules()),
+        };
+        let (mapper, skipped) = Mapper::bind(&rules, &names);
         Self {
             adapter: None,
             post: Postprocess::new(PostConfig::default()),
@@ -56,6 +90,7 @@ impl Live {
         let config = self.post.config.clone();
         self.post = Postprocess::new(config);
         self.adapter = Some(adapter);
+        self.driven.fill(false);
         self.received = false;
     }
 
@@ -63,6 +98,12 @@ impl Live {
     pub fn detach(&mut self) {
         self.adapter = None;
         self.driven.fill(false);
+    }
+
+    pub fn stats(&self) -> DecodeStats {
+        self.adapter
+            .as_deref()
+            .map_or_else(DecodeStats::default, TrackingAdapter::stats)
     }
 
     pub fn enabled(&self) -> bool {

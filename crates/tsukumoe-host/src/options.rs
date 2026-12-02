@@ -12,7 +12,7 @@ use tsukumoe_tracking::{Overrides, Rule};
 
 use crate::output::{SPOUT_AVAILABLE, SYPHON_AVAILABLE, parse_size};
 
-pub const USAGE: &str = "usage: tsukumoe-host <project directory or archive> [--vmc-port <n>] [--mapping <json>] [--transparent] [--syphon [--syphon-name <name>] [--syphon-size <w>x<h>]] [--spout [--spout-name <name>] [--spout-size <w>x<h>]]";
+pub const USAGE: &str = "usage: tsukumoe-host <project or .tmod> [--vmc-port <n>] [--vmc-bind <ip>] [--mapping <json>] [--transparent] [--syphon [--syphon-name <name>] [--syphon-size <w>x<h>]] [--spout [--spout-name <name>] [--spout-size <w>x<h>]]";
 
 /// The Syphon server name when `--syphon-name` is not given.
 pub const DEFAULT_SYPHON_NAME: &str = "Tsukumoe";
@@ -25,6 +25,8 @@ pub struct Options {
     pub project: PathBuf,
     /// Tracking starts on this UDP port when set.
     pub vmc_port: Option<u16>,
+    /// Bind address for VMC UDP socket (defaults to `127.0.0.1`).
+    pub vmc_bind: Option<String>,
     /// The mapping rules from `--mapping`, defaults merged in as the file says.
     pub mapping: Option<Vec<Rule>>,
     pub transparent: bool,
@@ -45,6 +47,7 @@ pub struct Options {
 pub fn parse(args: &[String]) -> Result<Options, String> {
     let mut project = None;
     let mut vmc_port = None;
+    let mut vmc_bind = None;
     let mut mapping = None;
     let mut transparent = false;
     let mut syphon = false;
@@ -65,6 +68,13 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                     return Err("--vmc-port: port must be 1-65535".into());
                 }
                 vmc_port = Some(port);
+            }
+            "--vmc-bind" => {
+                let value = args.next().ok_or("--vmc-bind needs an IP address")?;
+                value
+                    .parse::<std::net::IpAddr>()
+                    .map_err(|_| format!("--vmc-bind: '{value}' is not a valid IP address"))?;
+                vmc_bind = Some(value.clone());
             }
             "--mapping" => {
                 let path = args.next().ok_or("--mapping needs a JSON file")?;
@@ -120,6 +130,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
     Ok(Options {
         project: project.ok_or("missing project")?,
         vmc_port,
+        vmc_bind,
         mapping,
         transparent,
         syphon,

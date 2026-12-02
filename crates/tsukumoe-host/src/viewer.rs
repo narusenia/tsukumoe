@@ -4,15 +4,17 @@
 use std::fs;
 use std::path::Path;
 
-use tsukumoe_core::compiled::CompiledModel;
-use tsukumoe_core::eval::Frame;
+use tsukumoe_core::tmod::{AlignedBuf, PlaybackData, Tmod};
 use tsukumoe_format::{Project, read_model};
 use tsukumoe_gpu::{Renderer, Texture};
+use tsukumoe_runtime::{BlinkConfig, BreathConfig, Priority, Runtime, StandardRole};
 
 /// Used when the model draws nothing at its default pose.
 const FALLBACK_VIEW: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
 /// Space around the model, as a fraction of its size.
 const MARGIN: f32 = 0.05;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 8.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamInfo {
@@ -20,6 +22,34 @@ pub struct ParamInfo {
     pub min: f32,
     pub max: f32,
     pub default: f32,
+}
+
+/// Loaded model source: either a `.tproj` directory/zip or a compiled `.tmod` file.
+pub enum LoadedSource {
+    Project(Project),
+    Tmod(Vec<u8>),
+}
+
+/// Opens a project (directory or `.tproj` zip) OR a compiled `.tmod` binary.
+pub fn open_source(path: &Path) -> Result<LoadedSource, String> {
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    if path.is_dir() {
+        return Project::read_dir(path)
+            .map(LoadedSource::Project)
+            .map_err(|e| err(&e));
+    }
+    let bytes = fs::read(path).map_err(|e| err(&e))?;
+    let is_tmod = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("tmod"))
+        || bytes.starts_with(b"TMOD");
+    if is_tmod {
+        Ok(LoadedSource::Tmod(bytes))
+    } else {
+        Project::read_zip(&bytes)
+            .map(LoadedSource::Project)
+            .map_err(|e| err(&e))
+    }
 }
 
 /// Opens a project from a directory or, if it is not one, a zip archive.
@@ -65,21 +95,23 @@ pub fn fit_view(bounds: [f32; 4], width: u32, height: u32) -> [f32; 4] {
     [cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0]
 }
 
-/// The model and its pose, without any GPU state.
+/// The model and its playback runtime, without any GPU state.
 pub struct Scene {
-    model: CompiledModel<'static>,
-    frame: Frame,
+    runtime: Runtime<'static>,
     params: Vec<ParamInfo>,
     values: Vec<f32>,
+    motion_names: Vec<String>,
+    expression_names: Vec<String>,
     bounds: [f32; 4],
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    auto_blink: bool,
+    auto_breath: bool,
 }
 
 impl Scene {
-    pub fn new(project: &Project) -> Result<Self, String> {
-        let model = read_model(project)
-            .map_err(|e| e.to_string())?
-            .compile()
-            .map_err(|e| format!("{e:?}"))?;
+    fn from_runtime(runtime: Runtime<'static>) -> Self {
+        let model = runtime.model();
         let params: Vec<ParamInfo> = model
             .parameters
             .iter()
@@ -92,38 +124,243 @@ impl Scene {
             })
             .collect();
         let values = params.iter().map(|p| p.default).collect();
-        let mut frame = Frame::new(&model);
-        frame.evaluate(&model);
-        let bounds = bounds(frame.draw_list(&model).positions()).unwrap_or(FALLBACK_VIEW);
-        Ok(Self {
-            model,
-            frame,
+        let pb = runtime.playback();
+        let motion_names = (0..pb.motions.len())
+            .map(|i| pb.motion_name(i).to_owned())
+            .collect();
+        let expression_names = (0..pb.expressions.len())
+            .map(|i| pb.expression_name(i).to_owned())
+            .collect();
+        let bounds = bounds(runtime.draw_list().positions()).unwrap_or(FALLBACK_VIEW);
+        Self {
+            runtime,
             params,
             values,
+            motion_names,
+            expression_names,
             bounds,
-        })
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            auto_blink: false,
+            auto_breath: false,
+        }
+    }
+
+    pub fn new(project: &Project) -> Result<Self, String> {
+        let model = read_model(project).map_err(|e| e.to_string())?;
+        let compiled = model.compile().map_err(|e| format!("{e:?}"))?;
+        let playback = PlaybackData::from_model(&model).map_err(|e| e.to_string())?;
+        let runtime = Runtime::new(compiled, playback).map_err(|e| e.to_string())?;
+        Ok(Self::from_runtime(runtime))
+    }
+
+    pub fn from_tmod(bytes: &[u8]) -> Result<(Self, Vec<Texture>), String> {
+        let buf = AlignedBuf::from_bytes(bytes);
+        let tmod = Tmod::parse(&buf).map_err(|e| e.to_string())?;
+        let textures = (0..tmod.texture_count())
+            .map(|i| {
+                let png = tmod
+                    .texture(i)
+                    .ok_or_else(|| format!("texture {i} missing in .tmod"))?;
+                Texture::from_png(png).map_err(|e| format!("texture {i}: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let runtime = Runtime::new(tmod.model.into_owned(), tmod.playback.into_owned())
+            .map_err(|e| e.to_string())?;
+        Ok((Self::from_runtime(runtime), textures))
     }
 
     pub fn parameters(&self) -> &[ParamInfo] {
         &self.params
     }
 
+    pub fn standard_parameter(&self, role: StandardRole) -> Option<usize> {
+        self.runtime.standard_parameter(role)
+    }
+
+    pub fn motion_names(&self) -> &[String] {
+        &self.motion_names
+    }
+
+    pub fn expression_names(&self) -> &[String] {
+        &self.expression_names
+    }
+
+    pub fn play_motion(&mut self, name: &str) -> Result<bool, String> {
+        self.runtime
+            .play_motion(name, 0, Priority::Normal)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn stop_all_motions(&mut self) {
+        self.runtime.stop_all_motions();
+    }
+
+    pub fn is_any_motion_playing(&self) -> bool {
+        self.runtime.is_playing(0)
+    }
+
+    pub fn toggle_expression(&mut self, name: &str) -> Result<(), String> {
+        if self.runtime.is_expression_active(name) {
+            self.runtime
+                .stop_expression(name)
+                .map_err(|e| e.to_string())
+        } else {
+            self.runtime
+                .play_expression(name)
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn is_expression_active(&self, name: &str) -> bool {
+        self.runtime.is_expression_active(name)
+    }
+
+    pub fn auto_blink(&self) -> bool {
+        self.auto_blink
+    }
+
+    pub fn auto_breath(&self) -> bool {
+        self.auto_breath
+    }
+
+    pub fn set_auto_blink(&mut self, enabled: bool) -> bool {
+        if !enabled {
+            let _ = self.runtime.set_blink(None);
+            self.auto_blink = false;
+            return true;
+        }
+        let find_eye = |role: StandardRole, fallback: &str| {
+            self.standard_parameter(role)
+                .map(|i| self.params[i].name.clone())
+                .or_else(|| {
+                    self.params
+                        .iter()
+                        .find(|p| p.name == fallback)
+                        .map(|p| p.name.clone())
+                })
+        };
+        let (Some(l), Some(r)) = (
+            find_eye(StandardRole::EyeLOpen, "ParamEyeLOpen"),
+            find_eye(StandardRole::EyeROpen, "ParamEyeROpen"),
+        ) else {
+            self.auto_blink = false;
+            return false;
+        };
+        let cfg = BlinkConfig::new(l, r);
+        if self.runtime.set_blink(Some(&cfg)).is_ok() {
+            self.auto_blink = true;
+            true
+        } else {
+            self.auto_blink = false;
+            false
+        }
+    }
+
+    pub fn set_auto_breath(&mut self, enabled: bool) -> bool {
+        if !enabled {
+            let _ = self.runtime.set_breath(None);
+            self.auto_breath = false;
+            return true;
+        }
+        let Some(name) = self
+            .params
+            .iter()
+            .find(|p| p.name == "ParamBreath")
+            .map(|p| p.name.clone())
+        else {
+            self.auto_breath = false;
+            return false;
+        };
+        let cfg = BreathConfig {
+            parameter: name,
+            cycle: 3.2,
+            amplitude: 0.5,
+            offset: 0.5,
+        };
+        if self.runtime.set_breath(Some(&cfg)).is_ok() {
+            self.auto_breath = true;
+            true
+        } else {
+            self.auto_breath = false;
+            false
+        }
+    }
+
+    pub fn has_active_playback(&self) -> bool {
+        self.auto_blink
+            || self.auto_breath
+            || self.is_any_motion_playing()
+            || self
+                .expression_names
+                .iter()
+                .any(|n| self.runtime.is_expression_active(n))
+    }
+
+    pub fn reset_physics(&mut self) {
+        self.runtime.reset_physics();
+    }
+
     pub fn value(&self, index: usize) -> f32 {
         self.values[index]
     }
 
-    /// Sets a parameter, clamped to its range.
+    /// Sets a parameter, safely clamped to its range.
     pub fn set_parameter(&mut self, index: usize, value: f32) {
-        let p = &self.params[index];
-        let value = value.clamp(p.min, p.max);
+        let Some(p) = self.params.get(index) else {
+            return;
+        };
+        let (lo, hi) = (p.min.min(p.max), p.min.max(p.max));
+        let value = if value.is_finite() {
+            value.clamp(lo, hi)
+        } else {
+            p.default
+        };
         self.values[index] = value;
-        self.frame.set_parameter(index, value);
+        self.runtime.set_parameter(index, value);
+    }
+
+    /// Releases a parameter back to motions, expressions and automatic motion.
+    pub fn clear_parameter(&mut self, index: usize) {
+        self.runtime.clear_parameter(index);
     }
 
     pub fn reset(&mut self) {
+        self.runtime.stop_all_motions();
+        self.runtime.stop_all_expressions();
         for i in 0..self.params.len() {
-            self.set_parameter(i, self.params[i].default);
+            self.values[i] = self.params[i].default;
+            self.runtime.clear_parameter(i);
         }
+    }
+
+    pub fn reset_camera(&mut self) {
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+
+    pub fn adjust_zoom(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        }
+    }
+
+    /// Pans the camera by normalized screen fraction `(dx, dy)` (right/up positive).
+    pub fn pan_by_screen_fraction(&mut self, dx: f32, dy: f32, size: (u32, u32)) {
+        let base = fit_view(self.bounds, size.0, size.1);
+        let w = (base[2] - base[0]) / self.zoom;
+        let h = (base[3] - base[1]) / self.zoom;
+        self.pan[0] -= dx * w;
+        self.pan[1] -= dy * h;
+    }
+
+    pub fn view(&self, size: (u32, u32)) -> [f32; 4] {
+        let base = fit_view(self.bounds, size.0, size.1);
+        let cx = (base[0] + base[2]) * 0.5 + self.pan[0];
+        let cy = (base[1] + base[3]) * 0.5 + self.pan[1];
+        let half_w = (base[2] - base[0]) * 0.5 / self.zoom;
+        let half_h = (base[3] - base[1]) * 0.5 / self.zoom;
+        [cx - half_w, cy - half_h, cx + half_w, cy + half_h]
     }
 
     /// Moves the first two parameters by fractions of their ranges: `dx` the
@@ -147,7 +384,11 @@ impl Scene {
     }
 
     pub fn advance(&mut self, dt: f32) {
-        self.frame.advance(&self.model, dt);
+        self.runtime.update(dt);
+        let evaluated = self.runtime.parameter_values();
+        for (dst, &src) in self.values.iter_mut().zip(evaluated) {
+            *dst = src;
+        }
     }
 }
 
@@ -158,6 +399,25 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    /// Loads a project or `.tmod` source into a renderer on `device`.
+    pub fn from_source(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: &LoadedSource,
+    ) -> Result<Self, String> {
+        match source {
+            LoadedSource::Project(project) => Self::new(device, queue, project),
+            LoadedSource::Tmod(bytes) => {
+                let (scene, textures) = Scene::from_tmod(bytes)?;
+                let mut renderer = Renderer::new(device);
+                renderer
+                    .set_textures_owned(device, queue, textures)
+                    .map_err(|e| e.to_string())?;
+                Ok(Self { scene, renderer })
+            }
+        }
+    }
+
     /// Loads the project's textures (`textures/*.png`, in path order) into a
     /// renderer on `device`.
     pub fn new(
@@ -174,7 +434,7 @@ impl Viewer {
             .collect::<Result<Vec<_>, _>>()?;
         let mut renderer = Renderer::new(device);
         renderer
-            .set_textures(device, queue, &textures)
+            .set_textures_owned(device, queue, textures)
             .map_err(|e| e.to_string())?;
         Ok(Self { scene, renderer })
     }
@@ -202,8 +462,8 @@ impl Viewer {
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) -> Result<(), String> {
-        let view = fit_view(self.scene.bounds, size.0, size.1);
-        let list = self.scene.frame.draw_list(&self.scene.model);
+        let view = self.scene.view(size);
+        let list = self.scene.runtime.draw_list();
         self.renderer
             .render_to_view(device, queue, &list, view, target, size)
             .map_err(|e| e.to_string())

@@ -10,10 +10,61 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use tsukumoe_ui::{NamedTheme, Preferences, builtin_themes};
 
 const PREFERENCES: &str = "preferences.json";
+const HOST_SETTINGS: &str = "host.json";
 const THEMES: &str = "themes";
+
+/// Streaming host session settings persisted in `<config>/host.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostSettings {
+    pub vmc_port: u16,
+    pub vmc_bind_lan: bool,
+    pub smoothing: f32,
+    pub sensitivity: f32,
+    pub transparent: bool,
+    pub borderless: bool,
+    pub on_top: bool,
+    pub auto_blink: bool,
+    pub auto_breath: bool,
+    pub syphon_name: String,
+    pub spout_name: String,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        Self {
+            vmc_port: tsukumoe_tracking::DEFAULT_PORT,
+            vmc_bind_lan: false,
+            smoothing: 0.05,
+            sensitivity: 1.0,
+            transparent: false,
+            borderless: false,
+            on_top: false,
+            auto_blink: false,
+            auto_breath: false,
+            syphon_name: "Tsukumoe".to_owned(),
+            spout_name: "Tsukumoe".to_owned(),
+        }
+    }
+}
+
+pub fn read_host_settings(dir: &Path) -> HostSettings {
+    fs::read_to_string(dir.join(HOST_SETTINGS))
+        .ok()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub fn write_host_settings(dir: &Path, settings: &HostSettings) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(HOST_SETTINGS);
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display()))
+}
 
 /// The per-user settings folder, or `None` when the environment gives no home.
 pub fn config_dir() -> Option<PathBuf> {
@@ -98,6 +149,21 @@ mod tests {
         };
         write_preferences(&dir, &prefs).unwrap();
         assert_eq!(read_preferences(&dir), prefs);
+        let hs = HostSettings {
+            vmc_port: 40000,
+            vmc_bind_lan: true,
+            smoothing: 0.12,
+            sensitivity: 1.5,
+            transparent: true,
+            borderless: true,
+            on_top: true,
+            auto_blink: true,
+            auto_breath: true,
+            syphon_name: "Custom".into(),
+            spout_name: "CustomSpout".into(),
+        };
+        write_host_settings(&dir, &hs).unwrap();
+        assert_eq!(read_host_settings(&dir), hs);
         fs::remove_dir_all(&dir).unwrap();
     }
 

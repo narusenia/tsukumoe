@@ -6,6 +6,18 @@ host-hint-drive = Spaceを押しながらモデルの上でマウスを動かす
 host-theme = テーマ
 host-density = 密度
 host-language = 言語
+host-playback = 再生
+host-auto-blink = 自動まばたき
+host-auto-breath = 自動呼吸
+host-expressions = 表情
+host-motions = モーション
+host-stop-motions = モーション停止
+host-reset-physics = 物理リセット
+host-reset-camera = カメラリセット
+host-window = ウィンドウと出力
+host-appearance = 外観
+host-panel-show = パネルを表示
+host-panel-hide = パネルを隠す
 
 theme-dark = ダーク
 theme-light = ライト
@@ -29,6 +41,8 @@ live-transparent = 透過ウィンドウ
 live-borderless = 枠なし
 live-on-top = 最前面
 live-hint-panel = F1でこのパネルを隠す・表示
+live-bind-lan = LAN接続を許可 (0.0.0.0)
+live-packets = 受信パケット: { $packets }
 
 syphon-title = Syphon出力
 syphon-name = サーバ名
