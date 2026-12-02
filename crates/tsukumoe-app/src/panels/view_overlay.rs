@@ -149,13 +149,15 @@ pub fn paint_rulers(
 }
 
 /// Makes, moves and removes guides with the pointer: a drag from a ruler makes
-/// one, a drag on a guide moves it, and one let go over a ruler is removed.
+/// one (when `rulers` is true), a drag on a guide moves it, and one let go over
+/// a ruler (or outside the viewport when rulers are hidden) is removed.
 pub fn interact_guides(
     ui: &mut Ui,
     rect: Rect,
     m: &Mapper,
     aids: &mut ViewAids,
     making: &mut Option<Axis>,
+    rulers: bool,
 ) {
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
     let left = Rect::from_min_size(rect.min, vec2(RULER, rect.height()));
@@ -164,20 +166,22 @@ pub fn interact_guides(
         _ => v,
     };
     let model_at = |p: Pos2| m.to_model([p.x, p.y]);
-    for (axis, ruler) in [(Axis::Y, top), (Axis::X, left)] {
-        let id = Id::unique(("view-aids-ruler", axis == Axis::X));
-        let r = ui.interact(ruler, id, Sense::drag());
-        let Some(p) = r.interact_pointer_pos() else {
-            continue;
-        };
-        let pick = |p: Pos2| match axis {
-            Axis::X => model_at(p)[0],
-            Axis::Y => model_at(p)[1],
-        };
-        if r.drag_started() {
-            let v = snap(aids, axis, pick(p));
-            aids.guides_mut(axis).push(v);
-            *making = Some(axis);
+    if rulers {
+        for (axis, ruler) in [(Axis::Y, top), (Axis::X, left)] {
+            let id = Id::unique(("view-aids-ruler", axis == Axis::X));
+            let r = ui.interact(ruler, id, Sense::drag());
+            let Some(p) = r.interact_pointer_pos() else {
+                continue;
+            };
+            let pick = |p: Pos2| match axis {
+                Axis::X => model_at(p)[0],
+                Axis::Y => model_at(p)[1],
+            };
+            if r.drag_started() {
+                let v = snap(aids, axis, pick(p));
+                aids.guides_mut(axis).push(v);
+                *making = Some(axis);
+            }
         }
     }
     // A guide being made follows the pointer wherever it goes.
@@ -194,16 +198,17 @@ pub fn interact_guides(
             *last = v;
         }
         if !ui.input(|i| i.pointer.primary_down()) {
-            let on_ruler = match axis {
-                Axis::Y => top.contains(p),
-                Axis::X => left.contains(p),
+            let drop_guide = match axis {
+                Axis::Y => (rulers && top.contains(p)) || !rect.contains(p),
+                Axis::X => (rulers && left.contains(p)) || !rect.contains(p),
             };
-            if on_ruler {
+            if drop_guide {
                 aids.guides_mut(axis).pop();
             }
             *making = None;
         }
     }
+    let inset = if rulers { RULER } else { 0.0 };
     for axis in [Axis::X, Axis::Y] {
         let mut remove = None;
         for i in 0..aids.guides(axis).len() {
@@ -214,11 +219,11 @@ pub fn interact_guides(
             let line = at(m, if axis == Axis::X { [g, 0.0] } else { [0.0, g] });
             let strip = match axis {
                 Axis::X => Rect::from_min_max(
-                    pos2(line.x - GUIDE_GRAB, rect.top() + RULER),
+                    pos2(line.x - GUIDE_GRAB, rect.top() + inset),
                     pos2(line.x + GUIDE_GRAB, rect.bottom()),
                 ),
                 Axis::Y => Rect::from_min_max(
-                    pos2(rect.left() + RULER, line.y - GUIDE_GRAB),
+                    pos2(rect.left() + inset, line.y - GUIDE_GRAB),
                     pos2(rect.right(), line.y + GUIDE_GRAB),
                 ),
             };
@@ -251,11 +256,11 @@ pub fn interact_guides(
                     .interact_pointer_pos()
                     .or_else(|| ui.ctx().pointer_latest_pos())
             {
-                let on_ruler = match axis {
-                    Axis::Y => top.contains(p),
-                    Axis::X => left.contains(p),
+                let drop_guide = match axis {
+                    Axis::Y => (rulers && top.contains(p)) || !rect.contains(p),
+                    Axis::X => (rulers && left.contains(p)) || !rect.contains(p),
                 };
-                if on_ruler {
+                if drop_guide {
                     remove = Some(i);
                 }
             }

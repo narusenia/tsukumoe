@@ -181,18 +181,30 @@ impl ViewAids {
         ]
     }
 
-    /// The screen position of a drag from `from` to `to` whose distance has
-    /// been rounded to whole grid steps. Unchanged when snapping is off.
+    /// The screen position of a drag from `from` to `to`: snaps to a nearby
+    /// guide first, else rounds the drag distance to whole grid steps.
+    /// Unchanged when snapping is off.
     pub fn snap_drag(&self, mapper: &Mapper, from: [f32; 2], to: [f32; 2]) -> [f32; 2] {
         let Some(step) = self.snap_step(mapper) else {
             return to;
         };
         let (a, b) = (mapper.to_model(from), mapper.to_model(to));
-        let d = [
-            ((b[0] - a[0]) / step).round() * step,
-            ((b[1] - a[1]) / step).round() * step,
+        let per_point = [
+            (mapper.view[2] - mapper.view[0]) / mapper.size[0].max(1.0),
+            (mapper.view[3] - mapper.view[1]) / mapper.size[1].max(1.0),
         ];
-        mapper.to_screen([a[0] + d[0], a[1] + d[1]])
+        let one = |start: f32, end: f32, guides: &[f32], tolerance: f32| {
+            guides
+                .iter()
+                .copied()
+                .filter(|g| (g - end).abs() <= tolerance)
+                .min_by(|x, y| (x - end).abs().total_cmp(&(y - end).abs()))
+                .unwrap_or_else(|| start + ((end - start) / step).round() * step)
+        };
+        mapper.to_screen([
+            one(a[0], b[0], &self.guides_x, GUIDE_SNAP * per_point[0]),
+            one(a[1], b[1], &self.guides_y, GUIDE_SNAP * per_point[1]),
+        ])
     }
 
     pub fn to_json(&self) -> Vec<u8> {
@@ -263,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_snapped_drag_moves_by_whole_steps() {
-        let aids = ViewAids {
+        let mut aids = ViewAids {
             grid_step: 10.0,
             snap: true,
             ..ViewAids::default()
@@ -272,6 +284,9 @@ mod tests {
         let to = MAPPER.to_screen([48.0, 41.0]);
         let snapped = MAPPER.to_model(aids.snap_drag(&MAPPER, from, to));
         assert!((snapped[0] - 53.0).abs() < 1e-3 && (snapped[1] - 43.0).abs() < 1e-3);
+        aids.guides_x.push(47.0);
+        let to_guide = MAPPER.to_model(aids.snap_drag(&MAPPER, from, to));
+        assert!((to_guide[0] - 47.0).abs() < 1e-3 && (to_guide[1] - 43.0).abs() < 1e-3);
         let off = ViewAids::default();
         assert_eq!(off.snap_drag(&MAPPER, from, to), to);
     }

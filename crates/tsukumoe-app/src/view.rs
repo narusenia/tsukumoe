@@ -40,6 +40,8 @@ pub enum Selection {
 pub struct Camera {
     pub zoom: f32,
     pub center: [f32; 2],
+    /// Set by [`Camera::reset`] so the viewport re-fits the baseline bounds once.
+    pub fit_requested: bool,
 }
 
 pub const ZOOM_RANGE: (f32, f32) = (0.1, 64.0);
@@ -49,6 +51,7 @@ impl Default for Camera {
         Self {
             zoom: 1.0,
             center: [0.0, 0.0],
+            fit_requested: false,
         }
     }
 }
@@ -83,7 +86,10 @@ impl Camera {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            fit_requested: true,
+            ..Self::default()
+        };
     }
 }
 

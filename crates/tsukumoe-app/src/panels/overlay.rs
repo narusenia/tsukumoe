@@ -70,10 +70,16 @@ pub fn flyout(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
 
 /// A pill at the top centre saying what the viewport shows.
 pub fn status(ctx: &egui::Context, rect: Rect, text: &str) {
+    status_offset(ctx, rect, text, 0.0);
+}
+
+/// [`status`] shifted downward by `y_offset` so it does not overlap another
+/// top-centre pill (such as the solo badge).
+pub fn status_offset(ctx: &egui::Context, rect: Rect, text: &str, y_offset: f32) {
     let theme = Theme::get(ctx);
     area(
         "tsukumoe-viewport-status",
-        rect.center_top() + vec2(0.0, MARGIN),
+        rect.center_top() + vec2(0.0, MARGIN + y_offset),
         Align2::CENTER_TOP,
     )
     .interactable(false)
@@ -93,7 +99,7 @@ pub fn status_closable(ctx: &egui::Context, rect: Rect, text: &str, close_name: 
     let theme = Theme::get(ctx);
     let mut closed = false;
     area(
-        "tsukumoe-viewport-status",
+        "tsukumoe-viewport-solo-status",
         rect.center_top() + vec2(0.0, MARGIN),
         Align2::CENTER_TOP,
     )
@@ -125,6 +131,105 @@ pub fn status_closable(ctx: &egui::Context, rect: Rect, text: &str, close_name: 
             });
     });
     closed
+}
+
+/// A viewport error banner shown inside the viewport so it is never clipped.
+pub fn error(ctx: &egui::Context, rect: Rect, text: &str) {
+    let theme = Theme::get(ctx);
+    area(
+        "tsukumoe-viewport-error",
+        rect.center_bottom() + vec2(0.0, -MARGIN),
+        Align2::CENTER_BOTTOM,
+    )
+    .interactable(false)
+    .show(ctx, |ui| {
+        ui.set_max_width((rect.width() - 2.0 * MARGIN).max(120.0));
+        Frame::new()
+            .fill(theme.colors.surface_raised)
+            .stroke(Stroke::new(1.0, theme.colors.error))
+            .corner_radius(theme.metrics.radius)
+            .inner_margin(Margin::symmetric(theme.metrics.pad as i8, 4))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(text).color(theme.colors.error));
+            });
+    });
+}
+
+/// Draws a free-form lasso polygon (concave or convex) with a translucent
+/// ear-clipped fill and a crisp closed outline.
+pub fn paint_lasso(painter: &egui::Painter, points: &[egui::Pos2], fill: Color32, stroke: Stroke) {
+    if points.len() < 2 {
+        return;
+    }
+    if points.len() >= 3 && fill != Color32::TRANSPARENT {
+        let mut mesh = egui::Mesh::default();
+        let n = points.len();
+        let mut area = 0.0f32;
+        for i in 0..n {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            area += a.x * b.y - b.x * a.y;
+        }
+        let ccw = area >= 0.0;
+        let mut idx: Vec<usize> = (0..n).collect();
+        let cross = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        };
+        let point_in_tri = |p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
+            let c1 = cross(a, b, p);
+            let c2 = cross(b, c, p);
+            let c3 = cross(c, a, p);
+            if ccw {
+                c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0
+            } else {
+                c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0
+            }
+        };
+        let mut guard = n * n;
+        while idx.len() > 3 && guard > 0 {
+            guard -= 1;
+            let len = idx.len();
+            let mut clipped = false;
+            for i in 0..len {
+                let prev = idx[(i + len - 1) % len];
+                let curr = idx[i];
+                let next = idx[(i + 1) % len];
+                let (a, b, c) = (points[prev], points[curr], points[next]);
+                let cr = cross(a, b, c);
+                let convex = if ccw { cr > 1e-4 } else { cr < -1e-4 };
+                if !convex {
+                    continue;
+                }
+                let contains_other = idx.iter().any(|&k| {
+                    k != prev && k != curr && k != next && point_in_tri(points[k], a, b, c)
+                });
+                if !contains_other {
+                    let base = mesh.vertices.len() as u32;
+                    for p in [a, b, c] {
+                        mesh.colored_vertex(p, fill);
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
+                    idx.remove(i);
+                    clipped = true;
+                    break;
+                }
+            }
+            if !clipped {
+                break;
+            }
+        }
+        if idx.len() == 3 {
+            let base = mesh.vertices.len() as u32;
+            for &k in &idx {
+                mesh.colored_vertex(points[k], fill);
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+        }
+        if !mesh.indices.is_empty() {
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
+    painter.add(egui::Shape::closed_line(points.to_vec(), stroke));
 }
 
 /// The line that says which key the sliders are on (or that they are on none).

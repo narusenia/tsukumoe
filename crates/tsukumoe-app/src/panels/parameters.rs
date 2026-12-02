@@ -707,23 +707,51 @@ fn link_row(
             .flat_map(|&y| xkeys.iter().map(move |&x| (x, y)))
             .map(|(x, y)| (to_screen(x, y), x, y))
             .collect();
+        let snap_id = response.id.with("pad-snapped");
+        let was_snapped = ui.data(|d| d.get_temp::<(f32, f32)>(snap_id));
         if (response.clicked() || response.dragged())
             && let Some(pointer) = response.interact_pointer_pos()
         {
+            let before = (va, vb);
             va = pa.min
                 + ((pointer.x - inner.left()) / inner.width()).clamp(0.0, 1.0) * (pa.max - pa.min);
             vb = pb.min
                 + ((inner.bottom() - pointer.y) / inner.height()).clamp(0.0, 1.0)
                     * (pb.max - pb.min);
-            if !shift
-                && let Some(&(_, x, y)) = spots
-                    .iter()
-                    .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.5)
-                    .min_by(|s, t| s.0.distance(pointer).total_cmp(&t.0.distance(pointer)))
-            {
-                (va, vb) = (x, y);
+            let mut snapped = None;
+            if !shift {
+                // Hysteresis: slightly larger hold radius once snapped so the
+                // pointer does not chatter across the snap threshold.
+                let hold = was_snapped.and_then(|(sx, sy)| {
+                    spots
+                        .iter()
+                        .find(|&&(_, x, y)| x == sx && y == sy)
+                        .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.8)
+                        .map(|&(_, x, y)| (x, y))
+                });
+                let picked = hold.or_else(|| {
+                    spots
+                        .iter()
+                        .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.2)
+                        .min_by(|s, t| s.0.distance(pointer).total_cmp(&t.0.distance(pointer)))
+                        .map(|&(_, x, y)| (x, y))
+                });
+                if let Some((x, y)) = picked {
+                    (va, vb) = (x, y);
+                    snapped = Some((x, y));
+                }
             }
-            changed = true;
+            ui.data_mut(|d| match snapped {
+                Some(v) => {
+                    d.insert_temp(snap_id, v);
+                }
+                None => d.remove::<(f32, f32)>(snap_id),
+            });
+            if (va, vb) != before {
+                changed = true;
+            }
+        } else if response.drag_stopped() {
+            ui.data_mut(|d| d.remove::<(f32, f32)>(snap_id));
         }
         let theme = tsukumoe_ui::Theme::get(ui.ctx());
         let painter = ui.painter_at(rect);

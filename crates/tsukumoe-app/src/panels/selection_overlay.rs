@@ -161,7 +161,7 @@ pub fn hover_meshes(model: &Model, hover: &Selection) -> Vec<String> {
                 .collect()
         }
         Selection::Warp(n) | Selection::Rotation(n) => {
-            let Some(r) = model
+            let Some(root) = model
                 .warps()
                 .find(n)
                 .map(DeformerRef::Warp)
@@ -169,10 +169,23 @@ pub fn hover_meshes(model: &Model, hover: &Selection) -> Vec<String> {
             else {
                 return Vec::new();
             };
+            let under = |mut d: DeformerRef| loop {
+                if d == root {
+                    return true;
+                }
+                let parent = match d {
+                    DeformerRef::Warp(w) => model.warps().get(w).and_then(|x| x.parent),
+                    DeformerRef::Rotation(r) => model.rotations().get(r).and_then(|x| x.parent),
+                };
+                match parent {
+                    Some(up) => d = up,
+                    None => return false,
+                }
+            };
             model
                 .meshes()
                 .iter()
-                .filter(|(_, _, m)| m.parent == Some(r))
+                .filter(|(_, _, m)| m.parent.is_some_and(under))
                 .map(|(_, n, _)| n.to_owned())
                 .collect()
         }
@@ -257,6 +270,7 @@ pub fn show_card(ctx: &egui::Context, model: &Model, atlas: &Atlas, name: &str) 
     egui::Area::new(egui::Id::unique("hover-card"))
         .order(egui::Order::Tooltip)
         .fixed_pos(at + vec2(16.0, 16.0))
+        .constrain_to(ctx.content_rect())
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -666,5 +680,34 @@ mod tests {
     fn the_box_is_not_drawn_with_the_mesh_tool() {
         assert!(!shown_with(Tool::Mesh));
         assert!(shown_with(Tool::Select) && shown_with(Tool::Deformer));
+    }
+
+    #[test]
+    fn hover_meshes_walks_nested_deformers() {
+        let mut m = model();
+        m.apply(Command::AddWarpDeformer {
+            name: "Outer".into(),
+            part: "Hair".into(),
+            parent: None,
+            rows: 1,
+            columns: 1,
+            base_points: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        })
+        .unwrap();
+        m.apply(Command::AddWarpDeformer {
+            name: "Inner".into(),
+            part: "Hair".into(),
+            parent: Some("Outer".into()),
+            rows: 1,
+            columns: 1,
+            base_points: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+        })
+        .unwrap();
+        m.apply(Command::SetMeshParent {
+            name: "A".into(),
+            parent: Some("Inner".into()),
+        })
+        .unwrap();
+        assert_eq!(hover_meshes(&m, &Selection::Warp("Outer".into())), ["A"]);
     }
 }

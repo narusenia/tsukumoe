@@ -90,12 +90,12 @@ pub fn paint(
     painter.extend(shapes);
     if let Some(path) = tool.lasso_path() {
         let points: Vec<Pos2> = path.iter().map(|p| pos2(p[0], p[1])).collect();
-        painter.add(Shape::convex_polygon(
-            points.clone(),
+        super::overlay::paint_lasso(
+            painter,
+            &points,
             c.accent.gamma_multiply(0.15),
-            Stroke::NONE,
-        ));
-        painter.add(Shape::closed_line(points, Stroke::new(1.0, c.accent)));
+            Stroke::new(1.0, c.accent),
+        );
     }
     if tool.symmetry {
         let top = m.to_screen([tool.center, m.view[3]]);

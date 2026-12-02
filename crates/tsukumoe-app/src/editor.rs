@@ -177,6 +177,8 @@ pub struct Editor {
     /// The window title last sent to the OS.
     window_title: String,
     viewport: Option<Viewport>,
+    /// Set when the viewport must be rebuilt on the next frame (with `rs` available to free textures).
+    viewport_stale: bool,
     layouts_dirty: bool,
     /// How files and folders are chosen; replaced by a scripted one in tests.
     pub picker: Box<dyn FilePicker>,
@@ -257,6 +259,7 @@ impl Editor {
             viewport_hovered: false,
             window_title: String::new(),
             viewport: None,
+            viewport_stale: false,
             layouts_dirty: false,
             picker: crate::picker::default_picker(),
             last_dir: state["last_dir"].as_str().map(PathBuf::from),
@@ -1625,7 +1628,7 @@ impl Editor {
         self.store_tree_views();
         self.view = ViewState::default();
         self.load_tree_views();
-        self.viewport = None;
+        self.viewport_stale = true;
         let _ = self.persist_state();
     }
 
@@ -1779,6 +1782,13 @@ impl Editor {
     /// `rs` is the wgpu state for the viewport; without it the viewport says so.
     pub fn ui(&mut self, ui: &mut Ui, rs: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
+        if (self.viewport_stale || self.doc.is_none())
+            && let Some(mut vp) = self.viewport.take()
+            && let Some(rs) = rs
+        {
+            vp.cleanup(rs);
+        }
+        self.viewport_stale = false;
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
             && self.doc.as_ref().is_some_and(Document::dirty)
@@ -2491,7 +2501,7 @@ impl Editor {
                         tr_args(ctx, "psd-imported", &[("count", Arg::from(layers))]),
                     );
                     // The viewport and thumbnail atlas read textures lazily when rebuilt.
-                    self.viewport = None;
+                    self.viewport_stale = true;
                     self.view.atlas = Atlas::default();
                     *open = false;
                 }
@@ -2707,11 +2717,16 @@ impl PanelHost for Panels<'_> {
             }
             "viewport" => match self.rs {
                 Some(rs) => {
+                    if editor.view.atlas.is_empty() {
+                        editor.view.atlas = Atlas::load(&ctx, &doc.project().files);
+                    }
                     if editor.viewport.as_ref().map(Viewport::doc_id) != Some(doc.id) {
+                        if let Some(mut old) = editor.viewport.take() {
+                            old.cleanup(rs);
+                        }
                         match Viewport::new(rs, doc) {
                             Ok(v) => editor.viewport = Some(v),
                             Err(e) => {
-                                editor.viewport = None;
                                 hint(ui, e);
                             }
                         }

@@ -71,6 +71,9 @@ pub struct Viewport {
     view_revision: u64,
     /// The meshes the scene was built to show alone (see `ViewState::solo`).
     solo: Option<Vec<String>>,
+    /// Stable camera baseline bounds for this document; refreshed only on open
+    /// or explicit camera reset so vertex edits do not jump the camera.
+    base_bounds: Option<[f32; 4]>,
     scene: Option<Scene>,
     renderer: Renderer,
     target: Option<Target>,
@@ -106,6 +109,7 @@ impl Viewport {
             model_revision: u64::MAX,
             view_revision: u64::MAX,
             solo: None,
+            base_bounds: None,
             scene: None,
             renderer,
             target: None,
@@ -122,6 +126,24 @@ impl Viewport {
 
     pub fn doc_id(&self) -> u64 {
         self.doc_id
+    }
+
+    /// Frees registered `egui_wgpu` textures before dropping or rebuilding the viewport.
+    pub fn cleanup(&mut self, rs: &RenderState) {
+        let mut renderer = rs.renderer.write();
+        for old in [self.target.take(), self.focus.take()]
+            .into_iter()
+            .flatten()
+        {
+            renderer.free_texture(&old.id);
+        }
+    }
+
+    /// The stable baseline bounds used to fit the camera.
+    fn camera_bounds(&self) -> [f32; 4] {
+        self.base_bounds
+            .or_else(|| self.scene.as_ref().map(Scene::bounds))
+            .unwrap_or([-1.0, -1.0, 1.0, 1.0])
     }
 
     fn wake(&mut self) {
@@ -203,6 +225,11 @@ impl Viewport {
         if self.scene.is_none() || self.model_revision != model_rev || self.solo != solo {
             match Scene::new_solo(doc.dispatcher.model(), solo.as_deref()) {
                 Ok(scene) => {
+                    if self.base_bounds.is_none()
+                        && !scene.frame.draw_list(&scene.model).positions().is_empty()
+                    {
+                        self.base_bounds = Some(scene.bounds());
+                    }
                     self.scene = Some(scene);
                     self.error = None;
                 }
@@ -212,6 +239,13 @@ impl Viewport {
             self.solo = solo;
             self.view_revision = u64::MAX;
         }
+        if view.camera.fit_requested {
+            view.camera.fit_requested = false;
+            if let Some(scene) = &self.scene {
+                self.base_bounds = Some(scene.bounds());
+            }
+            self.wake();
+        }
         if self.view_revision != view.revision() {
             if let Some(scene) = &mut self.scene {
                 scene.apply(view);
@@ -219,16 +253,16 @@ impl Viewport {
             self.view_revision = view.revision();
             self.wake();
         }
+        let cam_bounds = self.camera_bounds();
         // Turned to the fixed radius: take its size from the view as it is now.
         if view.proportional.fixed
             && view.proportional.model_radius.is_none()
-            && let Some(scene) = &self.scene
+            && self.scene.is_some()
         {
-            let rect = ui.available_rect_before_wrap();
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view.camera.view(fit_view(cam_bounds, size.0, size.1)),
             };
             view.proportional.settle(&mapper);
         }
@@ -262,7 +296,7 @@ impl Viewport {
             let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
             scene.advance(dt);
             let target = self.target.as_ref().expect("target was just ensured");
-            let fitted = fit_view(scene.bounds(), size.0, size.1);
+            let fitted = fit_view(cam_bounds, size.0, size.1);
             let list = scene.frame.draw_list(&scene.model);
             if let Err(e) = self.renderer.render_to_view(
                 &rs.device,
@@ -314,19 +348,19 @@ impl Viewport {
             rect,
             crate::options::tuning().background,
         );
-        if let Some(scene) = &self.scene
+        if self.scene.is_some()
             && let Some(texture) = &view.reference
             && let Some(reference) = &view.aids.reference
         {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view.camera.view(fit_view(cam_bounds, size.0, size.1)),
             };
             view_overlay::paint_reference(
                 &ui.painter_at(rect),
                 &mapper,
-                scene.bounds(),
+                cam_bounds,
                 &texture.0,
                 reference,
             );
@@ -339,11 +373,11 @@ impl Viewport {
                 egui::Color32::WHITE,
             );
         }
-        if let Some(scene) = &self.scene {
+        if self.scene.is_some() {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view.camera.view(fit_view(cam_bounds, size.0, size.1)),
             };
             let painter = ui.painter_at(rect);
             let theme = Theme::get(ui.ctx());
@@ -355,12 +389,15 @@ impl Viewport {
             if aids.rulers {
                 let pointer = ui.input(|i| i.pointer.hover_pos());
                 view_overlay::paint_rulers(&painter, &theme, rect, &mapper, pointer);
+            }
+            if aids.rulers || !aids.guides_x.is_empty() || !aids.guides_y.is_empty() {
                 view_overlay::interact_guides(
                     ui,
                     rect,
                     &mapper,
                     &mut view.aids,
                     &mut view.guide_from,
+                    aids.rulers,
                 );
             }
         }
@@ -398,7 +435,9 @@ impl Viewport {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view
+                    .camera
+                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
             if view.aids.stats {
                 let m = &scene.model;
@@ -450,7 +489,9 @@ impl Viewport {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view
+                    .camera
+                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
             let painter = ui.painter_at(rect);
             let theme = Theme::get(ui.ctx());
@@ -471,7 +512,9 @@ impl Viewport {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view
+                    .camera
+                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
             let painter = ui.painter_at(rect);
             let theme = Theme::get(ui.ctx());
@@ -492,14 +535,16 @@ impl Viewport {
                 let mapper = Mapper {
                     origin: [rect.min.x, rect.min.y],
                     size: [rect.width(), rect.height()],
-                    view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                    view: view
+                        .camera
+                        .view(fit_view(self.camera_bounds(), size.0, size.1)),
                 };
                 let theme = Theme::get(ui.ctx());
                 selection_overlay::paint_glues(&ui.painter_at(rect), &theme, &mapper, &segments);
             }
         }
         if let Some(e) = &self.error {
-            hint(ui, e.clone());
+            overlay::error(ui.ctx(), rect, e);
         }
         (response, ops, actions)
     }
@@ -514,14 +559,16 @@ impl Viewport {
         deformer: &DeformerTool,
         size: (u32, u32),
     ) -> Vec<Preview> {
-        let Some(scene) = self.scene.as_ref() else {
+        if self.scene.is_none() {
             return Vec::new();
-        };
+        }
         let model = doc.dispatcher.model();
         let mapper = Mapper {
             origin: [rect.min.x, rect.min.y],
             size: [rect.width(), rect.height()],
-            view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+            view: view
+                .camera
+                .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
         let at = crate::keyed::values(model, view);
         let lift = |previews: Vec<Preview>| -> Vec<Preview> {
@@ -583,7 +630,9 @@ impl Viewport {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view
+                    .camera
+                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
             if let Some(name) = mesh_tool::pick_drawn(
                 &scene.frame.draw_list(&scene.model),
@@ -641,7 +690,9 @@ impl Viewport {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view
+                    .camera
+                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
             if let Some(name) = mesh_tool::pick_drawn(
                 &scene.frame.draw_list(&scene.model),
@@ -654,16 +705,19 @@ impl Viewport {
             return;
         }
         let modifiers = ui.input(|i| i.modifiers);
+        let space = ui.input(|i| i.key_down(egui::Key::Space));
         let Some(p) = response.interact_pointer_pos() else {
             return;
         };
-        if drag.modifier_down(modifiers) {
+        if drag.modifier_down(modifiers) || space {
             return;
         }
         let mapper = Mapper {
             origin: [rect.min.x, rect.min.y],
             size: [rect.width(), rect.height()],
-            view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+            view: view
+                .camera
+                .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
         let picked = mesh_tool::pick_drawn(
             &scene.frame.draw_list(&scene.model),
@@ -694,11 +748,12 @@ impl Viewport {
         let Some(scene) = &self.scene else {
             return;
         };
-        let modifiers = ui.input(|i| i.modifiers);
+        let (modifiers, space) = ui.input(|i| (i.modifiers, i.key_down(egui::Key::Space)));
         let id = response.id.with("select-lasso");
         let primary = PointerButton::Primary;
         if response.dragged_by(primary)
             && !drag.modifier_down(modifiers)
+            && !space
             && let Some(p) = response.interact_pointer_pos()
         {
             let path = ui.data_mut(|d| {
@@ -714,15 +769,12 @@ impl Viewport {
             let theme = Theme::get(ui.ctx());
             let painter = ui.painter_at(rect);
             let points: Vec<egui::Pos2> = path.iter().map(|q| pos2(q[0], q[1])).collect();
-            painter.add(egui::Shape::convex_polygon(
-                points.clone(),
+            overlay::paint_lasso(
+                &painter,
+                &points,
                 theme.colors.accent.gamma_multiply(0.15),
-                egui::Stroke::NONE,
-            ));
-            painter.add(egui::Shape::closed_line(
-                points,
                 egui::Stroke::new(1.0, theme.colors.accent),
-            ));
+            );
         }
         if response.drag_stopped_by(primary) {
             let path = ui.data_mut(|d| d.remove_temp::<Vec<[f32; 2]>>(id));
@@ -732,7 +784,9 @@ impl Viewport {
             let mapper = Mapper {
                 origin: [rect.min.x, rect.min.y],
                 size: [rect.width(), rect.height()],
-                view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+                view: view
+                    .camera
+                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
             let inside =
                 mesh_tool::pick_in_lasso(&scene.frame.draw_list(&scene.model), &mapper, &path);
@@ -767,15 +821,17 @@ impl Viewport {
     ) -> (Vec<Result<Op, ToolError>>, Vec<&'static str>) {
         let mut ops = Vec::new();
         let mut actions = Vec::new();
-        let Some(scene) = &self.scene else {
+        if self.scene.is_none() {
             return (ops, actions);
-        };
+        }
         let theme = Theme::get(ui.ctx());
         let painter = ui.painter_at(rect);
         let mapper = Mapper {
             origin: [rect.min.x, rect.min.y],
             size: [rect.width(), rect.height()],
-            view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+            view: view
+                .camera
+                .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
         let model = doc.dispatcher.model();
         // Rotation handles are a twentieth of the view wide.
@@ -786,12 +842,18 @@ impl Viewport {
         let shape = name
             .as_deref()
             .and_then(|n| deformer_tool::Shape::of_at(model, n, radius, &param_at));
-        let (modifiers, escape) = ui.input(|i| (i.modifiers, i.key_pressed(egui::Key::Escape)));
+        let (modifiers, escape, space_down) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.key_pressed(egui::Key::Escape),
+                i.key_down(egui::Key::Space),
+            )
+        });
         let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
         let primary = PointerButton::Primary;
-        let tool_input = !drag.modifier_down(modifiers);
+        let tool_input = !drag.modifier_down(modifiers) && !space_down;
         // Cmd / Ctrl on the origin handle moves the whole rotation, not just its axis.
         tool.whole = modifiers.command;
         if let (Some(name), Some(shape)) = (&name, &shape) {
@@ -932,19 +994,27 @@ impl Viewport {
         let mapper = Mapper {
             origin: [rect.min.x, rect.min.y],
             size: [rect.width(), rect.height()],
-            view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+            view: view
+                .camera
+                .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
         let model = doc.dispatcher.model();
         tool.follow(model, view.last_mesh(), view.last_bone());
         let at = crate::keyed::values(model, view);
         let space = bone_tool::space_of(model, tool.mesh.as_deref(), &at);
         let joints = bone_tool::joints(model, &space, &at);
-        let (modifiers, escape) = ui.input(|i| (i.modifiers, i.key_pressed(egui::Key::Escape)));
+        let (modifiers, escape, space_down) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.key_pressed(egui::Key::Escape),
+                i.key_down(egui::Key::Space),
+            )
+        });
         let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
         let primary = PointerButton::Primary;
-        let tool_input = !drag.modifier_down(modifiers);
+        let tool_input = !drag.modifier_down(modifiers) && !space_down;
         if escape {
             tool.cancel();
         }
@@ -1073,7 +1143,8 @@ impl Viewport {
             tool.mesh.as_deref().unwrap_or("\u{2014}"),
             tool.bone.as_deref().unwrap_or("\u{2014}")
         );
-        overlay::status(ui.ctx(), rect, &status);
+        let y_offset = if self.solo.is_some() { 30.0 } else { 0.0 };
+        overlay::status_offset(ui.ctx(), rect, &status, y_offset);
         overlay::flyout(ui.ctx(), rect, |ui| bone_overlay::options(ui, tool));
         (ops, Vec::new())
     }
@@ -1102,7 +1173,9 @@ impl Viewport {
         let mapper = Mapper {
             origin: [rect.min.x, rect.min.y],
             size: [rect.width(), rect.height()],
-            view: view.camera.view(fit_view(scene.bounds(), size.0, size.1)),
+            view: view
+                .camera
+                .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
         let model = doc.dispatcher.model();
         let mesh = tool
@@ -1139,13 +1212,19 @@ impl Viewport {
             .filter(|_| self.focus_drawn && self.focus_mesh.as_deref() == tool.mesh())
             .map(|f| f.id);
         mesh_overlay::veil(&painter, &theme, rect, focus);
-        let (modifiers, escape) = ui.input(|i| (i.modifiers, i.key_pressed(egui::Key::Escape)));
+        let (modifiers, escape, space_down) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.key_pressed(egui::Key::Escape),
+                i.key_down(egui::Key::Space),
+            )
+        });
         let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
         // The press position: a drag is reported only after it has moved.
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
         let primary = PointerButton::Primary;
-        let tool_input = !drag.modifier_down(modifiers);
+        let tool_input = !drag.modifier_down(modifiers) && !space_down;
         if let Some((name, mesh)) = &mesh {
             tool.sanitize(mesh.positions.len());
             tool.center = crate::mirror::center(model, &view.mirror_center);
@@ -1346,7 +1425,7 @@ impl Viewport {
         self.wake();
     }
 
-    /// Pan (trackpad scroll, middle drag, or Shift + drag) and zoom (mouse wheel,
+    /// Pan (trackpad scroll, middle drag, or Space + drag) and zoom (mouse wheel,
     /// pinch) the camera.
     fn navigate(
         &mut self,
@@ -1357,15 +1436,17 @@ impl Viewport {
         radius_wheel: bool,
     ) {
         let size = [rect.width(), rect.height()];
-        // The mesh tool takes Shift + drag for its box selection.
-        let shift = ui.input(|i| i.modifiers.shift) && view.tool != Tool::Mesh;
-        if response.dragged_by(PointerButton::Middle)
-            || (shift && response.dragged_by(PointerButton::Primary))
-        {
+        let space = ui.input(|i| i.key_down(egui::Key::Space));
+        let panning = response.dragged_by(PointerButton::Middle)
+            || (space && response.dragged_by(PointerButton::Primary));
+        if panning {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             let d = ui.input(|i| i.pointer.delta());
             view.camera.pan([d.x, d.y], size);
             view.touch();
             self.wake();
+        } else if space && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         if radius_wheel {
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);

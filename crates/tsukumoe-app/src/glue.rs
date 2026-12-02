@@ -78,6 +78,7 @@ pub fn create(
     }
     let mut scene = Scene::new(model).map_err(|_| "glue-err-no-vertices")?;
     scene.apply(view);
+    scene.frame.evaluate(&scene.model);
     let drawn = |name: &str, picked: &BTreeSet<u32>| -> Option<Vec<(u32, Point)>> {
         let all = scene.drawn_positions(name)?;
         picked
