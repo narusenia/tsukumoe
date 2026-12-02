@@ -414,6 +414,94 @@ pub fn show_at(
                     }
                 }
             });
+            if !g.nodes.is_empty() {
+                form_row(ui, &tr(&ctx, "inspector-glue-weights"), |ui| {
+                    let count = g.nodes.len();
+                    let make_nodes = |weight_at: &dyn Fn(usize, f32) -> f32| {
+                        g.nodes
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| tsukumoe_core::rig::GlueNode {
+                                index_a: n.index_a,
+                                index_b: n.index_b,
+                                weight: weight_at(i, n.weight).clamp(0.0, 1.0),
+                            })
+                            .collect()
+                    };
+                    if ui
+                        .small_button(tr(&ctx, "inspector-glue-weight-even"))
+                        .clicked()
+                    {
+                        command = Some(Command::SetGlueNodes {
+                            name: name.clone(),
+                            nodes: make_nodes(&|_, _| 0.5),
+                        });
+                    }
+                    if ui
+                        .small_button(tr(&ctx, "inspector-glue-weight-ramp-a"))
+                        .clicked()
+                    {
+                        let denom = (count.saturating_sub(1)).max(1) as f32;
+                        command = Some(Command::SetGlueNodes {
+                            name: name.clone(),
+                            nodes: make_nodes(&|i, _| {
+                                if count <= 1 { 0.5 } else { i as f32 / denom }
+                            }),
+                        });
+                    }
+                    if ui
+                        .small_button(tr(&ctx, "inspector-glue-weight-ramp-b"))
+                        .clicked()
+                    {
+                        let denom = (count.saturating_sub(1)).max(1) as f32;
+                        command = Some(Command::SetGlueNodes {
+                            name: name.clone(),
+                            nodes: make_nodes(&|i, _| {
+                                if count <= 1 {
+                                    0.5
+                                } else {
+                                    1.0 - (i as f32 / denom)
+                                }
+                            }),
+                        });
+                    }
+                    if ui
+                        .small_button(tr(&ctx, "inspector-glue-weight-invert"))
+                        .clicked()
+                    {
+                        command = Some(Command::SetGlueNodes {
+                            name: name.clone(),
+                            nodes: make_nodes(&|_, w| 1.0 - w),
+                        });
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt(("inspector-glue-nodes", name))
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for (idx, node) in g.nodes.iter().enumerate() {
+                            let label = format!("#{idx} ({}↔{})", node.index_a, node.index_b);
+                            form_row(ui, &label, |ui| {
+                                if let Some((v, ended)) =
+                                    live_field(ui, node.weight, 0.0..=1.0, 0.01, &label, Some(0.5))
+                                {
+                                    requests.live = Some(Live {
+                                        key: format!("{name}/glue-node-{idx}"),
+                                        ended,
+                                    });
+                                    if let Some(v) = v {
+                                        let mut nodes = g.nodes.clone();
+                                        nodes[idx].weight = v;
+                                        command = Some(Command::SetGlueNodes {
+                                            name: name.clone(),
+                                            nodes,
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    });
+            }
         }
         Selection::Part(name) => {
             let p = model

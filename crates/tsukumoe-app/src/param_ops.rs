@@ -52,7 +52,7 @@ impl ParamError {
     }
 }
 
-/// The meshes and deformers in `selection`, as command targets.
+/// The meshes, deformers, glues and bones in `selection`, as command targets.
 pub fn elements(selection: &[Selection]) -> Vec<ElementRef> {
     selection
         .iter()
@@ -61,6 +61,8 @@ pub fn elements(selection: &[Selection]) -> Vec<ElementRef> {
             Selection::Warp(n) | Selection::Rotation(n) => {
                 Some(ElementRef::Deformer { name: n.clone() })
             }
+            Selection::Glue(n) => Some(ElementRef::Glue { name: n.clone() }),
+            Selection::Bone(n) => Some(ElementRef::Bone { name: n.clone() }),
             _ => None,
         })
         .collect()
@@ -755,5 +757,107 @@ mod tests {
         assert!(m.undo());
         assert_eq!(names(&m), ["A", "B", "C"]);
         assert_eq!(m.parameters().get(a).unwrap().group, None);
+    }
+
+    #[test]
+    fn bone_and_glue_selections_bind_and_accept_keys() {
+        let mut m = Model::new();
+        m.apply(Command::AddPart {
+            name: "P".into(),
+            parent: None,
+        })
+        .unwrap();
+        let tri = |name: &str| Command::AddMesh {
+            name: name.into(),
+            part: "P".into(),
+            positions: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+        };
+        m.apply(tri("A")).unwrap();
+        m.apply(tri("B")).unwrap();
+        m.apply(Command::AddGlue {
+            name: "G".into(),
+            mesh_a: "A".into(),
+            mesh_b: "B".into(),
+            nodes: vec![tsukumoe_core::rig::GlueNode {
+                index_a: 0,
+                index_b: 0,
+                weight: 0.5,
+            }],
+            intensity: 1.0,
+        })
+        .unwrap();
+        m.apply(Command::AddBone {
+            name: "Root".into(),
+            parent: None,
+            base: tsukumoe_core::command::BoneBase {
+                translation: [0.0, 0.0],
+                rotation_degrees: 0.0,
+                scale: [1.0, 1.0],
+            },
+        })
+        .unwrap();
+        m.apply(Command::AddParameter {
+            name: "X".into(),
+            min: -1.0,
+            max: 1.0,
+            default: 0.0,
+            repeat: false,
+        })
+        .unwrap();
+
+        let sel = [Selection::Bone("Root".into()), Selection::Glue("G".into())];
+        assert_eq!(
+            elements(&sel),
+            vec![
+                ElementRef::Bone {
+                    name: "Root".into()
+                },
+                ElementRef::Glue { name: "G".into() },
+            ]
+        );
+        let (cmd, _) = bind(&m, "X", &sel).unwrap();
+        m.apply(cmd).unwrap();
+        assert!(
+            binding_of(
+                &m,
+                &ElementRef::Bone {
+                    name: "Root".into()
+                }
+            )
+            .is_some()
+        );
+        assert!(binding_of(&m, &ElementRef::Glue { name: "G".into() }).is_some());
+
+        let (cmd, _) = add_key(&m, "X", 0.5, &sel).unwrap();
+        m.apply(cmd).unwrap();
+        assert_eq!(
+            keys_of(
+                &m,
+                "X",
+                &ElementRef::Bone {
+                    name: "Root".into()
+                }
+            ),
+            Some(vec![-1.0, 0.0, 0.5, 1.0])
+        );
+        assert_eq!(
+            keys_of(&m, "X", &ElementRef::Glue { name: "G".into() }),
+            Some(vec![-1.0, 0.0, 0.5, 1.0])
+        );
+
+        let (cmd, _) = unbind(&m, "X", &sel).unwrap();
+        m.apply(cmd).unwrap();
+        assert!(
+            binding_of(
+                &m,
+                &ElementRef::Bone {
+                    name: "Root".into()
+                }
+            )
+            .is_none()
+        );
+        assert!(binding_of(&m, &ElementRef::Glue { name: "G".into() }).is_none());
     }
 }

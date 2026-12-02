@@ -178,6 +178,7 @@ mod tests {
             Command::AddGlue { .. } => "add_glue",
             Command::RemoveGlue { .. } => "remove_glue",
             Command::SetGlueIntensity { .. } => "set_glue_intensity",
+            Command::SetGlueNodes { .. } => "set_glue_nodes",
             Command::RenamePart { .. } => "rename_part",
             Command::RenameMesh { .. } => "rename_mesh",
             Command::RenameWarp { .. } => "rename_warp",
@@ -297,6 +298,14 @@ mod tests {
             Command::SetGlueIntensity {
                 name: "Seam".into(),
                 intensity: 0.5,
+            },
+            Command::SetGlueNodes {
+                name: "Seam".into(),
+                nodes: vec![GlueNode {
+                    index_a: 0,
+                    index_b: 1,
+                    weight: 0.25,
+                }],
             },
             Command::AddWarpDeformer {
                 name: "FaceWarp".into(),

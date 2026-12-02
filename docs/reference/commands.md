@@ -696,6 +696,20 @@ Sets the base intensity of a glue. Fails if it has keyforms.
 {"type":"set_glue_intensity","name":"Seam","intensity":0.5}
 ```
 
+### `set_glue_nodes`
+
+Replaces the vertex pairs and weights of a glue. Each weight lies in `0..=1`.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `nodes` | GlueNode[] | yes |  |
+| `type` | `"set_glue_nodes"` | no |  |
+
+```json
+{"type":"set_glue_nodes","name":"Seam","nodes":[{"index_a":0,"index_b":1,"weight":0.25}]}
+```
+
 ### `set_glue_keyform`
 
 Replaces one keyform of a glue (the key is one index per axis of its binding).

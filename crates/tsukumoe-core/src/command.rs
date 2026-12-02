@@ -373,6 +373,8 @@ pub enum Command {
     RemoveGlue { name: String },
     /// Sets the base intensity of a glue. Fails if it has keyforms.
     SetGlueIntensity { name: String, intensity: f32 },
+    /// Replaces the vertex pairs and weights of a glue. Each weight lies in `0..=1`.
+    SetGlueNodes { name: String, nodes: Vec<GlueNode> },
     /// Replaces one keyform of a glue (the key is one index per axis of its binding).
     SetGlueKeyform {
         name: String,
@@ -966,6 +968,16 @@ impl Model {
                 self.reject_keyforms::<Glue>(id, name, |g| g.keyforms.is_some())?;
                 self.modify(changes, id, |g| g.intensity = *intensity);
             }
+            Command::SetGlueNodes { name, nodes } => {
+                let id = self.resolve::<Glue>(name)?;
+                if !nodes
+                    .iter()
+                    .all(|n| n.weight.is_finite() && (0.0..=1.0).contains(&n.weight))
+                {
+                    return Err(refused(name, "bad-range"));
+                }
+                self.modify(changes, id, |g| g.nodes = nodes.clone());
+            }
             Command::RenamePart { name, new_name } => {
                 let id = self.resolve::<Part>(name)?;
                 self.rename(changes, id, new_name)?;
@@ -1322,6 +1334,14 @@ mod tests {
             Command::SetGlueIntensity {
                 name: "Seam".into(),
                 intensity: 0.5,
+            },
+            Command::SetGlueNodes {
+                name: "Seam".into(),
+                nodes: vec![GlueNode {
+                    index_a: 0,
+                    index_b: 1,
+                    weight: 0.25,
+                }],
             },
             glue("Gone", 1.0),
             Command::RemoveGlue {
@@ -1873,6 +1893,44 @@ mod tests {
                 })
                 .is_err()
         );
+        assert!(
+            model
+                .apply(Command::SetGlueNodes {
+                    name: "G".into(),
+                    nodes: vec![GlueNode {
+                        index_a: 0,
+                        index_b: 1,
+                        weight: 1.5,
+                    }],
+                })
+                .is_err()
+        );
+        assert!(
+            model
+                .apply(Command::SetGlueNodes {
+                    name: "G".into(),
+                    nodes: vec![GlueNode {
+                        index_a: 0,
+                        index_b: 99,
+                        weight: 0.5,
+                    }],
+                })
+                .is_err()
+        );
+        model
+            .apply(Command::SetGlueNodes {
+                name: "G".into(),
+                nodes: vec![GlueNode {
+                    index_a: 0,
+                    index_b: 1,
+                    weight: 0.25,
+                }],
+            })
+            .unwrap();
+        let id = model.glues().find("G").unwrap();
+        assert_eq!(model.glues().get(id).unwrap().nodes[0].weight, 0.25);
+        assert!(model.undo());
+        assert_eq!(model.glues().get(id).unwrap().nodes[0].weight, 0.5);
     }
 
     #[test]
