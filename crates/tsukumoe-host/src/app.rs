@@ -53,7 +53,9 @@ struct Host {
     last_frame: Instant,
     /// Draw until this time.
     active_until: Instant,
-    error: Option<String>,
+    render_error: Option<String>,
+    tracking_error: Option<String>,
+    settings_error: Option<String>,
     prefs: Preferences,
     themes: Vec<NamedTheme>,
     /// Where preferences are saved; `None` when the environment has no home.
@@ -167,10 +169,8 @@ impl Host {
         }
         if theme_changed || density_changed || language_changed {
             self.prefs.apply(&ctx, &self.themes);
-            if let Some(dir) = &self.config
-                && let Err(e) = settings::write_preferences(dir, &self.prefs)
-            {
-                self.error = Some(e);
+            if let Some(dir) = &self.config {
+                self.settings_error = settings::write_preferences(dir, &self.prefs).err();
             }
         }
     }
@@ -198,37 +198,52 @@ impl Host {
         self.wake();
     }
 
-    /// Starts or stops the VMC receiver; a bind failure is shown in the panel.
-    fn set_tracking(&mut self, ctx: &egui::Context, on: bool) {
+    /// Starts or stops the VMC receiver; a bind failure is recorded and returned.
+    fn set_tracking(&mut self, ctx: &egui::Context, on: bool) -> Result<(), String> {
         if !on {
             self.live.detach();
-            return;
+            self.tracking_error = None;
+            return Ok(());
         }
         match self.port.trim().parse::<u16>() {
-            Ok(port) if port != 0 => match VmcReceiver::bind(("0.0.0.0", port)) {
+            Ok(port) if port != 0 => match VmcReceiver::bind(("127.0.0.1", port)) {
                 Ok(rx) => {
                     self.live.attach(Box::new(rx));
-                    self.error = None;
+                    self.tracking_error = None;
+                    Ok(())
                 }
-                Err(e) => self.error = Some(format!("UDP {port}: {e}")),
+                Err(e) => {
+                    let msg = format!("UDP {port}: {e}");
+                    self.tracking_error = Some(msg.clone());
+                    Err(msg)
+                }
             },
-            _ => self.error = Some(tr(ctx, "live-port-invalid")),
+            _ => {
+                let msg = tr(ctx, "live-port-invalid");
+                self.tracking_error = Some(msg.clone());
+                Err(msg)
+            }
         }
     }
 
-    /// Starts or stops the Syphon output; a failure is shown in the panel.
+    /// Starts or stops the Syphon output; a failure is recorded and returned.
     #[cfg(all(feature = "syphon", target_os = "macos"))]
-    fn set_syphon(&mut self, on: bool) {
+    fn set_syphon(&mut self, on: bool) -> Result<(), String> {
         if !on {
             self.output.detach();
-            return;
+            self.output_error = None;
+            return Ok(());
         }
         match SyphonSink::new(self.syphon_name.trim()) {
             Ok(sink) => {
                 self.output.attach(Box::new(sink));
                 self.output_error = None;
+                Ok(())
             }
-            Err(e) => self.output_error = Some(e),
+            Err(e) => {
+                self.output_error = Some(e.clone());
+                Err(e)
+            }
         }
     }
 
@@ -240,7 +255,7 @@ impl Host {
         ui.horizontal(|ui| {
             let mut on = self.output.enabled();
             if switch(ui, &mut on, &text("syphon-title")).changed() {
-                self.set_syphon(on);
+                let _ = self.set_syphon(on);
             }
             if let Some(sink) = self.output.sink() {
                 let (key, tone) = match sink.status() {
@@ -256,19 +271,24 @@ impl Host {
         });
     }
 
-    /// Starts or stops the Spout output; a failure is shown in the panel.
+    /// Starts or stops the Spout output; a failure is recorded and returned.
     #[cfg(all(feature = "spout", windows))]
-    fn set_spout(&mut self, on: bool) {
+    fn set_spout(&mut self, on: bool) -> Result<(), String> {
         if !on {
             self.output.detach();
-            return;
+            self.output_error = None;
+            return Ok(());
         }
         match SpoutSink::new(self.spout_name.trim()) {
             Ok(sink) => {
                 self.output.attach(Box::new(sink));
                 self.output_error = None;
+                Ok(())
             }
-            Err(e) => self.output_error = Some(e),
+            Err(e) => {
+                self.output_error = Some(e.clone());
+                Err(e)
+            }
         }
     }
 
@@ -280,7 +300,7 @@ impl Host {
         ui.horizontal(|ui| {
             let mut on = self.output.enabled();
             if switch(ui, &mut on, &text("spout-title")).changed() {
-                self.set_spout(on);
+                let _ = self.set_spout(on);
             }
             if let Some(sink) = self.output.sink() {
                 let (key, tone) = match sink.status() {
@@ -303,7 +323,7 @@ impl Host {
         ui.horizontal(|ui| {
             let mut on = self.live.enabled();
             if switch(ui, &mut on, &text("live-tracking")).changed() {
-                self.set_tracking(&ctx, on);
+                let _ = self.set_tracking(&ctx, on);
             }
             let (key, tone) = match self.live.status() {
                 Status::Off => ("live-status-off", Tone::Neutral),
@@ -394,8 +414,14 @@ impl Host {
             #[cfg(all(feature = "spout", windows))]
             self.spout_panel(ui);
             self.appearance(ui);
-            for e in self.error.iter().chain(&self.output_error) {
-                hint(ui, e.clone());
+            for e in self
+                .render_error
+                .iter()
+                .chain(&self.tracking_error)
+                .chain(&self.output_error)
+                .chain(&self.settings_error)
+            {
+                badge(ui, e, Tone::Error);
             }
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
@@ -506,7 +532,7 @@ impl Host {
                 .render(&rs.device, &rs.queue, &target.view, size, dt)
             {
                 Ok(()) => {
-                    self.error = None;
+                    self.render_error = None;
                     // The output gets the same frame the window just drew.
                     let viewer = &mut self.viewer;
                     if let Err(e) =
@@ -519,7 +545,7 @@ impl Host {
                         self.output.detach();
                     }
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => self.render_error = Some(e),
             }
             ui.ctx().request_repaint();
         }
@@ -637,7 +663,9 @@ pub fn run(mut options: Options) -> Result<(), String> {
                 target: None,
                 last_frame: Instant::now(),
                 active_until: Instant::now() + SETTLE,
-                error: (!theme_errors.is_empty()).then(|| theme_errors.join("\n")),
+                render_error: None,
+                tracking_error: None,
+                settings_error: (!theme_errors.is_empty()).then(|| theme_errors.join("\n")),
                 prefs,
                 themes,
                 config,
@@ -656,23 +684,14 @@ pub fn run(mut options: Options) -> Result<(), String> {
             };
             #[cfg(all(feature = "syphon", target_os = "macos"))]
             if options.syphon {
-                host.set_syphon(true);
-                if let Some(e) = host.error.take() {
-                    return Err(e.into());
-                }
+                host.set_syphon(true)?;
             }
             #[cfg(all(feature = "spout", windows))]
             if options.spout {
-                host.set_spout(true);
-                if let Some(e) = host.error.take() {
-                    return Err(e.into());
-                }
+                host.set_spout(true)?;
             }
             if options.vmc_port.is_some() {
-                host.set_tracking(&cc.egui_ctx, true);
-                if let Some(e) = host.error.take() {
-                    return Err(e.into());
-                }
+                host.set_tracking(&cc.egui_ctx, true)?;
             }
             Ok(Box::new(host))
         }),

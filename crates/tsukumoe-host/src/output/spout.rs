@@ -13,12 +13,13 @@ use spout_rs::{DirectSharedTexture, SpoutDirectSender};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_RESOURCE_MISC_SHARED,
-    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIResource;
+use windows::Win32::Graphics::Dxgi::{DXGI_SHARED_RESOURCE_READ, IDXGIResource1};
 use windows::core::Interface;
 
 use super::readback::Readback;
@@ -89,26 +90,24 @@ fn create_texture(
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         CPUAccessFlags: 0,
-        MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
+        MiscFlags: (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX).0
+            as u32,
     };
     let fail = |e: windows::core::Error| format!("Spout: could not make a {w}x{h} texture: {e}");
     let mut texture = None;
     // SAFETY: `desc` is fully initialised and the out-pointer outlives the call.
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(fail)?;
     let texture = texture.ok_or("Spout: D3D11 returned no texture")?;
-    // SAFETY: a texture made with MISC_SHARED supports `GetSharedHandle`.
+    // SAFETY: a texture made with MISC_SHARED_NTHANDLE supports `CreateSharedHandle`,
+    // which returns a genuine NT kernel handle that `OwnedHandle` safely owns and closes.
     let handle = unsafe {
         texture
-            .cast::<IDXGIResource>()
+            .cast::<IDXGIResource1>()
             .map_err(fail)?
-            .GetSharedHandle()
+            .CreateSharedHandle(None, DXGI_SHARED_RESOURCE_READ.0, None)
     }
     .map_err(fail)?;
-    // shortcut: this is a legacy (KMT) share handle, which is not a real kernel
-    // handle, but DirectSharedTexture only takes an OwnedHandle, so dropping it
-    // runs a CloseHandle that fails harmlessly (it raises only under a debugger
-    // or Application Verifier); switch if spout-rs gains a raw-handle constructor.
-    // SAFETY: the value is never used as an owned handle beyond that close.
+    // SAFETY: `CreateSharedHandle` transfers ownership of a new kernel handle.
     let owned = unsafe { OwnedHandle::from_raw_handle(handle.0) };
     let shared = DirectSharedTexture::from_owned_handle(owned, w, h, DXGI_FORMAT)
         .ok_or("Spout: the shared texture has no handle")?;
@@ -141,20 +140,26 @@ impl FrameSink for SpoutSink {
             .extend(rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
         if self.published.as_ref().is_none_or(|p| p.1 != size) {
             let (texture, shared) = create_texture(&self.device, size)?;
-            let updated = match self.published.take() {
-                Some((_, _, mut sender)) => sender.update(shared).then_some(sender),
-                None => None,
-            };
-            let (texture, sender) = match updated {
-                Some(sender) => (texture, sender),
-                // The old sender is gone or refused the update: register anew
-                // with a fresh texture (`update` consumed the first one).
+            let (texture, sender) = match self.published.take() {
                 None => {
-                    let (texture, shared) = create_texture(&self.device, size)?;
                     let sender = SpoutDirectSender::new(&self.name, shared).ok_or_else(|| {
                         format!("Spout: could not register the sender '{}'", self.name)
                     })?;
                     (texture, sender)
+                }
+                Some((_, _, mut sender)) => {
+                    if sender.update(shared) {
+                        (texture, sender)
+                    } else {
+                        // The old sender refused the resize update: register anew
+                        // with a fresh texture (`update` consumed the first one).
+                        let (texture, shared) = create_texture(&self.device, size)?;
+                        let sender =
+                            SpoutDirectSender::new(&self.name, shared).ok_or_else(|| {
+                                format!("Spout: could not register the sender '{}'", self.name)
+                            })?;
+                        (texture, sender)
+                    }
                 }
             };
             self.published = Some((texture, size, sender));
