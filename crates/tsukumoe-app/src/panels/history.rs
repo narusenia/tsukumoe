@@ -124,32 +124,83 @@ fn humanize(ctx: &egui::Context, label: &str) -> String {
     }
 }
 
+#[derive(Clone)]
+struct LabelCache {
+    language: tsukumoe_ui::Language,
+    revision: u64,
+    len: usize,
+    labels: std::sync::Arc<Vec<String>>,
+}
+
+fn cached_labels(ctx: &egui::Context, dispatcher: &Dispatcher) -> std::sync::Arc<Vec<String>> {
+    let language = tsukumoe_ui::language(ctx);
+    let revision = dispatcher.revision();
+    let len = dispatcher.log().len();
+    let id = egui::Id::unique("tsukumoe-history-labels");
+    if let Some(hit) = ctx.data(|d| d.get_temp::<LabelCache>(id))
+        && hit.language == language
+        && hit.revision == revision
+        && hit.len == len
+    {
+        return hit.labels;
+    }
+    let mut labels = Vec::with_capacity(len + 1);
+    labels.push(tr(ctx, "history-initial"));
+    for i in 0..len {
+        let text = dispatcher
+            .name_of(i)
+            .as_deref()
+            .map_or_else(|| tr(ctx, "history-initial"), |l| humanize(ctx, l));
+        labels.push(text);
+    }
+    let labels = std::sync::Arc::new(labels);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            LabelCache {
+                language,
+                revision,
+                len,
+                labels: labels.clone(),
+            },
+        );
+    });
+    labels
+}
+
 pub fn show(ui: &mut Ui, dispatcher: &mut Dispatcher) {
     let ctx = ui.ctx().clone();
+    let labels = cached_labels(&ctx, dispatcher);
+    let cursor = dispatcher.cursor();
+    let row_height = tsukumoe_ui::Theme::get(&ctx).metrics.control;
     let mut jump = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            for row in rows(dispatcher) {
-                let text = row
-                    .label
-                    .as_deref()
-                    .map_or_else(|| tr(&ctx, "history-initial"), |l| humanize(&ctx, l));
-                let undone = row.state == RowState::Undone;
-                let response = if undone {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+        ui,
+        row_height,
+        labels.len(),
+        |ui, range| {
+            for position in range {
+                let text = &labels[position];
+                let state = match position.cmp(&cursor) {
+                    std::cmp::Ordering::Less => RowState::Applied,
+                    std::cmp::Ordering::Equal => RowState::Current,
+                    std::cmp::Ordering::Greater => RowState::Undone,
+                };
+                let response = if state == RowState::Undone {
                     ui.scope(|ui| {
                         ui.multiply_opacity(0.55);
-                        selectable_row(ui, false, None, &text)
+                        selectable_row(ui, false, None, text)
                     })
                     .inner
                 } else {
-                    selectable_row(ui, row.state == RowState::Current, None, &text)
+                    selectable_row(ui, state == RowState::Current, None, text)
                 };
                 if response.clicked() {
-                    jump = Some(row.position);
+                    jump = Some(position);
                 }
             }
-        });
+        },
+    );
     if let Some(position) = jump {
         dispatcher.jump_to(position);
     }

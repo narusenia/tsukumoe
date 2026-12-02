@@ -125,8 +125,10 @@ pub fn paint_outlines(
                 pos2(s[0], s[1])
             })
         };
-        let lines: Vec<egui::Shape> = boundary_edges(d.indices)
-            .into_iter()
+        let lines: Vec<egui::Shape> = scene
+            .boundary_edges(i, d.indices)
+            .iter()
+            .copied()
             .filter_map(|(a, b)| Some([screen(a)?, screen(b)?]))
             .filter(|l| Rect::from_two_pos(l[0], l[1]).intersects(clip))
             .map(|l| egui::Shape::line_segment(l, stroke))
@@ -215,8 +217,10 @@ pub fn paint_hover(painter: &Painter, theme: &Theme, m: &Mapper, scene: &Scene, 
                 pos2(s[0], s[1])
             })
         };
-        let lines: Vec<egui::Shape> = boundary_edges(d.indices)
-            .into_iter()
+        let lines: Vec<egui::Shape> = scene
+            .boundary_edges(i, d.indices)
+            .iter()
+            .copied()
             .filter_map(|(a, b)| Some([screen(a)?, screen(b)?]))
             .filter(|l| Rect::from_two_pos(l[0], l[1]).intersects(clip))
             .map(|l| egui::Shape::line_segment(l, stroke))

@@ -559,11 +559,12 @@ impl Editor {
                 });
             }
         }
-        if self.drag != before
-            && let Some(dir) = &self.settings_dir
-            && let Err(e) = settings::write(dir, DRAG_FILE, &self.drag.to_json())
-        {
-            self.toasts.push(ctx, Tone::Error, e);
+        if self.drag != before {
+            if ctx.input(|i| i.pointer.any_down()) {
+                self.drag_dirty = true;
+            } else {
+                self.save_drag(ctx);
+            }
         }
     }
 
@@ -737,7 +738,17 @@ impl Editor {
         }
     }
 
-    fn save_options(&mut self, ctx: &Context) {
+    pub(super) fn save_drag(&mut self, ctx: &Context) {
+        self.drag_dirty = false;
+        if let Some(dir) = &self.settings_dir
+            && let Err(e) = settings::write(dir, DRAG_FILE, &self.drag.to_json())
+        {
+            self.toasts.push(ctx, Tone::Error, e);
+        }
+    }
+
+    pub(super) fn save_options(&mut self, ctx: &Context) {
+        self.options_dirty = false;
         if let Some(dir) = &self.settings_dir
             && let Err(e) = settings::write(dir, OPTIONS_FILE, &self.options.to_json())
         {
@@ -745,13 +756,18 @@ impl Editor {
         }
     }
 
-    /// Runs `draw` on the options; when it changed them, puts them in range and saves.
+    /// Runs `draw` on the options; when it changed them, puts them in range and saves
+    /// (debouncing disk writes while a pointer button is held during a drag).
     fn edit_options(&mut self, ctx: &Context, draw: impl FnOnce(&mut Options)) {
         let before = self.options.clone();
         draw(&mut self.options);
         if self.options != before {
             self.options = self.options.clone().clamped();
-            self.save_options(ctx);
+            if ctx.input(|i| i.pointer.any_down()) {
+                self.options_dirty = true;
+            } else {
+                self.save_options(ctx);
+            }
         }
     }
 

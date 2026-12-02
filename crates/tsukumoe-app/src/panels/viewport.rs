@@ -668,14 +668,14 @@ impl Viewport {
             response.context_menu(|ui| ui.close());
             return;
         };
-        let rows = crate::tree_model::rows(model, view.tree(panel), panel);
-        let Some(row) = rows.iter().find(|r| r.selection() == item) else {
-            response.context_menu(|ui| ui.close());
-            return;
-        };
-        let lists = tree::Lists::of(model);
         let ctx = response.ctx.clone();
         response.context_menu(|ui| {
+            let rows = crate::tree_model::rows(model, view.tree(panel), panel);
+            let Some(row) = rows.iter().find(|r| r.selection() == item) else {
+                ui.close();
+                return;
+            };
+            let lists = tree::Lists::of(model);
             tree::row_menu(ui, model, view, panel, row, &lists, &mut self.menu_outs);
             ui.separator();
             for (key, action) in [
@@ -1447,7 +1447,6 @@ impl Viewport {
                         tool,
                         response.hover_pos(),
                     );
-                    ui.ctx().request_repaint();
                 }
                 let hint = if tool.pen {
                     "mesh-edit-pen-hint"
@@ -1582,7 +1581,8 @@ fn paint_solo_badge(ui: &Ui, rect: Rect, view: &mut ViewState) {
     }
 }
 
-/// What is behind the picture: nothing (the theme's surface), a flat colour, or a checker.
+/// What is behind the picture: nothing (the theme's surface), a flat colour, or a
+/// GPU-tiled checker texture (2×2 texels repeated at 16pt per cell).
 fn paint_background(painter: &egui::Painter, rect: Rect, background: crate::options::Background) {
     use crate::options::Background;
     match background {
@@ -1594,23 +1594,34 @@ fn paint_background(painter: &egui::Painter, rect: Rect, background: crate::opti
             painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
         }
         Background::Checker => {
-            const TILE: f32 = 16.0;
-            painter.rect_filled(rect, 0.0, egui::Color32::from_gray(204));
-            let dark = egui::Color32::from_gray(153);
-            let (cols, rows) = (
-                (rect.width() / TILE).ceil() as i32,
-                (rect.height() / TILE).ceil() as i32,
+            const CELL: f32 = 16.0;
+            let ctx = painter.ctx();
+            let id = egui::Id::unique("tsukumoe-checker-tex");
+            let tex = ctx
+                .data(|d| d.get_temp::<egui::TextureHandle>(id))
+                .unwrap_or_else(|| {
+                    let light = egui::Color32::from_gray(204);
+                    let dark = egui::Color32::from_gray(153);
+                    let image = egui::ColorImage {
+                        size: [2, 2],
+                        source_size: egui::vec2(2.0, 2.0),
+                        pixels: vec![dark, light, light, dark],
+                    };
+                    let options = egui::TextureOptions {
+                        magnification: egui::TextureFilter::Nearest,
+                        minification: egui::TextureFilter::Nearest,
+                        wrap_mode: egui::TextureWrapMode::Repeat,
+                        mipmap_mode: None,
+                    };
+                    let handle = ctx.load_texture("tsukumoe-checker", image, options);
+                    ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+                    handle
+                });
+            let uv = Rect::from_min_max(
+                pos2(0.0, 0.0),
+                pos2(rect.width() / (CELL * 2.0), rect.height() / (CELL * 2.0)),
             );
-            let tiles: Vec<egui::Shape> = (0..rows)
-                .flat_map(|r| (0..cols).map(move |c| (r, c)))
-                .filter(|(r, c)| (r + c) % 2 == 0)
-                .map(|(r, c)| {
-                    let min = rect.min + egui::vec2(c as f32 * TILE, r as f32 * TILE);
-                    let tile = Rect::from_min_size(min, egui::vec2(TILE, TILE)).intersect(rect);
-                    egui::Shape::rect_filled(tile, 0.0, dark)
-                })
-                .collect();
-            painter.extend(tiles);
+            painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
         }
     }
 }

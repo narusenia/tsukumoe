@@ -8,6 +8,9 @@
 //! Keys are Fluent identifiers: lowercase words joined by `-`, area first
 //! (`dialog-close`, `host-reset`).
 
+use std::collections::HashMap;
+use std::sync::RwLock;
+
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
 use schemars::JsonSchema;
@@ -107,7 +110,8 @@ fn bundle(language: Language) -> Bundle {
 pub struct I18n {
     language: Language,
     chosen: Bundle,
-    english: Bundle,
+    english: Option<Bundle>,
+    cache: RwLock<HashMap<String, String>>,
 }
 
 impl I18n {
@@ -115,7 +119,8 @@ impl I18n {
         Self {
             language,
             chosen: bundle(language),
-            english: bundle(Language::En),
+            english: (language != Language::En).then(|| bundle(Language::En)),
+            cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -123,13 +128,25 @@ impl I18n {
         self.language
     }
 
-    /// The message for `key`.
+    /// The message for `key` (cached per key for zero-argument lookups).
     pub fn tr(&self, key: &str) -> String {
-        self.tr_args(key, &[])
+        if let Ok(guard) = self.cache.read()
+            && let Some(hit) = guard.get(key)
+        {
+            return hit.clone();
+        }
+        let formatted = self.format_in_bundles(key, None);
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(key.to_owned(), formatted.clone());
+        }
+        formatted
     }
 
     /// The message for `key` with `args` filled in.
     pub fn tr_args(&self, key: &str, args: &[(&str, Arg)]) -> String {
+        if args.is_empty() {
+            return self.tr(key);
+        }
         let mut fluent = FluentArgs::new();
         for (name, arg) in args {
             match arg {
@@ -137,17 +154,17 @@ impl I18n {
                 Arg::Number(n) => fluent.set(*name, FluentValue::from(*n)),
             }
         }
-        [&self.chosen, &self.english]
-            .into_iter()
-            .find_map(|bundle| {
-                let pattern = bundle.get_message(key)?.value()?;
-                let mut errors = Vec::new();
-                Some(
-                    bundle
-                        .format_pattern(pattern, Some(&fluent), &mut errors)
-                        .into_owned(),
-                )
-            })
+        self.format_in_bundles(key, Some(&fluent))
+    }
+
+    fn format_in_bundles(&self, key: &str, args: Option<&FluentArgs<'_>>) -> String {
+        let try_bundle = |b: &Bundle| {
+            let pattern = b.get_message(key)?.value()?;
+            let mut errors = Vec::new();
+            Some(b.format_pattern(pattern, args, &mut errors).into_owned())
+        };
+        try_bundle(&self.chosen)
+            .or_else(|| self.english.as_ref().and_then(try_bundle))
             .unwrap_or_else(|| key.to_owned())
     }
 }

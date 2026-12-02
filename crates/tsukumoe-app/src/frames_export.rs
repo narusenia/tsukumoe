@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tsukumoe_core::eval::Frame;
 use tsukumoe_core::model::Model;
@@ -61,96 +62,141 @@ enum CompiledTarget {
     PartOpacity(usize),
 }
 
-/// The curves of the motion, with their indices in the compiled model.
-fn curves<'m>(
-    model: &Model,
-    compiled: &tsukumoe_core::compiled::CompiledModel,
-    motion: &'m Motion,
-) -> Vec<(CompiledTarget, &'m Curve)> {
+/// Owned, `Send`-safe snapshot of everything needed to render a motion off the UI thread.
+pub struct Prepared {
+    compiled: tsukumoe_core::compiled::CompiledModel<'static>,
+    curves: Vec<(CompiledTarget, Curve)>,
+    motion: Motion,
+    texture_files: Vec<(String, Vec<u8>)>,
+}
+
+/// Compiles `model` and gathers the motion curves and PNG bytes so rendering can
+/// run on a background thread without borrowing `Model` or `Project`.
+pub fn prepare(model: &Model, project: &Project, motion: &Motion) -> Result<Prepared, String> {
+    let compiled = model.compile().map_err(|e| e.to_string())?;
     let part_names = model.part_order_names();
-    motion
+    let curves = motion
         .curves
         .iter()
         .filter_map(|c| match c.target {
             CurveTarget::Parameter(id) => {
                 let index = compiled.parameter_index(model.parameters().name(id)?)?;
-                Some((CompiledTarget::Parameter(index), c))
+                Some((CompiledTarget::Parameter(index), c.clone()))
             }
             CurveTarget::PartOpacity(id) => {
                 let name = model.parts().name(id)?;
                 let index = part_names.iter().position(|n| n == name)?;
-                Some((CompiledTarget::PartOpacity(index), c))
+                Some((CompiledTarget::PartOpacity(index), c.clone()))
             }
         })
-        .collect()
+        .collect();
+    let texture_files = project
+        .files
+        .iter()
+        .filter(|(path, _)| path.starts_with("textures/") && path.ends_with(".png"))
+        .map(|(path, bytes)| (path.clone(), bytes.clone()))
+        .collect();
+    Ok(Prepared {
+        compiled,
+        curves,
+        motion: motion.clone(),
+        texture_files,
+    })
 }
 
-/// Renders every frame of `motion` and hands each PNG to `on_frame` (with its
-/// index). Returns how many frames there were.
+impl Prepared {
+    /// Renders every frame of the prepared motion, checking `cancel` and updating `done`.
+    pub fn render_cancellable(
+        &self,
+        cancel: Option<&AtomicBool>,
+        done: Option<&AtomicUsize>,
+        mut on_frame: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        let compiled = &self.compiled;
+        let curves = &self.curves;
+        let motion = &self.motion;
+        let count = frame_count(motion);
+        let dt = 1.0 / motion.fps;
+        // The same run twice: the first finds the box, the second draws.
+        let run = |each: &mut dyn FnMut(usize, &mut Frame)| {
+            let mut frame = Frame::new(compiled);
+            for k in 0..count {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return;
+                }
+                let t = k as f32 * dt;
+                for (target, curve) in curves {
+                    let v = curve.value_at(t);
+                    match *target {
+                        CompiledTarget::Parameter(index) => frame.set_parameter(index, v),
+                        CompiledTarget::PartOpacity(index) => {
+                            frame.set_part_opacity(index, v.clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                frame.advance(compiled, dt);
+                each(k, &mut frame);
+            }
+        };
+        let mut view = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        run(&mut |_, frame| {
+            for p in frame.draw_list(compiled).positions().as_chunks::<2>().0 {
+                view = [
+                    view[0].min(p[0]),
+                    view[1].min(p[1]),
+                    view[2].max(p[0]),
+                    view[3].max(p[1]),
+                ];
+            }
+        });
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("cancelled".into());
+        }
+        if !(view[2] > view[0] && view[3] > view[1]) {
+            return Err("the model has nothing to draw".into());
+        }
+        let (width, height) = size_of(view);
+        let textures = self
+            .texture_files
+            .iter()
+            .map(|(path, bytes)| Texture::from_png(bytes).map_err(|e| format!("{path}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut gpu = Headless::new().map_err(|e| e.to_string())?;
+        gpu.set_textures(&textures).map_err(|e| e.to_string())?;
+        let mut failure = None;
+        let mut written = 0usize;
+        run(&mut |k, frame| {
+            if failure.is_some() {
+                return;
+            }
+            let list = frame.draw_list(compiled);
+            failure = gpu
+                .render(&list, view, width, height)
+                .map_err(|e| e.to_string())
+                .and_then(|image| on_frame(k, image.to_png()))
+                .err();
+            if failure.is_none() {
+                written += 1;
+                if let Some(d) = done {
+                    d.store(written, Ordering::Relaxed);
+                }
+            }
+        });
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("cancelled".into());
+        }
+        failure.map_or(Ok(written), Err)
+    }
+}
+
+/// Renders every frame of `motion` and passes each PNG to `on_frame`.
 pub fn render(
     model: &Model,
     project: &Project,
     motion: &Motion,
-    mut on_frame: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
+    on_frame: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let compiled = model.compile().map_err(|e| e.to_string())?;
-    let curves = curves(model, &compiled, motion);
-    let count = frame_count(motion);
-    let dt = 1.0 / motion.fps;
-    // The same run twice: the first finds the box, the second draws.
-    let run = |each: &mut dyn FnMut(usize, &mut Frame)| {
-        let mut frame = Frame::new(&compiled);
-        for k in 0..count {
-            let t = k as f32 * dt;
-            for (target, curve) in &curves {
-                let v = curve.value_at(t);
-                match *target {
-                    CompiledTarget::Parameter(index) => frame.set_parameter(index, v),
-                    CompiledTarget::PartOpacity(index) => {
-                        frame.set_part_opacity(index, v.clamp(0.0, 1.0));
-                    }
-                }
-            }
-            frame.advance(&compiled, dt);
-            each(k, &mut frame);
-        }
-    };
-    let mut view = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    run(&mut |_, frame| {
-        for p in frame.draw_list(&compiled).positions().as_chunks::<2>().0 {
-            view = [
-                view[0].min(p[0]),
-                view[1].min(p[1]),
-                view[2].max(p[0]),
-                view[3].max(p[1]),
-            ];
-        }
-    });
-    if !(view[2] > view[0] && view[3] > view[1]) {
-        return Err("the model has nothing to draw".into());
-    }
-    let (width, height) = size_of(view);
-    let textures = project
-        .files
-        .iter()
-        .filter(|(path, _)| path.starts_with("textures/") && path.ends_with(".png"))
-        .map(|(path, bytes)| Texture::from_png(bytes).map_err(|e| format!("{path}: {e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut gpu = Headless::new().map_err(|e| e.to_string())?;
-    gpu.set_textures(&textures).map_err(|e| e.to_string())?;
-    let mut failure = None;
-    run(&mut |k, frame| {
-        if failure.is_some() {
-            return;
-        }
-        let list = frame.draw_list(&compiled);
-        failure = gpu
-            .render(&list, view, width, height)
-            .map_err(|e| e.to_string())
-            .and_then(|image| on_frame(k, image.to_png()))
-            .err();
-    });
-    failure.map_or(Ok(count), Err)
+    prepare(model, project, motion)?.render_cancellable(None, None, on_frame)
 }
 
 /// Whether `ffmpeg` runs.

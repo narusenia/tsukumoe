@@ -30,6 +30,12 @@ macro_rules! icons {
                     $(Icon::$variant => include_bytes!(concat!("../assets/icons/", $name, ".svg")),)*
                 }
             }
+
+            fn uri(self) -> &'static str {
+                match self {
+                    $(Icon::$variant => concat!("bytes://tsukumoe-ui/icons/", $name, ".svg"),)*
+                }
+            }
         }
     };
 }
@@ -100,8 +106,7 @@ icons! {
 impl Icon {
     /// The icon as an image tinted `color`, `size` points square.
     pub fn image(self, color: Color32, size: f32) -> Image<'static> {
-        let uri = format!("bytes://tsukumoe-ui/icons/{}.svg", self.name());
-        Image::from_bytes(uri, Bytes::Static(self.svg()))
+        Image::from_bytes(self.uri(), Bytes::Static(self.svg()))
             .tint(color)
             .fit_to_exact_size(Vec2::splat(size))
     }

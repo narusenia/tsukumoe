@@ -118,6 +118,14 @@ pub struct Pending {
     shown: bool,
 }
 
+/// A background PNG/video frame export task.
+struct ExportJob {
+    total: usize,
+    done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<(usize, bool), String>>,
+}
+
 /// Who owns the active live edit being coalesced into one undo step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LiveOwner {
@@ -158,6 +166,10 @@ pub struct Editor {
     /// and what was last written to `tree.json`.
     trees: [(TreeView, TreeView); 2],
     trees_saved: String,
+    trees_rev: Option<(u64, u64)>,
+    options_dirty: bool,
+    drag_dirty: bool,
+    export_job: Option<ExportJob>,
     /// How the dock writes its tab headings; saved with the editor's state.
     pub tab_style: TabStyle,
     /// The mesh edit tool's selection and drag; view state, not model.
@@ -247,6 +259,10 @@ impl Editor {
             config_dir: None,
             trees: Default::default(),
             trees_saved: String::new(),
+            trees_rev: None,
+            options_dirty: false,
+            drag_dirty: false,
+            export_job: None,
             tab_style: state["tab_style"]
                 .as_str()
                 .and_then(TabStyle::from_key)
@@ -317,6 +333,17 @@ impl Editor {
 
     /// Writes the tree state when it changed (not while a mouse button is down).
     fn save_trees(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let doc_rev = self.doc.as_ref().map(|d| (d.id, d.dispatcher.revision()));
+        let i = self.workspace_index();
+        let view_changed =
+            self.trees[i].0 != self.view.parts || self.trees[i].1 != self.view.deformers;
+        if !view_changed && doc_rev == self.trees_rev {
+            return;
+        }
+        self.trees_rev = doc_rev;
         if let Some(doc) = &self.doc {
             let model = doc.dispatcher.model();
             self.view.parts.prune(model, tree_model::Panel::Parts);
@@ -326,7 +353,7 @@ impl Editor {
         }
         self.store_tree_views();
         let json = self.tree_json();
-        if json == self.trees_saved || ctx.input(|i| i.pointer.any_down()) {
+        if json == self.trees_saved {
             return;
         }
         if let Some(dir) = &self.settings_dir
@@ -678,6 +705,113 @@ impl Editor {
                 self.pending.push("timeline.import-motion".to_owned());
             }
             timeline::Out::Import => self.dialog = Some(Dialog::ImportMotion(String::new())),
+        }
+    }
+
+    /// Starts exporting the timeline's motion into `dir` on a background thread
+    /// so the UI stays responsive and can show progress / cancel.
+    fn start_export_frames(&mut self, ctx: &Context, dir: &Path) {
+        if self.export_job.is_some() {
+            return;
+        }
+        let Some(doc) = self.doc.as_ref() else { return };
+        let model = doc.dispatcher.model();
+        let Some((name, motion)) = self.view.timeline.current(model) else {
+            return self
+                .toasts
+                .push(ctx, Tone::Error, tr(ctx, "frames-no-motion"));
+        };
+        let name = name.to_owned();
+        let fps = motion.fps;
+        let total = crate::frames_export::frame_count(motion);
+        let prepared = match crate::frames_export::prepare(model, doc.project(), motion) {
+            Ok(p) => p,
+            Err(e) => {
+                self.toasts.push(ctx, Tone::Error, e);
+                return;
+            }
+        };
+        let dir = dir.to_path_buf();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let done_bg = done.clone();
+        let cancel_bg = cancel.clone();
+        let ctx_bg = ctx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> Result<(usize, bool), String> {
+                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let count =
+                    prepared.render_cancellable(Some(&cancel_bg), Some(&done_bg), |k, png| {
+                        let path = dir.join(crate::frames_export::frame_name(&name, k));
+                        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))
+                    })?;
+                let video = crate::frames_export::ffmpeg_available();
+                if video {
+                    crate::frames_export::encode(&dir, &name, fps)?;
+                }
+                Ok((count, video))
+            })();
+            let _ = tx.send(res);
+            ctx_bg.request_repaint();
+        });
+        self.export_job = Some(ExportJob {
+            total,
+            done,
+            cancel,
+            rx,
+        });
+    }
+
+    /// Polls any active background frame export and shows a progress/cancel dialog.
+    fn poll_export_job(&mut self, ctx: &Context) {
+        let Some(job) = self.export_job.as_ref() else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(result) => {
+                let cancelled = job.cancel.load(std::sync::atomic::Ordering::Relaxed);
+                self.export_job = None;
+                match result {
+                    Ok((count, video)) => {
+                        let key = if video {
+                            "frames-exported-video"
+                        } else {
+                            "frames-exported"
+                        };
+                        self.toasts.push(
+                            ctx,
+                            Tone::Success,
+                            tr_args(ctx, key, &[("count", Arg::from(count))]),
+                        );
+                    }
+                    Err(_) if cancelled => {}
+                    Err(e) => self.toasts.push(ctx, Tone::Error, e),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.export_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                let total = job.total.max(1);
+                let mut open = true;
+                let title = tr(ctx, "dialog-export-frames-title");
+                let cancel_flag = job.cancel.clone();
+                tsukumoe_ui::dialog(ctx, "dialog-export-progress", &title, &mut open, |ui| {
+                    let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                    tsukumoe_ui::progress(ui, frac);
+                    hint(ui, format!("{done} / {total}"));
+                    ui.add_space(6.0);
+                    if button(ui, &tr(ctx, "dialog-cancel"), Variant::Secondary).clicked() {
+                        cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                if !open {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
     }
 
@@ -1481,7 +1615,7 @@ impl Editor {
                 if let Some(path) =
                     self.pick(ctx, PickKind::SaveFolder, "pick-frames-title", parent)
                 {
-                    self.export_frames(ctx, &path);
+                    self.start_export_frames(ctx, &path);
                 }
             }
             "view.reference-load" => {
@@ -1802,6 +1936,15 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut Ui, rs: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
         self.prefs.sync_system(&ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            if self.options_dirty {
+                self.save_options(&ctx);
+            }
+            if self.drag_dirty {
+                self.save_drag(&ctx);
+            }
+        }
+        self.poll_export_job(&ctx);
         if (self.viewport_stale || self.doc.is_none())
             && let Some(mut vp) = self.viewport.take()
             && let Some(rs) = rs
@@ -1924,11 +2067,11 @@ impl Editor {
     fn menu_bar(&mut self, ui: &mut Ui, maximized: bool) {
         let ctx = ui.ctx().clone();
         let t = |key: &str| tr(&ctx, key);
-        let entries = self.menu_entries(&ctx);
+        let native = self.native_menu;
+        let entries = (!native).then(|| self.menu_entries(&ctx));
         let mut chosen = None;
         let mut switch = None;
         let name = self.doc.as_ref().map(|d| (d.name().to_owned(), d.dirty()));
-        let native = self.native_menu;
         let workspace = self.workspace;
         let has_doc = self.doc.is_some();
         let can_undo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_undo());
@@ -1944,12 +2087,12 @@ impl Editor {
             }
             ui.separator();
             egui::MenuBar::new().ui(ui, |ui| {
-                for entry in entries.iter().filter(|_| !native) {
-                    if let menu::Entry::Sub { label, entries } = entry {
-                        ui.menu_button(label, |ui| show_entries(ui, entries, &mut chosen));
+                if let Some(entries) = &entries {
+                    for entry in entries {
+                        if let menu::Entry::Sub { label, entries } = entry {
+                            ui.menu_button(label, |ui| show_entries(ui, entries, &mut chosen));
+                        }
                     }
-                }
-                if !native {
                     ui.separator();
                 }
                 // One workspace needs no switcher.
@@ -2262,7 +2405,7 @@ impl Editor {
                     self.load_reference(ctx, Path::new(text.trim()));
                 }
                 Dialog::ExportFrames(text) if !text.trim().is_empty() => {
-                    self.export_frames(ctx, Path::new(text.trim()));
+                    self.start_export_frames(ctx, Path::new(text.trim()));
                 }
                 Dialog::SaveLayout(text) => {
                     if self.layouts.save_named(self.workspace, text) {
@@ -2735,7 +2878,7 @@ impl PanelHost for Panels<'_> {
                 } else {
                     tree_model::Panel::Deformers
                 };
-                if editor.view.atlas.is_empty() {
+                if !editor.view.atlas.is_loaded() {
                     editor.view.atlas = Atlas::load(&ctx, &doc.project().files);
                 }
                 for out in tree::show(ui, doc.dispatcher.model(), &mut editor.view, panel) {
@@ -2787,7 +2930,7 @@ impl PanelHost for Panels<'_> {
             }
             "viewport" => match self.rs {
                 Some(rs) => {
-                    if editor.view.atlas.is_empty() {
+                    if !editor.view.atlas.is_loaded() {
                         editor.view.atlas = Atlas::load(&ctx, &doc.project().files);
                     }
                     if editor.viewport.as_ref().map(Viewport::doc_id) != Some(doc.id) {

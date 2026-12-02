@@ -115,6 +115,9 @@ enum Saved {
     },
 }
 
+type BoundaryEdges = std::sync::Arc<[(u32, u32)]>;
+type BoundaryCache = std::cell::RefCell<std::collections::HashMap<usize, BoundaryEdges>>;
+
 pub struct Scene {
     pub model: CompiledModel<'static>,
     pub frame: Frame,
@@ -124,6 +127,7 @@ pub struct Scene {
     rotation_names: Vec<String>,
     previews: Vec<Preview>,
     saved: Vec<Saved>,
+    boundaries: BoundaryCache,
 }
 
 impl Scene {
@@ -169,7 +173,26 @@ impl Scene {
                 .collect(),
             previews: Vec::new(),
             saved: Vec::new(),
+            boundaries: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
+    }
+
+    /// Cached boundary edges of mesh `mesh_index` for this compiled scene so
+    /// hover and multi-select outlines avoid sorting `3 * triangles` every frame.
+    pub fn boundary_edges(
+        &self,
+        mesh_index: usize,
+        indices: &[u32],
+    ) -> std::sync::Arc<[(u32, u32)]> {
+        if let Some(hit) = self.boundaries.borrow().get(&mesh_index) {
+            return hit.clone();
+        }
+        let edges: std::sync::Arc<[(u32, u32)]> =
+            crate::panels::selection_overlay::boundary_edges(indices).into();
+        self.boundaries
+            .borrow_mut()
+            .insert(mesh_index, edges.clone());
+        edges
     }
 
     /// Shows `preview` (or, with `None`, the model as it is). True if that
