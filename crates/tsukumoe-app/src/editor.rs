@@ -81,6 +81,20 @@ pub enum Dialog {
     Reference(String),
     /// Where to write the frames of the timeline's motion (the path-input form).
     ExportFrames(String),
+    /// Unsaved changes guard before closing or replacing the open document.
+    UnsavedChanges(UnsavedAction),
+    /// A newer `.autosave` was found when opening a project.
+    RecoverAutosave {
+        path: PathBuf,
+        autosave: PathBuf,
+    },
+}
+
+/// What proceeds after the user resolves [`Dialog::UnsavedChanges`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnsavedAction {
+    Close,
+    Action(String),
 }
 
 /// What a confirmed deletion does.
@@ -167,6 +181,8 @@ pub struct Editor {
     /// The document that was open when a new project from a PSD was started,
     /// kept until the import is confirmed so that cancelling brings it back.
     stash: Option<Document>,
+    /// Set once the user confirms closing despite unsaved changes (or saved).
+    allow_close: bool,
 }
 
 impl Editor {
@@ -239,6 +255,7 @@ impl Editor {
             last_dir: state["last_dir"].as_str().map(PathBuf::from),
             pending: Vec::new(),
             stash: None,
+            allow_close: false,
         };
         for (i, w) in Workspace::ALL.iter().enumerate() {
             let saved = &tree_file[w.key()];
@@ -334,28 +351,36 @@ impl Editor {
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         match Document::open(path) {
-            Ok(doc) => {
-                let links = doc.param_links();
-                let aids = doc.view_aids();
-                self.doc = Some(doc);
-                self.store_tree_views();
-                self.view = ViewState::default();
-                self.view.param_links = links;
-                self.view.aids = aids.clone();
-                self.aids_saved = aids;
-                self.load_tree_views();
-                self.mesh_tool = MeshTool::default();
-                self.deformer_tool = DeformerTool::default();
-                self.bone_tool = BoneTool::default();
-                self.recent.push(path);
-                self.persist_state()
-            }
+            Ok(doc) => self.install_document(doc, path),
             Err(e) => {
                 self.recent.remove(path);
                 let _ = self.persist_state();
                 Err(e)
             }
         }
+    }
+
+    /// Opens an autosave snapshot as a recovered copy of `path`.
+    pub fn open_from_autosave(&mut self, path: &Path, autosave: &Path) -> Result<(), String> {
+        let doc = Document::open_from_autosave(path, autosave)?;
+        self.install_document(doc, path)
+    }
+
+    fn install_document(&mut self, doc: Document, path: &Path) -> Result<(), String> {
+        let links = doc.param_links();
+        let aids = doc.view_aids();
+        self.doc = Some(doc);
+        self.store_tree_views();
+        self.view = ViewState::default();
+        self.view.param_links = links;
+        self.view.aids = aids.clone();
+        self.aids_saved = aids;
+        self.load_tree_views();
+        self.mesh_tool = MeshTool::default();
+        self.deformer_tool = DeformerTool::default();
+        self.bone_tool = BoneTool::default();
+        self.recent.push(path);
+        self.persist_state()
     }
 
     /// Writes the parameter links of the view into the project's files.
@@ -1100,11 +1125,29 @@ impl Editor {
         }
     }
 
+    /// Whether `action` would replace the open document.
+    fn replaces_document(action: &str) -> bool {
+        matches!(
+            action,
+            "file.open" | "file.open-folder" | "file.new" | "file.new-from-psd"
+        ) || action.starts_with("file.open-recent:")
+    }
+
     /// Runs an action by name (a key press, a menu item, a pie menu item) and
     /// says whether it knows the name. Unknown names, e.g. from a hand-edited
     /// keymap, do nothing. `file.open-recent:<path>` and `layout.load:<name>`
     /// carry their argument after the colon.
     pub fn run_action(&mut self, ctx: &Context, action: &str) -> bool {
+        if Self::replaces_document(action) && self.doc.as_ref().is_some_and(Document::dirty) {
+            self.dialog = Some(Dialog::UnsavedChanges(UnsavedAction::Action(
+                action.to_owned(),
+            )));
+            return true;
+        }
+        self.run_action_unguarded(ctx, action)
+    }
+
+    fn run_action_unguarded(&mut self, ctx: &Context, action: &str) -> bool {
         if action == "edit.repeat" {
             return match self.last_repeatable.clone() {
                 Some(last) => self.run_action(ctx, &last),
@@ -1308,10 +1351,7 @@ impl Editor {
                     self.view.tool = tool;
                 } else if let Some(path) = other.strip_prefix("file.open-recent:") {
                     let path = PathBuf::from(path);
-                    let r = self.open(&path);
-                    let name = path.display().to_string();
-                    let ok = tr_args(ctx, "app-opened", &[("name", Arg::from(name.as_str()))]);
-                    self.report(ctx, r, Some(ok));
+                    self.open_interactive(ctx, &path);
                 } else if let Some(name) = other.strip_prefix("layout.load:") {
                     if self.layouts.load_named(self.workspace, name) {
                         self.layouts_dirty = true;
@@ -1371,7 +1411,7 @@ impl Editor {
                     (PickKind::OpenFolder, "pick-open-folder-title")
                 };
                 if let Some(path) = self.pick(ctx, kind, title, parent) {
-                    self.open_and_report(ctx, &path);
+                    self.open_interactive(ctx, &path);
                 }
             }
             "file.save-as" => {
@@ -1457,6 +1497,18 @@ impl Editor {
             }
             _ => {}
         }
+    }
+
+    /// Interactive open: offers autosave recovery when a newer `.autosave` exists.
+    fn open_interactive(&mut self, ctx: &Context, path: &Path) {
+        if let Some(autosave) = crate::project::newer_autosave(path) {
+            self.dialog = Some(Dialog::RecoverAutosave {
+                path: path.to_owned(),
+                autosave,
+            });
+            return;
+        }
+        self.open_and_report(ctx, path);
     }
 
     fn open_and_report(&mut self, ctx: &Context, path: &Path) {
@@ -1625,11 +1677,21 @@ impl Editor {
     /// `rs` is the wgpu state for the viewport; without it the viewport says so.
     pub fn ui(&mut self, ui: &mut Ui, rs: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.doc.as_ref().is_some_and(Document::dirty)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !matches!(self.dialog, Some(Dialog::UnsavedChanges(_))) {
+                self.dialog = Some(Dialog::UnsavedChanges(UnsavedAction::Close));
+            }
+        }
         crate::options::set_tuning(&self.options);
         self.autosave_tick(&ctx);
         if let Some(doc) = &mut self.doc {
             doc.dispatcher
                 .set_history_limit(self.options.history_limit as usize);
+            timeline::tick(&ctx, doc.dispatcher.model(), &mut self.view);
         }
         let active: &[&str] = if self.viewport_hovered {
             &["viewport"]
@@ -1763,7 +1825,14 @@ impl Editor {
             });
         });
         if let Some(op) = op {
-            ctx.send_viewport_cmd(titlebar::command(op, maximized));
+            if op == titlebar::WindowOp::Close
+                && !self.allow_close
+                && self.doc.as_ref().is_some_and(Document::dirty)
+            {
+                self.dialog = Some(Dialog::UnsavedChanges(UnsavedAction::Close));
+            } else {
+                ctx.send_viewport_cmd(titlebar::command(op, maximized));
+            }
         }
         if let Some(w) = switch {
             self.switch_workspace(w);
@@ -1843,6 +1912,14 @@ impl Editor {
             self.confirm_dialog(ctx, pending);
             return;
         }
+        if let Dialog::UnsavedChanges(next) = dialog {
+            self.unsaved_dialog(ctx, next);
+            return;
+        }
+        if let Dialog::RecoverAutosave { path, autosave } = dialog {
+            self.recover_autosave_dialog(ctx, path, autosave);
+            return;
+        }
         if let Dialog::PsdImport(state) = &mut dialog {
             let mut open = true;
             self.psd_dialog(ctx, state, &mut open);
@@ -1879,7 +1956,11 @@ impl Editor {
             Dialog::ExportFrames(_) => (t("dialog-export-frames-title"), "dialog-export-frames"),
             Dialog::SaveLayout(_) => (t("layout-save-title"), "dialog-save-layout"),
             Dialog::ConfirmPreset(_) => (t("layout-confirm-title"), "dialog-confirm-preset"),
-            Dialog::Confirm(_) | Dialog::Settings(_) | Dialog::PsdImport(_) => {
+            Dialog::Confirm(_)
+            | Dialog::Settings(_)
+            | Dialog::PsdImport(_)
+            | Dialog::UnsavedChanges(_)
+            | Dialog::RecoverAutosave { .. } => {
                 unreachable!("handled above")
             }
         };
@@ -1918,7 +1999,11 @@ impl Editor {
                 Dialog::ConfirmPreset(_) => {
                     hint(ui, t("layout-confirm-body"));
                 }
-                Dialog::Confirm(_) | Dialog::Settings(_) | Dialog::PsdImport(_) => {}
+                Dialog::Confirm(_)
+                | Dialog::Settings(_)
+                | Dialog::PsdImport(_)
+                | Dialog::UnsavedChanges(_)
+                | Dialog::RecoverAutosave { .. } => {}
             }
             ui.add_space(8.0);
             let blank = match &dialog {
@@ -1952,13 +2037,7 @@ impl Editor {
             match &dialog {
                 Dialog::Open(text) if !text.trim().is_empty() => {
                     let path = PathBuf::from(text.trim());
-                    let r = self.open(&path);
-                    let ok = tr_args(
-                        ctx,
-                        "app-opened",
-                        &[("name", Arg::from(path.display().to_string().as_str()))],
-                    );
-                    self.report(ctx, r, Some(ok));
+                    self.open_interactive(ctx, &path);
                 }
                 Dialog::SaveAs(text) if !text.trim().is_empty() => {
                     let r = self.save_as(Path::new(text.trim()));
@@ -2014,6 +2093,115 @@ impl Editor {
 }
 
 impl Editor {
+    /// Asks whether to save unsaved changes before closing or replacing the open document.
+    fn unsaved_dialog(&mut self, ctx: &Context, next: UnsavedAction) {
+        let t = |key: &str| tr(ctx, key);
+        let name = self.doc.as_ref().map_or_else(String::new, Document::name);
+        let mut open = true;
+        let mut choice: Option<bool> = None; // Some(true) = save, Some(false) = discard
+        let mut cancelled = false;
+        tsukumoe_ui::dialog(
+            ctx,
+            "dialog-unsaved",
+            &t("unsaved-title"),
+            &mut open,
+            |ui| {
+                label(
+                    ui,
+                    tr_args(ctx, "unsaved-body", &[("name", Arg::from(name.as_str()))]),
+                );
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, &t("unsaved-save"), Variant::Primary).clicked() {
+                        choice = Some(true);
+                    }
+                    if button(ui, &t("unsaved-discard"), Variant::Danger).clicked() {
+                        choice = Some(false);
+                    }
+                    if button(ui, &t("dialog-cancel"), Variant::Secondary).clicked() {
+                        cancelled = true;
+                    }
+                });
+            },
+        );
+        if let Some(save) = choice {
+            if save {
+                let r = self.save();
+                if r.is_err() {
+                    self.report(ctx, r, None);
+                    return;
+                }
+                self.report(ctx, Ok(()), Some(t("app-saved")));
+            }
+            match next {
+                UnsavedAction::Close => {
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                UnsavedAction::Action(action) => {
+                    self.run_action_unguarded(ctx, &action);
+                }
+            }
+        } else if open && !cancelled {
+            self.dialog = Some(Dialog::UnsavedChanges(next));
+        }
+    }
+
+    /// Offers to recover a newer `.autosave` snapshot found beside `path`.
+    fn recover_autosave_dialog(&mut self, ctx: &Context, path: PathBuf, autosave: PathBuf) {
+        let t = |key: &str| tr(ctx, key);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let mut open = true;
+        let mut recover = false;
+        let mut discard = false;
+        let mut cancelled = false;
+        tsukumoe_ui::dialog(
+            ctx,
+            "dialog-recover-autosave",
+            &t("autosave-recover-title"),
+            &mut open,
+            |ui| {
+                label(
+                    ui,
+                    tr_args(
+                        ctx,
+                        "autosave-recover-body",
+                        &[("name", Arg::from(name.as_str()))],
+                    ),
+                );
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, &t("autosave-recover"), Variant::Primary).clicked() {
+                        recover = true;
+                    }
+                    if button(ui, &t("autosave-discard"), Variant::Secondary).clicked() {
+                        discard = true;
+                    }
+                    if button(ui, &t("dialog-cancel"), Variant::Secondary).clicked() {
+                        cancelled = true;
+                    }
+                });
+            },
+        );
+        if recover {
+            let r = self.open_from_autosave(&path, &autosave);
+            let ok = tr_args(
+                ctx,
+                "app-opened",
+                &[("name", Arg::from(path.display().to_string().as_str()))],
+            );
+            self.report(ctx, r, Some(ok));
+        } else if discard {
+            crate::project::remove_autosave_at(&autosave);
+            self.open_and_report(ctx, &path);
+        } else if open && !cancelled {
+            self.dialog = Some(Dialog::RecoverAutosave { path, autosave });
+        }
+    }
+
     /// A deletion waiting for a yes. Focus starts on Cancel so that Enter does
     /// not delete; Delete is a click or Cmd/Ctrl+Enter, Escape cancels.
     fn confirm_dialog(&mut self, ctx: &Context, mut pending: Box<Pending>) {
@@ -4037,5 +4225,27 @@ mod tests {
         fake.answer(dir.join("none"));
         run(&mut editor, &ctx, "file.export-frames");
         assert!(!dir.join("none").exists());
+    }
+
+    #[test]
+    fn unsaved_changes_guard_blocks_replacing_dirty_document() {
+        let (mut editor, _fake, ctx) = with_fake(None);
+        editor.open(&fixture()).unwrap();
+        editor.submit(
+            &ctx,
+            tsukumoe_core::command::Command::AddPart {
+                name: "DirtyPart".into(),
+                parent: None,
+            },
+        );
+        assert!(editor.doc.as_ref().unwrap().dirty());
+        editor.run_action(&ctx, "file.open");
+        assert!(
+            matches!(
+                editor.dialog,
+                Some(Dialog::UnsavedChanges(UnsavedAction::Action(ref a))) if a == "file.open"
+            ),
+            "expected UnsavedChanges dialog when opening over a dirty document"
+        );
     }
 }

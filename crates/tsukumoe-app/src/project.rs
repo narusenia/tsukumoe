@@ -105,6 +105,8 @@ pub struct Document {
     project: Project,
     pub dispatcher: Dispatcher,
     names: Names,
+    /// Editor-only project files (`param_links`, `view_aids`, `reference`) changed since last save.
+    extra_dirty: bool,
 }
 
 impl Document {
@@ -124,7 +126,17 @@ impl Document {
             project,
             names: Names::of(&model),
             dispatcher: Dispatcher::new(model),
+            extra_dirty: false,
         })
+    }
+
+    /// Opens an autosave snapshot as a recovered copy of `original_path`,
+    /// marked dirty so saving writes back to `original_path`.
+    pub fn open_from_autosave(original_path: &Path, autosave: &Path) -> Result<Self, String> {
+        let mut doc = Self::open(autosave)?;
+        doc.path = original_path.to_owned();
+        doc.extra_dirty = true;
+        Ok(doc)
     }
 
     /// The project's files, for the textures the viewport draws.
@@ -194,10 +206,18 @@ impl Document {
 
     /// Stores the pairs; none removes the file.
     pub fn set_param_links(&mut self, links: &[(String, String)]) {
-        if links.is_empty() {
-            self.project.files.remove(LINKS_PATH);
+        let changed = if links.is_empty() {
+            self.project.files.remove(LINKS_PATH).is_some()
         } else if let Ok(bytes) = serde_json::to_vec_pretty(links) {
-            self.project.files.insert(LINKS_PATH.to_owned(), bytes);
+            self.project.files.get(LINKS_PATH) != Some(&bytes) && {
+                self.project.files.insert(LINKS_PATH.to_owned(), bytes);
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.extra_dirty = true;
         }
     }
 
@@ -213,12 +233,22 @@ impl Document {
 
     /// Stores the view aids; the defaults remove the file.
     pub fn set_view_aids(&mut self, aids: &crate::view_aids::ViewAids) {
-        if aids.is_default() {
-            self.project.files.remove(crate::view_aids::VIEW_PATH);
-        } else {
+        let changed = if aids.is_default() {
             self.project
                 .files
-                .insert(crate::view_aids::VIEW_PATH.to_owned(), aids.to_json());
+                .remove(crate::view_aids::VIEW_PATH)
+                .is_some()
+        } else {
+            let bytes = aids.to_json();
+            self.project.files.get(crate::view_aids::VIEW_PATH) != Some(&bytes) && {
+                self.project
+                    .files
+                    .insert(crate::view_aids::VIEW_PATH.to_owned(), bytes);
+                true
+            }
+        };
+        if changed {
+            self.extra_dirty = true;
         }
     }
 
@@ -232,15 +262,23 @@ impl Document {
 
     /// Keeps `bytes` as the reference image; none removes it.
     pub fn set_reference_image(&mut self, bytes: Option<Vec<u8>>) {
-        match bytes {
+        let changed = match bytes {
             Some(bytes) => {
-                self.project
-                    .files
-                    .insert(crate::view_aids::REFERENCE_PATH.to_owned(), bytes);
+                self.project.files.get(crate::view_aids::REFERENCE_PATH) != Some(&bytes) && {
+                    self.project
+                        .files
+                        .insert(crate::view_aids::REFERENCE_PATH.to_owned(), bytes);
+                    true
+                }
             }
-            None => {
-                self.project.files.remove(crate::view_aids::REFERENCE_PATH);
-            }
+            None => self
+                .project
+                .files
+                .remove(crate::view_aids::REFERENCE_PATH)
+                .is_some(),
+        };
+        if changed {
+            self.extra_dirty = true;
         }
     }
 
@@ -262,7 +300,7 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.dispatcher.dirty()
+        self.dispatcher.dirty() || self.extra_dirty
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -310,9 +348,7 @@ impl Document {
 
     /// Where [`Self::autosave`] writes: the project's path with `.autosave` added.
     pub fn autosave_path(&self) -> PathBuf {
-        let mut name = self.path.as_os_str().to_owned();
-        name.push(".autosave");
-        PathBuf::from(name)
+        autosave_path_of(&self.path)
     }
 
     /// Writes the project beside its file, as a folder or a zip like [`Self::save_to`].
@@ -333,6 +369,7 @@ impl Document {
 
     fn write_to(&mut self, path: &Path, folder: bool) -> Result<(), String> {
         let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let old_autosave = self.autosave_path();
         self.sync_names();
         write_model(self.dispatcher.model(), &mut self.project).map_err(|e| err(&e))?;
         if folder {
@@ -343,8 +380,58 @@ impl Document {
         }
         self.path = path.to_owned();
         self.dispatcher.mark_saved();
+        self.extra_dirty = false;
+        remove_autosave_at(&old_autosave);
+        let new_autosave = self.autosave_path();
+        if new_autosave != old_autosave {
+            remove_autosave_at(&new_autosave);
+        }
         Ok(())
     }
+}
+
+/// The autosave path beside `path`.
+pub fn autosave_path_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".autosave");
+    PathBuf::from(name)
+}
+
+/// Removes an autosave file or directory if it exists.
+pub fn remove_autosave_at(autosave: &Path) {
+    if autosave.is_dir() {
+        let _ = fs::remove_dir_all(autosave);
+    } else if autosave.exists() {
+        let _ = fs::remove_file(autosave);
+    }
+}
+
+fn latest_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = fs::metadata(path).ok()?;
+    let mut latest = meta.modified().ok()?;
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            if let Some(t) = latest_mtime(&entry.path())
+                && t > latest
+            {
+                latest = t;
+            }
+        }
+    }
+    Some(latest)
+}
+
+/// Returns the autosave path beside `path` when it exists and is newer than `path`.
+pub fn newer_autosave(path: &Path) -> Option<PathBuf> {
+    let autosave = autosave_path_of(path);
+    if !autosave.exists() {
+        return None;
+    }
+    let auto_time = latest_mtime(&autosave)?;
+    let orig_time = latest_mtime(path)?;
+    (auto_time > orig_time).then_some(autosave)
 }
 
 /// Creates an empty folder project in `dir` and returns the files written
@@ -573,6 +660,52 @@ mod tests {
         );
         assert_eq!(Recent::from_json(&r.to_json()), r);
         assert_eq!(Recent::from_json(&serde_json::json!(3)), Recent::default());
+    }
+
+    #[test]
+    fn editor_aux_files_mark_dirty_and_save_removes_autosave() {
+        let out = scratch("dirty-autosave");
+        fs::create_dir_all(&out).unwrap();
+        let proj = out.join("p");
+        create_project(&proj).unwrap();
+        let mut doc = Document::open(&proj).unwrap();
+        assert!(!doc.dirty());
+        doc.set_param_links(&[("A".into(), "B".into())]);
+        assert!(doc.dirty());
+        let auto = doc.autosave().unwrap();
+        assert!(auto.exists());
+        doc.save().unwrap();
+        assert!(!doc.dirty());
+        assert!(!auto.exists(), "explicit save removes stale autosave");
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn open_from_autosave_keeps_original_path_and_marks_dirty() {
+        let out = scratch("recover");
+        fs::create_dir_all(&out).unwrap();
+        let proj = out.join("p");
+        create_project(&proj).unwrap();
+        let mut doc = Document::open(&proj).unwrap();
+        doc.dispatcher
+            .submit(Command::AddPart {
+                name: "Recovered".into(),
+                parent: None,
+            })
+            .unwrap();
+        let auto = doc.autosave().unwrap();
+        let recovered = Document::open_from_autosave(&proj, &auto).unwrap();
+        assert_eq!(recovered.path, proj);
+        assert!(recovered.dirty());
+        assert!(
+            recovered
+                .dispatcher
+                .model()
+                .parts()
+                .find("Recovered")
+                .is_some()
+        );
+        fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]
