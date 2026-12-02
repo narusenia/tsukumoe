@@ -105,7 +105,7 @@ pub fn particles(feel: Feel, count: usize) -> Vec<Particle> {
     }];
     for i in 1..count.max(2) {
         out.push(Particle {
-            position: [0.0, radius * i as f32],
+            position: [0.0, -radius * i as f32],
             mobility: lerp(MOBILITY, feel.stickiness),
             delay: lerp(DELAY, feel.sway),
             acceleration: lerp(ACCELERATION, feel.sway),

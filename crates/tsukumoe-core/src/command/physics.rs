@@ -132,7 +132,7 @@ impl Model {
                             radius: 0.0,
                         },
                         Particle {
-                            position: [0.0, 10.0],
+                            position: [0.0, -10.0],
                             mobility: 0.95,
                             delay: 0.9,
                             acceleration: 1.5,

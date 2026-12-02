@@ -35,7 +35,7 @@ pub struct Work {
 }
 
 fn view_of(rect: Rect, particles: &[Particle]) -> View {
-    let (mut max_x, mut min_y, mut max_y) = (MIN_EXTENT, 0.0f32, MIN_EXTENT);
+    let (mut max_x, mut min_y, mut max_y) = (MIN_EXTENT, -MIN_EXTENT, 0.0f32);
     for p in particles {
         max_x = max_x.max(p.position[0].abs());
         min_y = min_y.min(p.position[1]);
@@ -45,21 +45,22 @@ fn view_of(rect: Rect, particles: &[Particle]) -> View {
         .min((rect.height() - 2.0 * MARGIN) / (max_y - min_y))
         .max(f32::EPSILON);
     View {
-        origin: pos2(rect.center().x, rect.top() + MARGIN - min_y * scale),
+        origin: pos2(rect.center().x, rect.top() + MARGIN + max_y * scale),
         scale,
     }
 }
 
 fn to_screen(v: &View, p: [f32; 2]) -> Pos2 {
-    pos2(v.origin.x + p[0] * v.scale, v.origin.y + p[1] * v.scale)
+    pos2(v.origin.x + p[0] * v.scale, v.origin.y - p[1] * v.scale)
 }
 
 fn to_model(v: &View, p: Pos2) -> [f32; 2] {
-    [(p.x - v.origin.x) / v.scale, (p.y - v.origin.y) / v.scale]
+    [(p.x - v.origin.x) / v.scale, (v.origin.y - p.y) / v.scale]
 }
 
 /// The particles with particle `index` moved to `to`; its radius becomes the
-/// distance to the particle before it. The root stays where it is.
+/// distance to the particle before it, and the next particle's radius updates
+/// to match its new distance to `to`. The root stays where it is.
 pub fn moved(particles: &[Particle], index: usize, to: [f32; 2]) -> Vec<Particle> {
     let mut out = particles.to_vec();
     if index == 0 || index >= out.len() {
@@ -68,6 +69,9 @@ pub fn moved(particles: &[Particle], index: usize, to: [f32; 2]) -> Vec<Particle
     let parent = out[index - 1].position;
     out[index].position = to;
     out[index].radius = (to[0] - parent[0]).hypot(to[1] - parent[1]);
+    if let Some(child) = out.get_mut(index + 1) {
+        child.radius = (child.position[0] - to[0]).hypot(child.position[1] - to[1]);
+    }
     out
 }
 
@@ -161,6 +165,10 @@ mod tests {
         assert_eq!(out[1], chain()[1]);
         assert_eq!(moved(&chain(), 0, [3.0, 3.0]), chain());
         assert_eq!(moved(&chain(), 9, [3.0, 3.0]), chain());
+        // Moving an intermediate particle updates the downstream particle's radius too.
+        let mid = moved(&chain(), 1, [0.0, 5.0]);
+        assert!((mid[1].radius - 5.0).abs() < 1e-5);
+        assert!((mid[2].radius - 15.0).abs() < 1e-5);
     }
 
     #[test]

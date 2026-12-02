@@ -33,6 +33,8 @@ pub struct State {
     testing: Option<Test>,
     /// A particle being dragged in the diagram.
     work: Option<super::physics_diagram::Work>,
+    /// Draft values while dragging the sway/stickiness/length sliders.
+    feel_draft: Option<(String, preset::Feel)>,
 }
 
 #[derive(Clone, Debug)]
@@ -336,6 +338,7 @@ fn pendulum(
     group: &PendulumGroup,
     focus: Option<&str>,
     work: &mut Option<super::physics_diagram::Work>,
+    feel_draft: &mut Option<(String, preset::Feel)>,
 ) -> Option<Command> {
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
@@ -354,30 +357,52 @@ fn pendulum(
                 if inputs.is_empty() {
                     add_head_inputs(model, &mut inputs);
                 }
+                *feel_draft = None;
                 changed = true;
             }
         }
     });
     if let Some(next) = super::physics_diagram::show(ui, &particles, work) {
         particles = next;
+        *feel_draft = None;
         changed = true;
     }
-    // The three knobs, read back from particle 1.
-    let mut feel = feel_of(&particles);
-    let before = feel;
-    let mut knob = false;
+    // The three knobs, read back from particle 1 (kept in `feel_draft` during drags).
+    let model_feel = feel_of(&particles);
+    if feel_draft.as_ref().is_some_and(|(n, _)| n != &group.name) {
+        *feel_draft = None;
+    }
+    let mut feel = feel_draft.as_ref().map_or(model_feel, |(_, f)| *f);
+    let mut any_changed = false;
+    let mut any_active = false;
+    let mut any_stopped = false;
     for (value, key) in [
         (&mut feel.sway, "physics-sway"),
         (&mut feel.stickiness, "physics-stickiness"),
         (&mut feel.length, "physics-length-knob"),
     ] {
         form_row(ui, &t(key), |ui| {
-            knob |= done(&slider(ui, value, 0.0..=1.0, &t(key)));
+            let r = slider(ui, value, 0.0..=1.0, &t(key));
+            any_changed |= r.changed();
+            any_active |= r.dragged() || r.has_focus();
+            any_stopped |= done(&r);
         });
     }
-    if knob && feel != before {
-        particles = preset::particles(feel, particles.len());
-        changed = true;
+    if any_changed {
+        *feel_draft = Some((group.name.clone(), feel));
+    }
+    if any_stopped || (any_changed && !any_active) {
+        let final_feel = feel_draft.take().map_or(feel, |(_, f)| f);
+        if final_feel != model_feel {
+            particles = preset::particles(final_feel, particles.len());
+            changed = true;
+        }
+    } else if !any_active && feel_draft.is_some() {
+        let final_feel = feel_draft.take().map_or(feel, |(_, f)| f);
+        if final_feel != model_feel {
+            particles = preset::particles(final_feel, particles.len());
+            changed = true;
+        }
     }
     // Inputs by the head parameters the model has.
     let present: Vec<_> = HEAD_INPUTS
@@ -632,18 +657,32 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let mut outs = Vec::new();
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
-    let st = &mut view.physics;
-    // The group may be gone (undo, another document).
-    if let Some((kind, name)) = &st.selected {
-        let there = match kind {
-            Kind::Pendulum => model.physics().pendulums.iter().any(|g| &g.name == name),
-            Kind::Chain => model.physics().chains.iter().any(|c| &c.name == name),
-        };
-        if !there {
-            st.selected = None;
-        }
+    // The group may be gone (undo, another document). Stop any running test first
+    // so the wiggled parameters return to their pre-test values.
+    let group_exists = |kind: Kind, name: &str| match kind {
+        Kind::Pendulum => model.physics().pendulums.iter().any(|g| g.name == name),
+        Kind::Chain => model.physics().chains.iter().any(|c| c.name == name),
+    };
+    if view
+        .physics
+        .testing
+        .as_ref()
+        .is_some_and(|test| !group_exists(test.group.0, &test.group.1))
+    {
+        stop_test(model, view);
     }
-    ui.horizontal_wrapped(|ui| {
+    if view
+        .physics
+        .selected
+        .as_ref()
+        .is_some_and(|(kind, name)| !group_exists(*kind, name))
+    {
+        stop_test(model, view);
+        view.physics.selected = None;
+        view.physics.feel_draft = None;
+    }
+    let st = &mut view.physics;
+    let deleted = ui.horizontal_wrapped(|ui| {
         let shown = st
             .selected
             .as_ref()
@@ -684,6 +723,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
             ));
             st.selected = Some((Kind::Chain, name));
         }
+        let mut deleted = false;
         if let Some((kind, name)) = st.selected.clone()
             && icon_button(ui, Icon::Trash, &t("physics-delete"), Variant::Ghost).clicked()
         {
@@ -693,16 +733,24 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
             };
             outs.push(Out::Command(command, format!("physics_remove: {name}")));
             st.selected = None;
+            st.feel_draft = None;
+            deleted = true;
         }
+        deleted
     });
-    let Some((kind, name)) = st.selected.clone() else {
+    if deleted.inner {
+        stop_test(model, view);
+    }
+    let Some((kind, name)) = view.physics.selected.clone() else {
         hint(ui, t("physics-empty"));
         return outs;
     };
     test_row(ui, model, view, kind, &name);
     let focus = view.param_focus.clone();
     let focus = focus.as_deref();
-    let work = &mut view.physics.work;
+    let crate::panels::physics::State {
+        work, feel_draft, ..
+    } = &mut view.physics;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .id_salt("physics-scroll")
@@ -713,7 +761,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
                     .pendulums
                     .iter()
                     .find(|g| g.name == name)
-                    .and_then(|g| pendulum(ui, model, g, focus, work)),
+                    .and_then(|g| pendulum(ui, model, g, focus, work, feel_draft)),
                 Kind::Chain => model
                     .physics()
                     .chains
