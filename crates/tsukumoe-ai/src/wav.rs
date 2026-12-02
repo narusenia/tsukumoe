@@ -98,9 +98,13 @@ pub fn parse(bytes: &[u8]) -> Result<Wav, AiError> {
     }
     let mut format = None;
     let mut data = None;
-    let mut at = 12;
-    while let (Some(id), Some(size)) = (bytes.get(at..at + 4), u32_at(bytes, at + 4)) {
-        let start = at + 8;
+    let mut at = 12usize;
+    while let Some(header) = bytes.get(at..).and_then(|s| s.get(..8)) {
+        let id = &header[0..4];
+        let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        let Some(start) = at.checked_add(8) else {
+            break;
+        };
         let end = start.saturating_add(size as usize).min(bytes.len());
         match id {
             b"fmt " if format.is_none() => format = Some(parse_fmt(&bytes[start..end])?),
@@ -108,9 +112,13 @@ pub fn parse(bytes: &[u8]) -> Result<Wav, AiError> {
             _ => {}
         }
         // Chunks are padded to an even size.
-        at = start
-            .saturating_add(size as usize)
-            .saturating_add(size as usize & 1);
+        let Some(next) = start
+            .checked_add(size as usize)
+            .and_then(|n| n.checked_add(size as usize & 1))
+        else {
+            break;
+        };
+        at = next;
     }
     let Some(f) = format else {
         return bad("missing fmt chunk");
@@ -120,6 +128,10 @@ pub fn parse(bytes: &[u8]) -> Result<Wav, AiError> {
     };
     let width = f.bits / 8;
     let frame = width * f.channels;
+    const MAX_WAV_SAMPLES: usize = 32 * 1024 * 1024;
+    if data.len() / frame > MAX_WAV_SAMPLES {
+        return bad("file has too many samples");
+    }
     let samples: Vec<f32> = data
         .chunks_exact(frame)
         .map(|fr| {

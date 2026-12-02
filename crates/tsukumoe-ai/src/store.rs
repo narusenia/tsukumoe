@@ -7,6 +7,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::AiError;
 use crate::hash::Sha256Hex;
@@ -73,7 +74,12 @@ impl ModelStore {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Status::Missing),
             Err(e) => return Err(io_err(e)),
-            Ok(_) => {}
+            Ok(meta) => {
+                // Reject symlinks, directories, FIFOs, and special files without opening them.
+                if !meta.is_file() {
+                    return Ok(Status::Corrupt);
+                }
+            }
         }
         match file_hash_if_size(&path, spec.size) {
             Ok(Some(h)) if h.eq_ignore_ascii_case(&spec.sha256) => Ok(Status::Present),
@@ -94,6 +100,7 @@ impl ModelStore {
         fetcher: &dyn Fetcher,
         confirm: impl FnOnce(&LicenseNotice) -> bool,
     ) -> Result<PathBuf, AiError> {
+        spec.validate()?;
         let path = self.path(spec);
         if self.status(spec)? == Status::Present {
             return Ok(path);
@@ -108,9 +115,14 @@ impl ModelStore {
             .parent()
             .ok_or_else(|| AiError::Io("no parent".into()))?;
         fs::create_dir_all(parent).map_err(io_err)?;
-        // shortcut: fixed temp name, so two processes fetching the same
-        // file race; upgrade if the host ever runs concurrent fetches.
-        let tmp = path.with_extension("part");
+        static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(
+            ".{}.part.{}.{}",
+            spec.file_name,
+            std::process::id(),
+            seq
+        ));
         let result =
             download(reader, &tmp, spec).and_then(|()| fs::rename(&tmp, &path).map_err(io_err));
         if result.is_err() {

@@ -245,6 +245,34 @@ fn bad_rates_settings_and_samples_are_handled() {
         assert!(f.open.is_finite() && f.vowels.iter().all(|v| v.is_finite()));
     });
     assert!(n > 0);
+
+    // Quiet mic setting where `floor_db + floor_margin_db` could reach or
+    // exceed `full_db`: must never divide by zero (NaN) or invert mouth open.
+    let quiet = LipsyncConfig {
+        silence_db: -60.0,
+        full_db: -40.0,
+        floor_margin_db: 6.0,
+        floor_rise_db_per_s: 100.0,
+        ..LipsyncConfig::default()
+    };
+    let mut lq = Lipsync::new(16_000, quiet).unwrap();
+    let loud_wave = vowel(16_000.0, 140.0, VOWELS[0], 0.5, 0.3);
+    let mut last_loud = 0.0f32;
+    lq.push(&loud_wave, |f| {
+        assert!(f.open.is_finite() && (0.0..=1.0).contains(&f.open));
+        last_loud = f.open;
+    });
+    let silence = vec![0.0f32; 8_000];
+    let mut last_quiet = 1.0f32;
+    lq.push(&silence, |f| {
+        assert!(f.open.is_finite() && (0.0..=1.0).contains(&f.open));
+        last_quiet = f.open;
+    });
+    assert!(last_loud > 0.5, "loud should open mouth, got {last_loud}");
+    assert!(
+        last_quiet < 0.1,
+        "silence should close mouth, got {last_quiet}"
+    );
 }
 
 #[test]

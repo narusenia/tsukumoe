@@ -53,11 +53,24 @@ struct Manifest {
     models: Vec<ModelSpec>,
 }
 
+const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+const MAX_COMPONENT_LEN: usize = 128;
+
 /// Parses and validates a manifest `{"models": [...]}`. Never panics.
 pub fn parse_manifest(json: &str) -> Result<Vec<ModelSpec>, AiError> {
+    if json.len() > MAX_MANIFEST_BYTES {
+        return Err(AiError::Manifest("manifest exceeds size limit".into()));
+    }
     let m: Manifest = serde_json::from_str(json).map_err(|e| AiError::Manifest(e.to_string()))?;
+    let mut seen = std::collections::HashSet::new();
     for spec in &m.models {
         spec.validate()?;
+        if !seen.insert((&spec.id, &spec.version, &spec.file_name)) {
+            return Err(bad(format!(
+                "duplicate model entry {}/{}/{}",
+                spec.id, spec.version, spec.file_name
+            )));
+        }
     }
     Ok(m.models)
 }
@@ -66,12 +79,45 @@ fn bad(msg: String) -> AiError {
     AiError::InvalidSpec(msg)
 }
 
+fn is_windows_reserved(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("");
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// A single safe path component: ASCII alphanumerics, `.`, `_`, `-`; not
-/// empty, no `..`, not starting with `.`.
+/// empty, no `..`, not starting or ending with `.`, not a Windows device name.
 fn check_component(what: &str, s: &str) -> Result<(), AiError> {
     let ok = !s.is_empty()
+        && s.len() <= MAX_COMPONENT_LEN
         && !s.starts_with('.')
+        && !s.ends_with('.')
         && !s.contains("..")
+        && !is_windows_reserved(s)
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     if ok {

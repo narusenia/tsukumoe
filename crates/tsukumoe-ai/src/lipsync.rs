@@ -119,8 +119,12 @@ impl LipsyncConfig {
         if self.full_db <= self.silence_db {
             return bad("full_db must be above silence_db");
         }
-        if self.attack_ms < 0.0 || self.release_ms < 0.0 || self.floor_rise_db_per_s < 0.0 {
-            return bad("time constants and rates must not be negative");
+        if self.attack_ms < 0.0
+            || self.release_ms < 0.0
+            || self.floor_rise_db_per_s < 0.0
+            || self.floor_margin_db < 0.0
+        {
+            return bad("time constants, rates and floor margin must not be negative");
         }
         if !(1..=64).contains(&self.vowel_frames) {
             return bad("vowel_frames must be 1..=64");
@@ -299,8 +303,12 @@ impl Lipsync {
             self.floor_db =
                 (self.floor_db + self.cfg.floor_rise_db_per_s * self.hop_s).min(MAX_FLOOR_DB);
         }
-        let low = (self.floor_db + self.cfg.floor_margin_db).max(self.cfg.silence_db);
-        let loud = ((db - low) / (self.cfg.full_db - low)).clamp(0.0, 1.0);
+        let max_low = (self.cfg.full_db - 1.0).max(self.cfg.silence_db);
+        let low = (self.floor_db + self.cfg.floor_margin_db)
+            .max(self.cfg.silence_db)
+            .min(max_low);
+        let denom = (self.cfg.full_db - low).max(1e-3);
+        let loud = ((db - low) / denom).clamp(0.0, 1.0);
 
         let voiced = loud > 0.0 && self.periodicity() >= self.cfg.voiced_threshold;
         let mut target = loud;

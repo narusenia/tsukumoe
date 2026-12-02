@@ -27,12 +27,17 @@ fn mul(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
 }
 
+/// Smith's complex division, avoiding intermediate overflow/underflow to NaN.
 fn div(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
-    let d = b[0] * b[0] + b[1] * b[1];
-    [
-        (a[0] * b[0] + a[1] * b[1]) / d,
-        (a[1] * b[0] - a[0] * b[1]) / d,
-    ]
+    if b[0].abs() >= b[1].abs() {
+        let r = b[1] / b[0];
+        let denom = b[0] + b[1] * r;
+        [(a[0] + a[1] * r) / denom, (a[1] - a[0] * r) / denom]
+    } else {
+        let r = b[0] / b[1];
+        let denom = b[1] + b[0] * r;
+        [(a[0] * r + a[1]) / denom, (a[1] * r - a[0]) / denom]
+    }
 }
 
 impl FormantFinder {
@@ -138,12 +143,13 @@ impl FormantFinder {
         let mut found = [f64::MAX; 2];
         for z in &self.roots {
             let radius = z[0].hypot(z[1]);
-            if z[1] <= 0.0 || radius <= 0.0 || !radius.is_finite() {
+            // Only stable poles strictly inside the unit circle are formants.
+            if z[1] <= 0.0 || radius <= 0.0 || radius >= 1.0 || !radius.is_finite() {
                 continue;
             }
             let freq = z[1].atan2(z[0]) * self.sample_rate / TAU;
             let bandwidth = -radius.ln() * self.sample_rate / PI;
-            if freq < MIN_FREQ || bandwidth > MAX_BANDWIDTH {
+            if freq < MIN_FREQ || !(0.0..=MAX_BANDWIDTH).contains(&bandwidth) {
                 continue;
             }
             // Keep the two lowest.
