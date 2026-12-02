@@ -831,9 +831,20 @@ fn show_at_inner(
                 });
             }
             form_row(ui, &tr(&ctx, "inspector-texture"), |ui| {
+                let max_tex = model
+                    .meshes()
+                    .iter()
+                    .map(|(_, _, m)| m.texture)
+                    .max()
+                    .unwrap_or(0)
+                    .max(mesh.texture);
                 let mut tex = mesh.texture;
                 let r = ui
-                    .add(egui::DragValue::new(&mut tex).range(0..=64))
+                    .add(
+                        egui::DragValue::new(&mut tex)
+                            .range(0..=max_tex)
+                            .clamp_existing_to_range(false),
+                    )
                     .accessible_name(tr(&ctx, "inspector-texture"));
                 if r.changed() && tex != mesh.texture {
                     command = Some(Command::SetMeshTexture {
@@ -874,11 +885,19 @@ fn show_at_inner(
                 let mut rows = w.rows;
                 let mut cols = w.columns;
                 let r = ui
-                    .add(egui::DragValue::new(&mut rows).range(1..=32))
+                    .add(
+                        egui::DragValue::new(&mut rows)
+                            .range(1..=32u32.max(w.rows))
+                            .clamp_existing_to_range(false),
+                    )
                     .accessible_name(tr(&ctx, "deformer-warp-rows"));
                 ui.label("\u{d7}");
                 let c = ui
-                    .add(egui::DragValue::new(&mut cols).range(1..=32))
+                    .add(
+                        egui::DragValue::new(&mut cols)
+                            .range(1..=32u32.max(w.columns))
+                            .clamp_existing_to_range(false),
+                    )
                     .accessible_name(tr(&ctx, "deformer-warp-columns"));
                 if (r.changed() || c.changed()) && (rows != w.rows || cols != w.columns) {
                     command = Some(Command::SetWarpGridSize {
@@ -1450,5 +1469,60 @@ mod tests {
         h.run();
         assert!(matches!(h.state().3, Some(Command::SetRotationBase { .. })));
         assert!(h.state().2.move_axis.is_none());
+    }
+
+    #[test]
+    fn selecting_high_texture_or_draw_order_mesh_emits_no_command() {
+        let mut m = Model::new();
+        m.apply(Command::AddPart {
+            name: "P".into(),
+            parent: None,
+        })
+        .unwrap();
+        let tri = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        m.apply(Command::AddMesh {
+            name: "Layer120".into(),
+            part: "P".into(),
+            positions: tri.clone(),
+            uvs: tri,
+            indices: vec![0, 1, 2],
+        })
+        .unwrap();
+        m.apply(Command::SetMeshTexture {
+            name: "Layer120".into(),
+            texture: 120,
+        })
+        .unwrap();
+        m.apply(Command::SetMeshDrawOrder {
+            name: "Layer120".into(),
+            draw_order: 1500.0,
+        })
+        .unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(320.0, 480.0))
+            .build_ui_state(
+                |ui, state: &mut (Model, Vec<Command>)| {
+                    tsukumoe_ui::init(ui.ctx());
+                    tsukumoe_ui::set_language(ui.ctx(), tsukumoe_ui::Language::En);
+                    let mut requests = Requests::default();
+                    if let Some(cmd) = show_with(
+                        ui,
+                        &state.0,
+                        Some(&Selection::Mesh("Layer120".into())),
+                        None,
+                        &mut requests,
+                    ) {
+                        state.1.push(cmd);
+                    }
+                },
+                (m, Vec::new()),
+            );
+        h.run();
+        h.run();
+        assert!(
+            h.state().1.is_empty(),
+            "displaying inspector must never silently clamp texture/draw_order: {:?}",
+            h.state().1
+        );
     }
 }

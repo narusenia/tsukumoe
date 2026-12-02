@@ -75,6 +75,7 @@ pub fn number_decimals(
         Vec2::new(width, m.control),
         DragValue::new(value)
             .range(range)
+            .clamp_existing_to_range(false)
             .speed(if fine { speed * 0.1 } else { speed })
             .max_decimals(max_decimals),
     );
