@@ -30,6 +30,9 @@ impl Mapper {
     pub fn bind<S: AsRef<str>>(rules: &[Rule], param_names: &[S]) -> (Self, usize) {
         let mut bound = Vec::new();
         for r in rules {
+            if r.validate().is_err() {
+                continue;
+            }
             let index = param_names.iter().position(|n| n.as_ref() == r.output);
             let terms: Option<Vec<_>> = r
                 .terms
@@ -65,6 +68,7 @@ impl Mapper {
     pub fn apply(&self, frame: &TrackingFrame, out: &mut Vec<(usize, f32)>) {
         out.clear();
         let [yaw, pitch, roll] = head_angles(frame.head_rotation);
+        let [hx, hy, hz] = frame.head_position.unwrap_or([0.0; 3]);
         for b in &self.bound {
             let mut v = b.offset;
             for &(s, w) in &b.terms {
@@ -73,6 +77,9 @@ impl Mapper {
                     Source::Yaw => yaw,
                     Source::Pitch => pitch,
                     Source::Roll => roll,
+                    Source::HeadX => hx,
+                    Source::HeadY => hy,
+                    Source::HeadZ => hz,
                 };
             }
             if v.is_finite() {

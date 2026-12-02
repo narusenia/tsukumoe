@@ -29,3 +29,4 @@ pub use overrides::{Mode, Overrides, json_schema};
 pub use post::{PostConfig, Postprocess};
 pub use rule::{MappingError, Rule, Term};
 pub use udp::{TrackingAdapter, VmcReceiver};
+pub use vmc::{DEFAULT_PORT, DecodeStats};

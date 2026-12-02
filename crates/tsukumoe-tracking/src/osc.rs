@@ -19,6 +19,19 @@ pub enum Arg {
     Str(String),
 }
 
+/// Borrowed OSC argument used by the zero-copy visitor parser.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArgRef<'a> {
+    Int(i32),
+    Float(f32),
+    Str(&'a str),
+    Double(f64),
+    Blob(&'a [u8]),
+    Bool(bool),
+    Nil,
+    Infinitum,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub address: String,
@@ -43,23 +56,61 @@ pub struct Packet {
     pub dropped: usize,
 }
 
-/// Parses a datagram. A malformed bare message is an `Err`; inside a bundle a
-/// malformed element is counted in `dropped` and the rest is still parsed.
-pub fn parse_packet(data: &[u8]) -> Result<Packet, OscError> {
+/// Zero-copy packet visitor: parses messages in `data` and invokes `on_message`
+/// with borrowed slices, reusing a single scratch argument vector across the
+/// entire datagram. Returns the number of malformed bundle elements dropped.
+pub fn visit_packet<'a>(
+    data: &'a [u8],
+    on_message: &mut impl FnMut(&'a str, &[ArgRef<'a>]),
+) -> Result<usize, OscError> {
     if data.len() > MAX_PACKET_LEN {
         return Err(OscError::TooLong);
     }
+    let mut args = Vec::with_capacity(16);
+    let mut seen = 0usize;
+    let mut dropped = 0usize;
+    visit_element(data, 0, &mut seen, &mut dropped, &mut args, on_message)?;
+    Ok(dropped)
+}
+
+/// Parses a datagram. A malformed bare message is an `Err`; inside a bundle a
+/// malformed element is counted in `dropped` and the rest is still parsed.
+pub fn parse_packet(data: &[u8]) -> Result<Packet, OscError> {
     let mut out = Packet::default();
-    parse_element(data, 0, &mut out)?;
+    let dropped = visit_packet(data, &mut |address, args| {
+        let owned = args
+            .iter()
+            .filter_map(|a| match *a {
+                ArgRef::Int(v) => Some(Arg::Int(v)),
+                ArgRef::Float(v) => Some(Arg::Float(v)),
+                ArgRef::Str(s) => Some(Arg::Str(s.to_owned())),
+                _ => None,
+            })
+            .collect();
+        out.messages.push(Message {
+            address: address.to_owned(),
+            args: owned,
+        });
+    })?;
+    out.dropped = dropped;
     Ok(out)
 }
 
-fn parse_element(data: &[u8], depth: usize, out: &mut Packet) -> Result<(), OscError> {
+fn visit_element<'a>(
+    data: &'a [u8],
+    depth: usize,
+    seen: &mut usize,
+    dropped: &mut usize,
+    args: &mut Vec<ArgRef<'a>>,
+    on_message: &mut impl FnMut(&'a str, &[ArgRef<'a>]),
+) -> Result<(), OscError> {
     if !data.starts_with(b"#bundle\0") {
-        if out.messages.len() >= MAX_MESSAGES {
+        if *seen >= MAX_MESSAGES {
             return Err(OscError::TooMany);
         }
-        out.messages.push(parse_message(data)?);
+        let address = parse_message_borrowed(data, args)?;
+        *seen += 1;
+        on_message(address, args);
         return Ok(());
     }
     if depth >= MAX_BUNDLE_DEPTH {
@@ -69,17 +120,17 @@ fn parse_element(data: &[u8], depth: usize, out: &mut Packet) -> Result<(), OscE
     let mut rest = data.get(16..).ok_or(OscError::Truncated)?;
     while !rest.is_empty() {
         let Some(([a, b, c, d], tail)) = rest.split_first_chunk::<4>() else {
-            out.dropped += 1;
+            *dropped += 1;
             break;
         };
         let size = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
         if !size.is_multiple_of(4) || size > tail.len() {
-            out.dropped += 1;
+            *dropped += 1;
             break;
         }
         let (body, next) = tail.split_at(size);
-        if parse_element(body, depth + 1, out).is_err() {
-            out.dropped += 1;
+        if visit_element(body, depth + 1, seen, dropped, args, on_message).is_err() {
+            *dropped += 1;
         }
         rest = next;
     }
@@ -109,7 +160,18 @@ fn read_word(data: &[u8], off: usize) -> Result<[u8; 4], OscError> {
     }
 }
 
-fn parse_message(data: &[u8]) -> Result<Message, OscError> {
+fn read_qword(data: &[u8], off: usize) -> Result<[u8; 8], OscError> {
+    match data.get(off..).and_then(|r| r.first_chunk::<8>()) {
+        Some(w) => Ok(*w),
+        None => Err(OscError::Truncated),
+    }
+}
+
+fn parse_message_borrowed<'a>(
+    data: &'a [u8],
+    args: &mut Vec<ArgRef<'a>>,
+) -> Result<&'a str, OscError> {
+    args.clear();
     let (address, mut off) = read_str(data, 0)?;
     if !address.starts_with('/') {
         return Err(OscError::BadAddress);
@@ -120,29 +182,45 @@ fn parse_message(data: &[u8]) -> Result<Message, OscError> {
     if tags.len() > MAX_ARGS {
         return Err(OscError::TooMany);
     }
-    let mut args = Vec::with_capacity(tags.len());
     for t in tags.bytes() {
         match t {
             b'i' => {
-                args.push(Arg::Int(i32::from_be_bytes(read_word(data, off)?)));
+                args.push(ArgRef::Int(i32::from_be_bytes(read_word(data, off)?)));
                 off += 4;
             }
             b'f' => {
-                args.push(Arg::Float(f32::from_be_bytes(read_word(data, off)?)));
+                args.push(ArgRef::Float(f32::from_be_bytes(read_word(data, off)?)));
                 off += 4;
             }
             b's' => {
                 let (s, next) = read_str(data, off)?;
-                args.push(Arg::Str(s.to_owned()));
+                args.push(ArgRef::Str(s));
                 off = next;
             }
+            b'd' => {
+                args.push(ArgRef::Double(f64::from_be_bytes(read_qword(data, off)?)));
+                off += 8;
+            }
+            b'b' => {
+                let len = u32::from_be_bytes(read_word(data, off)?) as usize;
+                off += 4;
+                let end = off.checked_add(len).ok_or(OscError::Truncated)?;
+                let blob = data.get(off..end).ok_or(OscError::Truncated)?;
+                let padded = (len.checked_add(3).ok_or(OscError::Truncated)?) & !3;
+                off = off.checked_add(padded).ok_or(OscError::Truncated)?;
+                if off > data.len() {
+                    return Err(OscError::Truncated);
+                }
+                args.push(ArgRef::Blob(blob));
+            }
+            b'T' => args.push(ArgRef::Bool(true)),
+            b'F' => args.push(ArgRef::Bool(false)),
+            b'N' => args.push(ArgRef::Nil),
+            b'I' => args.push(ArgRef::Infinitum),
             _ => return Err(OscError::BadTypeTag),
         }
     }
-    Ok(Message {
-        address: address.to_owned(),
-        args,
-    })
+    Ok(address)
 }
 
 /// Test-only encoder (the crate never sends OSC).
@@ -251,7 +329,18 @@ mod tests {
         );
         assert_eq!(parse_packet(b"/a\0\0"), Err(OscError::Truncated));
         assert_eq!(parse_packet(b"/a\0\0i\0\0\0"), Err(OscError::BadTypeTag));
-        assert_eq!(parse_packet(b"/a\0\0,d\0\0"), Err(OscError::BadTypeTag));
+        assert_eq!(parse_packet(b"/a\0\0,z\0\0"), Err(OscError::BadTypeTag));
+        assert_eq!(parse_packet(b"/a\0\0,d\0\0"), Err(OscError::Truncated));
+        assert_eq!(
+            parse_packet(b"/a\0\0,TFI\0\0\0\0"),
+            Ok(Packet {
+                messages: vec![Message {
+                    address: "/a".into(),
+                    args: vec![]
+                }],
+                dropped: 0,
+            })
+        );
         assert_eq!(parse_packet(b"/a\0\0,i\0\0\0\0"), Err(OscError::Truncated));
         assert_eq!(parse_packet(b"/a\xff\0,\0\0\0"), Err(OscError::BadString));
         assert_eq!(

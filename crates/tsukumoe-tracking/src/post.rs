@@ -103,6 +103,9 @@ impl Postprocess {
             };
         }
         t.head_rotation = normalize(frame.head_rotation);
+        t.head_position = frame
+            .head_position
+            .filter(|p| p.iter().all(|v| v.is_finite()));
         if self.last_rx.is_none() {
             self.current = t; // first input: no ramp from neutral
         }

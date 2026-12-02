@@ -5,7 +5,7 @@
 //! the newest frame. Readers poll; there is no queue, late input is dropped.
 
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -19,19 +19,29 @@ use crate::vmc::{DecodeStats, VmcDecoder};
 pub trait TrackingAdapter {
     /// Takes the newest frame published since the last call, if any.
     fn latest(&self) -> Option<TrackingFrame>;
+
+    /// Diagnostic decoder counters (packets, malformed, unmapped, invalid).
+    fn stats(&self) -> DecodeStats {
+        DecodeStats::default()
+    }
+}
+
+#[derive(Default)]
+struct State {
+    slot: Option<TrackingFrame>,
+    stats: DecodeStats,
 }
 
 #[derive(Default)]
 struct Shared {
-    slot: Mutex<Option<TrackingFrame>>,
-    stats: Mutex<DecodeStats>,
+    state: Mutex<State>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// VMC receiver over UDP. Dropping it stops and joins the thread.
+/// VMC receiver over UDP. Dropping it wakes and joins the thread immediately.
 pub struct VmcReceiver {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -66,19 +76,42 @@ impl VmcReceiver {
     }
 
     pub fn stats(&self) -> DecodeStats {
-        *lock(&self.shared.stats)
+        lock(&self.shared.state).stats
     }
 }
 
 impl TrackingAdapter for VmcReceiver {
     fn latest(&self) -> Option<TrackingFrame> {
-        lock(&self.shared.slot).take()
+        lock(&self.shared.state).slot.take()
+    }
+
+    fn stats(&self) -> DecodeStats {
+        lock(&self.shared.state).stats
     }
 }
 
 impl Drop for VmcReceiver {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
+        // Send a 0-byte self-wakeup datagram so `recv()` unblocks immediately
+        // instead of stalling the caller for up to `read_timeout` (50ms).
+        let wake_target = match self.addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.addr.port())
+            }
+            IpAddr::V6(ip) if ip.is_unspecified() => {
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), self.addr.port())
+            }
+            _ => self.addr,
+        };
+        let bind_addr = if wake_target.is_ipv4() {
+            "127.0.0.1:0"
+        } else {
+            "[::1]:0"
+        };
+        if let Ok(wake) = UdpSocket::bind(bind_addr) {
+            let _ = wake.send_to(&[], wake_target);
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -90,13 +123,15 @@ fn run(socket: &UdpSocket, shared: &Shared, stop: &AtomicBool) {
     let mut buf = vec![0u8; MAX_PACKET_LEN + 1];
     let mut dec = VmcDecoder::new();
     let start = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         match socket.recv(&mut buf) {
+            Ok(0) if stop.load(Ordering::Acquire) => break,
             Ok(n) => {
                 let changed = dec.decode_packet(&buf[..n], start.elapsed().as_secs_f64());
-                *lock(&shared.stats) = dec.stats;
+                let mut state = lock(&shared.state);
+                state.stats = dec.stats;
                 if changed {
-                    *lock(&shared.slot) = Some(*dec.frame());
+                    state.slot = Some(*dec.frame());
                 }
             }
             Err(e)

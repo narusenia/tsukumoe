@@ -19,6 +19,10 @@ pub const MAX_TERMS: usize = 64;
 pub const HEAD_YAW: &str = "head_yaw";
 pub const HEAD_PITCH: &str = "head_pitch";
 pub const HEAD_ROLL: &str = "head_roll";
+/// Head translation inputs from `/VMC/Ext/Root/Pos` (meters; 0 when absent).
+pub const HEAD_X: &str = "head_x";
+pub const HEAD_Y: &str = "head_y";
+pub const HEAD_Z: &str = "head_z";
 
 /// A resolved input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,15 +31,21 @@ pub(crate) enum Source {
     Yaw,
     Pitch,
     Roll,
+    HeadX,
+    HeadY,
+    HeadZ,
 }
 
-/// Resolves an input name: `head_yaw` / `head_pitch` / `head_roll`, or an ARKit
-/// blendshape name (ASCII case-insensitive).
+/// Resolves an input name: `head_yaw` / `head_pitch` / `head_roll` /
+/// `head_x` / `head_y` / `head_z`, or an ARKit blendshape name (ASCII case-insensitive).
 pub(crate) fn resolve_input(name: &str) -> Option<Source> {
     match name {
         HEAD_YAW => Some(Source::Yaw),
         HEAD_PITCH => Some(Source::Pitch),
         HEAD_ROLL => Some(Source::Roll),
+        HEAD_X => Some(Source::HeadX),
+        HEAD_Y => Some(Source::HeadY),
+        HEAD_Z => Some(Source::HeadZ),
         _ => arkit_index(name).map(Source::Blend),
     }
 }

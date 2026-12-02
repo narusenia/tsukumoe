@@ -8,7 +8,7 @@
 //! (position becomes `head_position`). Everything else is skipped.
 
 use crate::frame::{ARKIT_COUNT, TrackingFrame, arkit_index};
-use crate::osc::{Arg, Message, parse_packet};
+use crate::osc::{ArgRef, visit_packet};
 
 /// Default VMC receive port.
 pub const DEFAULT_PORT: u16 = 39539;
@@ -16,16 +16,16 @@ pub const DEFAULT_PORT: u16 = 39539;
 /// VRM standard blendshape name to nearby ARKit items. The mapping is
 /// deliberately coarse; M4-02 owns the real parameter mapping.
 ///
-/// | VRM        | ARKit                              |
-/// |------------|------------------------------------|
-/// | `A`        | `jawOpen`                          |
-/// | `I`        | `mouthStretchLeft` / `Right`       |
-/// | `U`        | `mouthPucker`                      |
-/// | `E`        | `mouthSmileLeft` / `Right`         |
-/// | `O`        | `mouthFunnel`                      |
-/// | `Blink`    | `eyeBlinkLeft` / `Right`           |
-/// | `BlinkL`   | `eyeBlinkLeft`                     |
-/// | `BlinkR`   | `eyeBlinkRight`                    |
+/// | VRM               | ARKit                              |
+/// |-------------------|------------------------------------|
+/// | `A`               | `jawOpen`                          |
+/// | `I`               | `mouthStretchLeft` / `Right`       |
+/// | `U`               | `mouthPucker`                      |
+/// | `E`               | `mouthSmileLeft` / `Right`         |
+/// | `O`               | `mouthFunnel`                      |
+/// | `Blink`           | `eyeBlinkLeft` / `Right`           |
+/// | `BlinkL`/`Blink_L`| `eyeBlinkLeft`                     |
+/// | `BlinkR`/`Blink_R`| `eyeBlinkRight`                    |
 ///
 /// Any other name (`Joy`, `Neutral`, ...) is dropped and counted as unmapped.
 const VRM_MAP: &[(&str, &[&str])] = &[
@@ -36,7 +36,9 @@ const VRM_MAP: &[(&str, &[&str])] = &[
     ("O", &["mouthFunnel"]),
     ("Blink", &["eyeBlinkLeft", "eyeBlinkRight"]),
     ("BlinkL", &["eyeBlinkLeft"]),
+    ("Blink_L", &["eyeBlinkLeft"]),
     ("BlinkR", &["eyeBlinkRight"]),
+    ("Blink_R", &["eyeBlinkRight"]),
 ];
 
 /// Quaternions whose norm differs from 1 by more than this are rejected.
@@ -54,22 +56,25 @@ pub struct DecodeStats {
 }
 
 /// Stateful decoder: blendshape values are staged until `Blend/Apply`.
+/// ARKit values always take precedence over coarse VRM fallbacks in the same
+/// batch (or once ARKit values are seen on a channel).
 #[derive(Debug)]
 pub struct VmcDecoder {
     frame: TrackingFrame,
-    pending: [Option<f32>; ARKIT_COUNT],
+    /// `(value, is_arkit)` staged before `/VMC/Ext/Blend/Apply`.
+    pending: [Option<(f32, bool)>; ARKIT_COUNT],
     pub stats: DecodeStats,
 }
 
-fn float(a: &Arg) -> Option<f32> {
-    match a {
-        Arg::Float(v) if v.is_finite() => Some(*v),
+fn float(a: &ArgRef<'_>) -> Option<f32> {
+    match *a {
+        ArgRef::Float(v) if v.is_finite() => Some(v),
         _ => None,
     }
 }
 
 /// Floats at `args[1..1 + N]`; `None` if missing, mistyped, or non-finite.
-fn floats<const N: usize>(args: &[Arg]) -> Option<[f32; N]> {
+fn floats<const N: usize>(args: &[ArgRef<'_>]) -> Option<[f32; N]> {
     let mut out = [0.0; N];
     for (o, a) in out.iter_mut().zip(args.get(1..)?) {
         *o = float(a)?;
@@ -77,16 +82,18 @@ fn floats<const N: usize>(args: &[Arg]) -> Option<[f32; N]> {
     (args.len() > N).then_some(out)
 }
 
-/// Calls `f` for every ARKit index `name` maps to; false if none.
-fn for_each_target(name: &str, mut f: impl FnMut(usize)) -> bool {
+/// Calls `f(index, is_arkit)` for every ARKit index `name` maps to; false if none.
+fn for_each_target(name: &str, mut f: impl FnMut(usize, bool)) -> bool {
     if let Some(i) = arkit_index(name) {
-        f(i);
+        f(i, true);
         return true;
     }
     let Some((_, to)) = VRM_MAP.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else {
         return false;
     };
-    to.iter().filter_map(|t| arkit_index(t)).for_each(f);
+    to.iter()
+        .filter_map(|t| arkit_index(t))
+        .for_each(|i| f(i, false));
     true
 }
 
@@ -113,59 +120,64 @@ impl VmcDecoder {
     /// Decodes one datagram stamped `time`. Returns true if the frame changed.
     pub fn decode_packet(&mut self, bytes: &[u8], time: f64) -> bool {
         self.stats.packets += 1;
-        let packet = match parse_packet(bytes) {
-            Ok(p) => p,
+        let mut changed = false;
+        let dropped = match visit_packet(bytes, &mut |address, args| {
+            changed |= self.handle(address, args, time);
+        }) {
+            Ok(d) => d,
             Err(_) => {
                 self.stats.malformed += 1;
                 return false;
             }
         };
-        self.stats.malformed += packet.dropped as u64;
-        let mut changed = false;
-        for m in &packet.messages {
-            changed |= self.handle(m, time);
-        }
+        self.stats.malformed += dropped as u64;
         changed
     }
 
-    fn handle(&mut self, m: &Message, time: f64) -> bool {
-        match m.address.as_str() {
+    fn handle(&mut self, address: &str, args: &[ArgRef<'_>], time: f64) -> bool {
+        match address {
             "/VMC/Ext/Blend/Val" => {
-                self.blend_val(&m.args);
+                self.blend_val(args);
                 false
             }
             "/VMC/Ext/Blend/Apply" => {
                 for (dst, p) in self.frame.blend.iter_mut().zip(&mut self.pending) {
-                    if let Some(v) = p.take() {
+                    if let Some((v, _)) = p.take() {
                         *dst = v.clamp(0.0, 1.0);
                     }
                 }
                 self.frame.time = time;
                 true
             }
-            "/VMC/Ext/Bone/Pos" => self.bone_pos(&m.args, time),
-            "/VMC/Ext/Root/Pos" => self.root_pos(&m.args, time),
+            "/VMC/Ext/Bone/Pos" => self.bone_pos(args, time),
+            "/VMC/Ext/Root/Pos" => self.root_pos(args, time),
             _ => false,
         }
     }
 
-    fn blend_val(&mut self, args: &[Arg]) {
-        let (Some(Arg::Str(name)), Some(v)) = (args.first(), args.get(1).and_then(float)) else {
+    fn blend_val(&mut self, args: &[ArgRef<'_>]) {
+        let (Some(ArgRef::Str(name)), Some(v)) = (args.first(), args.get(1).and_then(float)) else {
             self.stats.invalid += 1;
             return;
         };
         let pending = &mut self.pending;
-        if !for_each_target(name, |i| pending[i] = Some(v)) {
+        if !for_each_target(name, |i, is_arkit| {
+            // Do not let a coarse VRM fallback clobber an ARKit value staged in the same batch.
+            if !is_arkit && pending[i].is_some_and(|(_, existing_arkit)| existing_arkit) {
+                return;
+            }
+            pending[i] = Some((v, is_arkit));
+        }) {
             self.stats.unmapped += 1;
         }
     }
 
-    fn bone_pos(&mut self, args: &[Arg], time: f64) -> bool {
-        let Some(Arg::Str(name)) = args.first() else {
+    fn bone_pos(&mut self, args: &[ArgRef<'_>], time: f64) -> bool {
+        let Some(ArgRef::Str(name)) = args.first() else {
             self.stats.invalid += 1;
             return false;
         };
-        if name != "Head" {
+        if *name != "Head" {
             return false;
         }
         let Some([_, _, _, x, y, z, w]) = floats::<7>(args) else {
@@ -182,7 +194,11 @@ impl VmcDecoder {
         true
     }
 
-    fn root_pos(&mut self, args: &[Arg], time: f64) -> bool {
+    fn root_pos(&mut self, args: &[ArgRef<'_>], time: f64) -> bool {
+        if !matches!(args.first(), Some(ArgRef::Str(_))) {
+            self.stats.invalid += 1;
+            return false;
+        }
         let Some([x, y, z, ..]) = floats::<7>(args) else {
             self.stats.invalid += 1;
             return false;
@@ -196,6 +212,7 @@ impl VmcDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::osc::Arg;
     use crate::osc::enc::{bundle, message};
 
     fn val(name: &str, v: f32) -> Vec<u8> {
@@ -249,8 +266,8 @@ mod tests {
         assert_eq!(d.stats.unmapped, 2); // JawOpen_ignored, Joy
         assert!(d.decode_packet(&apply(), 2.0));
         let f = d.frame();
-        // `A` came after `jawOpen`, so it wins.
-        assert_eq!(f.blend[idx("jawOpen")], 0.5);
+        // ARKit `jawOpen` (0.25) takes precedence over VRM fallback `A` (0.5).
+        assert_eq!(f.blend[idx("jawOpen")], 0.25);
         assert_eq!(f.blend[idx("eyeBlinkLeft")], 0.75);
         assert_eq!(f.blend.iter().filter(|v| **v != 0.0).count(), 2);
         assert_eq!(f.time, 2.0);
@@ -259,14 +276,20 @@ mod tests {
     #[test]
     fn vrm_names_map_and_values_clamp() {
         let mut d = VmcDecoder::new();
-        for (n, v) in [("I", 2.0), ("Blink", 0.5), ("BlinkR", 0.25), ("U", -1.0)] {
+        for (n, v) in [
+            ("I", 2.0),
+            ("Blink", 0.5),
+            ("Blink_L", 0.75),
+            ("Blink_R", 0.25),
+            ("U", -1.0),
+        ] {
             d.decode_packet(&val(n, v), 0.0);
         }
         d.decode_packet(&apply(), 0.0);
         let b = d.frame().blend;
         assert_eq!(b[idx("mouthStretchLeft")], 1.0);
         assert_eq!(b[idx("mouthStretchRight")], 1.0);
-        assert_eq!(b[idx("eyeBlinkLeft")], 0.5);
+        assert_eq!(b[idx("eyeBlinkLeft")], 0.75);
         assert_eq!(b[idx("eyeBlinkRight")], 0.25);
         assert_eq!(b[idx("mouthPucker")], 0.0);
     }
