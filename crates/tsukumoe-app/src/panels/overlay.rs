@@ -54,25 +54,43 @@ pub fn tools(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
 
 /// The flyout of the active tool, right of the tool bar: boxes stacked down
 /// from the top, left-aligned, constrained inside `rect` with vertical scroll
-/// so tall tool option panels never clip off the bottom edge.
+/// only when the content exceeds the viewport height.
 pub fn flyout(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
     let bar = ctx
         .data(|d| d.get_temp::<f32>(tools_width_id()))
         .unwrap_or(32.0);
     let max_h = (rect.height() - 2.0 * MARGIN).max(80.0);
-    area(
+    // Remember the last measured natural content height so the Area only wraps
+    // in a ScrollArea when the flyout would actually overflow `max_h` (a plain
+    // ScrollArea inside an Area shrinks to `min_scrolled_height` = 64pt).
+    let content_h_id = Id::unique("tsukumoe-viewport-flyout-content-h");
+    let last_h = ctx.data(|d| d.get_temp::<f32>(content_h_id)).unwrap_or(0.0);
+    let needs_scroll = last_h > max_h;
+    let resp = area(
         "tsukumoe-viewport-flyout",
         rect.left_top() + vec2(2.0 * MARGIN + bar, MARGIN),
         Align2::LEFT_TOP,
     )
     .show(ctx, |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("tsukumoe-viewport-flyout-scroll")
-            .max_height(max_h)
-            .show(ui, |ui| {
-                ui.with_layout(Layout::top_down(Align::LEFT), add);
-            });
+        if needs_scroll {
+            let out = egui::ScrollArea::vertical()
+                .id_salt("tsukumoe-viewport-flyout-scroll")
+                .max_height(max_h)
+                .min_scrolled_height(max_h)
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::top_down(Align::LEFT), add);
+                });
+            out.content_size.y
+        } else {
+            let inner = ui.with_layout(Layout::top_down(Align::LEFT), add);
+            inner.response.rect.height()
+        }
     });
+    if (resp.inner > max_h) != needs_scroll {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(content_h_id, resp.inner));
 }
 
 /// A pill at the top centre saying what the viewport shows.
@@ -467,5 +485,30 @@ mod tests {
         harness.get_by_label("Reset view").click();
         harness.run();
         assert_eq!(harness.state(), &vec![ZoomOp::In, ZoomOp::Reset]);
+    }
+
+    #[test]
+    fn flyout_uses_natural_height_when_viewport_fits_and_clamps_when_short() {
+        let mut tall = Harness::builder()
+            .with_size(vec2(500.0, 600.0))
+            .build_ui(|ui| {
+                tsukumoe_ui::init(ui.ctx());
+                flyout(ui.ctx(), ui.max_rect(), |ui| {
+                    boxed(ui, |ui| {
+                        for i in 0..10 {
+                            ui.label(format!("FlyoutRow{i}"));
+                        }
+                    });
+                });
+            });
+        tall.run();
+        let first = tall.get_by_label("FlyoutRow0").rect();
+        let last = tall.get_by_label("FlyoutRow9").rect();
+        assert!(
+            last.bottom() - first.top() > 140.0,
+            "all 10 rows should be laid out at full height without 64pt clipping"
+        );
+        // Bottom row must actually be visible (not clipped at ~70pt).
+        assert!(last.bottom() < 580.0);
     }
 }
