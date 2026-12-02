@@ -2,21 +2,32 @@
   "root": {
     "type": "split",
     "axis": "horizontal",
-    "ratio": 0.2,
+    "ratio": 0.23,
     "a": {
-      "type": "tabs",
-      "tabs": [
-        "tree",
-        "deformers",
-        "inspector",
-        "keys"
-      ],
-      "active": 0
+      "type": "split",
+      "axis": "vertical",
+      "ratio": 0.52,
+      "a": {
+        "type": "tabs",
+        "tabs": [
+          "tree",
+          "deformers"
+        ],
+        "active": 0
+      },
+      "b": {
+        "type": "tabs",
+        "tabs": [
+          "inspector",
+          "keys"
+        ],
+        "active": 0
+      }
     },
     "b": {
       "type": "split",
       "axis": "horizontal",
-      "ratio": 0.76,
+      "ratio": 0.74,
       "a": {
         "type": "tabs",
         "tabs": [
@@ -28,12 +39,7 @@
         "type": "tabs",
         "tabs": [
           "parameters",
-          "bones",
-          "history",
-          "timeline",
-          "expressions",
-          "physics",
-          "model_settings"
+          "bones"
         ],
         "active": 0
       }
@@ -46,9 +52,15 @@
     "width": 300.0
   },
   "right": {
-    "panels": [],
+    "panels": [
+      "history",
+      "physics",
+      "expressions",
+      "model_settings",
+      "timeline"
+    ],
     "open": null,
     "pinned": false,
-    "width": 300.0
+    "width": 320.0
   }
 }

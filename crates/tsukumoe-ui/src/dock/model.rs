@@ -467,6 +467,26 @@ impl Layout {
         Ok(layout)
     }
 
+    /// Reads a layout and drops any retired/unknown panel IDs (such as legacy
+    /// `"palette"` or `"ai_diff"`), collapsing empty splits before validating.
+    pub fn from_json_pruned(json: &str, known: &[&str]) -> Result<Self, String> {
+        let mut layout: Layout = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let unknown: Vec<String> = layout
+            .panels()
+            .into_iter()
+            .filter(|id| !known.contains(id))
+            .map(str::to_owned)
+            .collect();
+        for id in unknown {
+            layout.remove(&id);
+        }
+        if layout.panels().is_empty() {
+            return Err("layout has no known panels".into());
+        }
+        layout.validate(known)?;
+        Ok(layout)
+    }
+
     /// The layout in `json`, or `fallback` when it is corrupt or names a panel
     /// that does not exist.
     pub fn from_json_or(json: &str, known: &[&str], fallback: Layout) -> Layout {

@@ -193,7 +193,7 @@ impl Layouts {
             return layouts;
         };
         let layout_of = |value: &Value| {
-            Layout::from_json(&value.to_string(), &PANELS)
+            Layout::from_json_pruned(&value.to_string(), &PANELS)
                 .ok()
                 .map(with_all_panels)
         };
@@ -340,6 +340,18 @@ mod tests {
         let l = Layouts::from_json(old);
         let layout = l.current(Workspace::Modeling);
         assert!(layout.right.panels.contains(&"deformers".to_owned()));
+        assert_eq!(layout.panels().len(), PANELS.len());
+    }
+
+    #[test]
+    fn legacy_retired_panels_like_palette_are_pruned_without_losing_custom_layout() {
+        let old = r#"{"current":{"modeling":{"root":{"type":"split","axis":"horizontal","ratio":0.33,
+            "a":{"type":"tabs","tabs":["viewport","palette"]},
+            "b":{"type":"tabs","tabs":["tree","deformers","parameters","inspector","history","ai_diff"]}}}}}"#;
+        let l = Layouts::from_json(old);
+        let layout = l.current(Workspace::Modeling);
+        assert!(!layout.contains("palette"));
+        assert!(!layout.contains("ai_diff"));
         assert_eq!(layout.panels().len(), PANELS.len());
     }
 }

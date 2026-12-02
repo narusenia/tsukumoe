@@ -1930,8 +1930,11 @@ impl Editor {
         let name = self.doc.as_ref().map(|d| (d.name().to_owned(), d.dirty()));
         let native = self.native_menu;
         let workspace = self.workspace;
+        let has_doc = self.doc.is_some();
+        let can_undo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_undo());
+        let can_redo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_redo());
         let op = titlebar::show(ui, titlebar::CHROME, maximized, |ui| {
-            ui.label(egui::RichText::new("Tsukumoe").strong());
+            ui.label(egui::RichText::new(t("app-title")).strong());
             ui.add_space(4.0);
             if let Some((name, dirty)) = &name {
                 hint(
@@ -1965,6 +1968,38 @@ impl Editor {
                     }
                 }
             });
+            ui.separator();
+            ui.add_enabled_ui(can_undo, |ui| {
+                if tsukumoe_ui::icon_button(ui, Icon::Undo, &t("menu-undo"), Variant::Ghost)
+                    .clicked()
+                {
+                    chosen = Some("edit.undo".into());
+                }
+            });
+            ui.add_enabled_ui(can_redo, |ui| {
+                if tsukumoe_ui::icon_button(ui, Icon::Redo, &t("menu-redo"), Variant::Ghost)
+                    .clicked()
+                {
+                    chosen = Some("edit.redo".into());
+                }
+            });
+            ui.add_enabled_ui(has_doc, |ui| {
+                if tsukumoe_ui::icon_button(ui, Icon::Save, &t("menu-save"), Variant::Ghost)
+                    .clicked()
+                {
+                    chosen = Some("file.save".into());
+                }
+            });
+            if tsukumoe_ui::icon_button(ui, Icon::Search, &t("menu-palette"), Variant::Ghost)
+                .clicked()
+            {
+                chosen = Some("view.palette".into());
+            }
+            if tsukumoe_ui::icon_button(ui, Icon::Settings, &t("menu-settings"), Variant::Ghost)
+                .clicked()
+            {
+                chosen = Some("view.settings".into());
+            }
         });
         if let Some(op) = op {
             if op == titlebar::WindowOp::Close
