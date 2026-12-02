@@ -106,13 +106,13 @@ impl Project {
             // The declared size is not trusted: read at most one byte past the limit.
             let mut data = Vec::new();
             entry
-                .take(limits.max_file_bytes + 1)
+                .take(limits.max_file_bytes.saturating_add(1))
                 .read_to_end(&mut data)
                 .map_err(|e| Error::Zip(e.to_string()))?;
             if data.len() as u64 > limits.max_file_bytes {
                 return Err(Error::TooLarge(name));
             }
-            total += data.len() as u64;
+            total = total.saturating_add(data.len() as u64);
             if total > limits.max_total_bytes {
                 return Err(Error::TooLarge("archive".to_owned()));
             }
@@ -182,6 +182,40 @@ impl Project {
             }
             write(name, data)?;
         }
+        // Remove stale generated JSONs in managed playback subdirectories so
+        // deleted or renamed motions/expressions do not resurrect or collide on reload.
+        for managed in ["motions", "expressions"] {
+            let sub = dir.join(managed);
+            let Ok(entries) = fs::read_dir(&sub) else {
+                continue;
+            };
+            for entry in entries {
+                let entry = entry.map_err(|source| Error::Io {
+                    path: sub.display().to_string(),
+                    source,
+                })?;
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !file_name.ends_with(".json") {
+                    continue;
+                }
+                let rel = format!("{managed}/{file_name}");
+                if !self.files.contains_key(&rel) {
+                    fs::remove_file(&path).map_err(|source| Error::Io {
+                        path: path.display().to_string(),
+                        source,
+                    })?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -208,17 +242,29 @@ fn walk(
         // A link could point outside the project, so links are not followed.
         let kind = fs::symlink_metadata(&path).map_err(io(&path))?;
         if kind.is_dir() {
+            check_path(&relative)?;
             walk(&path, &format!("{relative}/"), limits, files, total)?;
         } else if kind.is_file() {
             check_path(&relative)?;
             if kind.len() > limits.max_file_bytes {
                 return Err(Error::TooLarge(relative));
             }
-            *total += kind.len();
-            if *total > limits.max_total_bytes || files.len() >= limits.max_entries {
+            if files.len() >= limits.max_entries {
                 return Err(Error::TooLarge("directory".to_owned()));
             }
-            files.insert(relative, fs::read(&path).map_err(io(&path))?);
+            let file = fs::File::open(&path).map_err(io(&path))?;
+            let mut data = Vec::new();
+            file.take(limits.max_file_bytes.saturating_add(1))
+                .read_to_end(&mut data)
+                .map_err(io(&path))?;
+            if data.len() as u64 > limits.max_file_bytes {
+                return Err(Error::TooLarge(relative));
+            }
+            *total = total.saturating_add(data.len() as u64);
+            if *total > limits.max_total_bytes {
+                return Err(Error::TooLarge("directory".to_owned()));
+            }
+            files.insert(relative, data);
         } else {
             return Err(Error::UnsafePath(relative));
         }
@@ -385,5 +431,33 @@ mod tests {
             Project::read_zip_with(&bytes, &small),
             Err(Error::TooLarge(_))
         ));
+    }
+
+    #[test]
+    fn write_dir_removes_stale_motion_and_expression_files() {
+        let dir =
+            std::env::temp_dir().join(format!("tsukumoe-stale-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut p = sample();
+        p.files
+            .insert("motions/000000-idle.json".into(), b"{}".to_vec());
+        p.files
+            .insert("expressions/000000-happy.json".into(), b"{}".to_vec());
+        p.write_dir(&dir).unwrap();
+        // Also place an unrelated file to verify it is preserved.
+        fs::write(dir.join("notes.txt"), b"keep").unwrap();
+
+        // Remove the motion and rename the expression, then write again.
+        p.files.remove("motions/000000-idle.json");
+        p.files.remove("expressions/000000-happy.json");
+        p.files
+            .insert("expressions/000000-smile.json".into(), b"{}".to_vec());
+        p.write_dir(&dir).unwrap();
+
+        assert!(!dir.join("motions/000000-idle.json").exists());
+        assert!(!dir.join("expressions/000000-happy.json").exists());
+        assert!(dir.join("expressions/000000-smile.json").exists());
+        assert!(dir.join("notes.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -71,13 +71,27 @@ struct Decoded {
     rgba: Vec<u8>,
 }
 
+/// Maximum width or height accepted when decoding a PNG for atlas packing.
+const MAX_TEXTURE_DIM: u32 = 16_384;
+/// Maximum raw decoded image buffer size (256 MiB) to guard against PNG bombs.
+const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
+
 fn decode(index: usize, bytes: &[u8]) -> Result<Decoded, Error> {
     let bad = |e: &dyn std::fmt::Display| Error::Invalid(format!("texture {index}: {e}"));
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| bad(&e))?;
+    let header = reader.info();
+    if header.width == 0
+        || header.height == 0
+        || header.width > MAX_TEXTURE_DIM
+        || header.height > MAX_TEXTURE_DIM
+    {
+        return Err(bad(&"dimensions out of supported range"));
+    }
     let size = reader
         .output_buffer_size()
+        .filter(|&s| s <= MAX_DECODED_BYTES)
         .ok_or_else(|| bad(&"too large"))?;
     let mut buf = vec![0; size];
     let info = reader.next_frame(&mut buf).map_err(|e| bad(&e))?;
@@ -192,7 +206,12 @@ pub fn build(
     let mut files: Vec<Vec<u8>> = Vec::new();
     let mut homes: BTreeMap<usize, Home> = BTreeMap::new();
     for (n, &(pw, ph)) in packing.pages.iter().enumerate() {
-        let mut page = vec![0u8; pw as usize * ph as usize * 4];
+        let page_bytes = (pw as usize)
+            .checked_mul(ph as usize)
+            .and_then(|px| px.checked_mul(4))
+            .filter(|&b| b <= MAX_DECODED_BYTES)
+            .ok_or_else(|| Error::Invalid("atlas page size overflow".into()))?;
+        let mut page = vec![0u8; page_bytes];
         for (i, slot) in packing.slots.iter().enumerate() {
             let Some(at) = slot.filter(|s| s.page == n) else {
                 continue;
