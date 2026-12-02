@@ -541,7 +541,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                         Selection::Mesh(_) | Selection::Warp(_) | Selection::Rotation(_)
                     ) && *dragged != selection
                 }
-                Kind::Part => !matches!(dragged, Selection::Parameter(_)) && *dragged != selection,
+                Kind::Part => *dragged != selection,
                 Kind::Mesh | Kind::Glue => false,
             };
             if let Some(dragged) = response.dnd_hover_payload::<Selection>()

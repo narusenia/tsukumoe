@@ -60,11 +60,25 @@ pub const MENU: &[Def] = &[
         items: &[
             item("edit.undo", "menu-undo"),
             item("edit.redo", "menu-redo"),
+            item("edit.repeat", "action-edit-repeat"),
+            Def::Separator,
+            item("edit.select-none", "action-edit-select-none"),
         ],
     },
     Def::Sub {
         label: "menu-view",
         items: &[
+            item("viewport.zoom-in", "action-viewport-zoom-in"),
+            item("viewport.zoom-out", "action-viewport-zoom-out"),
+            item("viewport.reset-camera", "action-viewport-reset-camera"),
+            item("viewport.solo", "action-viewport-solo"),
+            Def::Separator,
+            item("view.toggle-grid", "action-view-toggle-grid"),
+            item("view.toggle-rulers", "action-view-toggle-rulers"),
+            item("view.toggle-snap", "action-view-toggle-snap"),
+            item("view.toggle-stats", "action-view-toggle-stats"),
+            item("view.clear-guides", "action-view-clear-guides"),
+            Def::Separator,
             item("view.palette", "menu-palette"),
             Def::Sub {
                 label: "menu-panels",
@@ -105,6 +119,11 @@ pub struct State {
     /// The panels showing in the current workspace.
     pub visible_panels: Vec<String>,
     pub tab_style: TabStyle,
+    pub solo: bool,
+    pub grid: bool,
+    pub rulers: bool,
+    pub snap: bool,
+    pub stats: bool,
 }
 
 impl State {
@@ -115,7 +134,18 @@ impl State {
             | "file.save-as-folder"
             | "file.import-psd"
             | "file.export"
-            | "file.export-frames" => self.has_doc,
+            | "file.export-frames"
+            | "edit.repeat"
+            | "edit.select-none"
+            | "viewport.zoom-in"
+            | "viewport.zoom-out"
+            | "viewport.reset-camera"
+            | "viewport.solo"
+            | "view.toggle-grid"
+            | "view.toggle-rulers"
+            | "view.toggle-snap"
+            | "view.toggle-stats"
+            | "view.clear-guides" => self.has_doc,
             "edit.undo" => self.can_undo,
             "edit.redo" => self.can_redo,
             _ => true,
@@ -129,9 +159,17 @@ impl State {
         if let Some(id) = action.strip_prefix("panel.show.") {
             return Some(self.visible_panels.iter().any(|p| p == id));
         }
-        action
-            .strip_prefix("view.tab-style.")
-            .map(|key| key == self.tab_style.key())
+        if let Some(key) = action.strip_prefix("view.tab-style.") {
+            return Some(key == self.tab_style.key());
+        }
+        match action {
+            "viewport.solo" => Some(self.solo),
+            "view.toggle-grid" => Some(self.grid),
+            "view.toggle-rulers" => Some(self.rulers),
+            "view.toggle-snap" => Some(self.snap),
+            "view.toggle-stats" => Some(self.stats),
+            _ => None,
+        }
     }
 }
 

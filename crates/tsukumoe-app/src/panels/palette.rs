@@ -100,11 +100,20 @@ impl Palette {
 
     /// Shows the form of the raw command `name`.
     pub fn select(&mut self, name: &str) {
-        self.form = self
-            .raw
-            .iter()
-            .position(|c| c.name == name)
-            .map(|i| (i, vec![String::new(); self.raw[i].fields.len()]));
+        self.form = self.raw.iter().position(|c| c.name == name).map(|i| {
+            let inputs = self.raw[i]
+                .fields
+                .iter()
+                .map(|f| {
+                    if f.kind == FieldKind::Bool {
+                        "false".to_owned()
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect();
+            (i, inputs)
+        });
         self.error = None;
     }
 
@@ -493,5 +502,26 @@ mod tests {
         h.key_press(Key::Escape);
         h.run();
         assert!(!h.state().0.is_open());
+    }
+
+    #[test]
+    fn required_bool_field_defaults_to_false_and_builds() {
+        let mut p = Palette::default();
+        p.select("set_mesh_visible");
+        let (idx, inputs) = p.form.as_mut().unwrap();
+        let name_pos = p.raw[*idx]
+            .fields
+            .iter()
+            .position(|f| f.name == "name")
+            .unwrap();
+        inputs[name_pos] = "Face".into();
+        let cmd = p.build().expect("default false should build");
+        assert_eq!(
+            cmd,
+            Command::SetMeshVisible {
+                name: "Face".into(),
+                visible: false,
+            }
+        );
     }
 }

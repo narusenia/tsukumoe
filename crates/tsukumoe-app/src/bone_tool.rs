@@ -25,8 +25,12 @@ use tsukumoe_core::rig::{BoneId, BoneTransform};
 use crate::keyed::{self, Place};
 use crate::mesh_tool::{Mapper, Op, ToolError};
 
-/// A joint is picked within this many points of the pointer.
+/// A joint is picked within this many points of the pointer (default).
 pub const PICK_RADIUS: f32 = 10.0;
+
+fn pick_radius() -> f32 {
+    crate::options::tuning().vertex_radius + 2.0
+}
 /// A press that moves less than this many points is a click.
 const DRAG_THRESHOLD: f32 = 3.0;
 /// Most bones that drive one vertex.
@@ -202,10 +206,11 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// The joint nearest to `screen` within [`PICK_RADIUS`].
 pub fn pick_joint(joints: &[Joint], mapper: &Mapper, screen: [f32; 2]) -> Option<String> {
+    let radius = pick_radius();
     joints
         .iter()
         .map(|j| (dist(mapper.to_screen(j.at), screen), j))
-        .filter(|(d, _)| *d <= PICK_RADIUS)
+        .filter(|(d, _)| *d <= radius)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, j)| j.name.clone())
 }

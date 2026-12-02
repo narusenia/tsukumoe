@@ -87,9 +87,17 @@ fn color_row(
 ) -> Option<(Option<[f32; 3]>, bool)> {
     let id = Id::unique(("inspector-color", mesh, key));
     let mut out = None;
-    form_row(ui, &tr(ctx, key), |ui| {
-        let mut rgb = current;
-        let response = ui.color_edit_button_rgb(&mut rgb);
+    let label = tr(ctx, key);
+    form_row(ui, &label, |ui| {
+        let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut color =
+            egui::Color32::from_rgb(to_u8(current[0]), to_u8(current[1]), to_u8(current[2]));
+        let response = tsukumoe_ui::color_picker(ui, &mut color, &label);
+        let rgb = [
+            f32::from(color.r()) / 255.0,
+            f32::from(color.g()) / 255.0,
+            f32::from(color.b()) / 255.0,
+        ];
         let picking = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         let changed = response.changed() && rgb != current;
         let settled = picking
@@ -333,41 +341,6 @@ pub fn show_at(
     };
     let mut command = None;
     match selection {
-        Selection::Parameter(name) => {
-            let p = model
-                .parameters()
-                .find(name)
-                .and_then(|id| model.parameters().get(id))?;
-            section_header(ui, name);
-            let (min, max, default) = (p.min, p.max, p.default);
-            for (key, field, original) in [
-                ("inspector-min", 0, min),
-                ("inspector-max", 1, max),
-                ("inspector-default", 2, default),
-            ] {
-                form_row(ui, &tr(&ctx, key), |ui| {
-                    let speed = f64::from((max - min).abs().max(1.0)) / 200.0;
-                    if let Some(v) = commit_field(
-                        ui,
-                        &format!("{name}/{field}"),
-                        original,
-                        f32::MIN..=f32::MAX,
-                        speed,
-                        &tr(&ctx, key),
-                        None,
-                    ) {
-                        let mut r = [min, max, default];
-                        r[field] = v;
-                        command = Some(Command::SetParameterRange {
-                            name: name.clone(),
-                            min: r[0],
-                            max: r[1],
-                            default: r[2],
-                        });
-                    }
-                });
-            }
-        }
         Selection::Bone(name) => {
             let id = model.bones().find(name)?;
             section_header(ui, name);
@@ -843,11 +816,7 @@ mod tests {
     #[test]
     fn nothing_selected_and_a_selected_parameter_render_without_commands() {
         let m = model();
-        for selection in [
-            None,
-            Some(Selection::Parameter("P".into())),
-            Some(Selection::Part("gone".into())),
-        ] {
+        for selection in [None, Some(Selection::Part("gone".into()))] {
             let mut out = None;
             let mut h = Harness::new_ui(|ui| {
                 tsukumoe_ui::init(ui.ctx());

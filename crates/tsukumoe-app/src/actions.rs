@@ -13,7 +13,7 @@
 use tsukumoe_ui::Keymap;
 
 /// Every action the editor handles, in the order the shortcut list shows them.
-pub const ACTIONS: [&str; 68] = [
+pub const ACTIONS: [&str; 71] = [
     "file.open",
     "file.save",
     "file.new",
@@ -65,7 +65,6 @@ pub const ACTIONS: [&str; 68] = [
     "panel.show.expressions",
     "panel.show.physics",
     "panel.show.model_settings",
-    "panel.show.ai_diff",
     "viewport.zoom-in",
     "viewport.zoom-out",
     "viewport.reset-camera",
@@ -80,8 +79,12 @@ pub const ACTIONS: [&str; 68] = [
     "view.toggle-snap",
     "view.toggle-stats",
     "view.clear-guides",
+    "view.tab-style.compact",
+    "view.tab-style.full",
     "edit.select-none",
     "layout.save",
+    "layout.preset.tsukumoe",
+    "layout.preset.cubism",
 ];
 
 /// The context a binding of `action` belongs to (`None` is global).
@@ -194,7 +197,7 @@ mod tests {
             // Showing a panel has no default key; the menu and the keymap dialog reach it.
             // The glue actions have no Cubism key to copy; the rest are reached from the
             // menu, the palette or a pie slot.
-            const NO_DEFAULT_KEY: [&str; 20] = [
+            const NO_DEFAULT_KEY: [&str; 24] = [
                 "deformer.reset",
                 "mesh.glue-source",
                 "mesh.glue",
@@ -213,8 +216,12 @@ mod tests {
                 "view.toggle-snap",
                 "view.toggle-stats",
                 "view.clear-guides",
+                "view.tab-style.compact",
+                "view.tab-style.full",
                 "edit.select-none",
                 "layout.save",
+                "layout.preset.tsukumoe",
+                "layout.preset.cubism",
             ];
             if !a.starts_with("panel.show.") && !NO_DEFAULT_KEY.contains(&a) {
                 assert!(map.shortcut(a).is_some(), "{a} has no default key");

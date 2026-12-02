@@ -51,6 +51,7 @@ impl Default for PieConfig {
                 action("tool.mesh-edit"),
                 action("view.palette"),
                 action("tool.deformer"),
+                action("tool.bone"),
                 action("edit.redo"),
                 Entry::Group {
                     label: "pie-group-view".to_owned(),
@@ -143,10 +144,11 @@ mod tests {
     #[test]
     fn the_default_has_actions_and_one_group() {
         let items = PieConfig::default().build_items(&|k| k.to_owned());
-        assert_eq!(items.len(), 7);
+        assert_eq!(items.len(), 8);
         assert_eq!(items[0].id, "tool.select");
+        assert!(items.iter().any(|i| i.id == "tool.bone"));
         assert_eq!(
-            ids(&items[6].children),
+            ids(&items[7].children),
             [
                 "viewport.zoom-in",
                 "viewport.zoom-out",

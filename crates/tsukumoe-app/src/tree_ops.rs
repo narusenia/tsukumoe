@@ -22,7 +22,7 @@ fn kind_of(s: &Selection) -> Option<(Kind, &str)> {
         Selection::Warp(n) => Some((Kind::Warp, n)),
         Selection::Rotation(n) => Some((Kind::Rotation, n)),
         Selection::Glue(n) => Some((Kind::Glue, n)),
-        Selection::Parameter(_) | Selection::Bone(_) => None,
+        Selection::Bone(_) => None,
     }
 }
 
@@ -583,7 +583,7 @@ mod tests {
         let two = [
             Selection::Mesh("Sleeve".into()),
             Selection::Mesh("Sleeve".into()),
-            Selection::Parameter("P".into()),
+            Selection::Bone("P".into()),
         ];
         assert_eq!(delete_plan(d.model(), &two).count, 1);
     }
@@ -675,7 +675,7 @@ mod tests {
             Err(DuplicateError::Missing("Nope".into()))
         );
         assert_eq!(
-            duplicate_commands(&m, &[Selection::Parameter("P".into())]),
+            duplicate_commands(&m, &[Selection::Bone("P".into())]),
             Err(DuplicateError::Kind)
         );
     }
@@ -771,7 +771,7 @@ mod tests {
             })
         );
         assert_eq!(
-            set_part_command(&Selection::Parameter("p".into()), Some("P")),
+            set_part_command(&Selection::Bone("p".into()), Some("P")),
             None
         );
     }

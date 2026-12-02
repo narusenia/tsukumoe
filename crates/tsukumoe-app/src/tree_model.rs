@@ -1230,7 +1230,7 @@ mod tests {
         );
         assert_eq!(scroll_row(&hidden, Some(&eye), None), None);
         assert_eq!(
-            scroll_row(&r, Some(&Selection::Parameter("P".into())), None),
+            scroll_row(&r, Some(&Selection::Bone("B".into())), None),
             None
         );
     }

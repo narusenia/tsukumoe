@@ -192,6 +192,8 @@ pub struct Editor {
     stash: Option<Document>,
     /// Set once the user confirms closing despite unsaved changes (or saved).
     allow_close: bool,
+    /// The dialog ID that already received initial focus, so `request_focus()` fires once.
+    last_dialog_id: Option<&'static str>,
 }
 
 impl Editor {
@@ -266,6 +268,7 @@ impl Editor {
             pending: Vec::new(),
             stash: None,
             allow_close: false,
+            last_dialog_id: None,
         };
         for (i, w) in Workspace::ALL.iter().enumerate() {
             let saved = &tree_file[w.key()];
@@ -550,7 +553,7 @@ impl Editor {
                     .into_iter()
                     .map(Target::Mesh)
                     .collect(),
-                Selection::Parameter(_) | Selection::Glue(_) | Selection::Bone(_) => Vec::new(),
+                Selection::Glue(_) | Selection::Bone(_) => Vec::new(),
             };
             for t in found {
                 if !out.contains(&t) {
@@ -1351,6 +1354,14 @@ impl Editor {
             "timeline.rewind" => {
                 self.view.timeline.seek(0.0);
             }
+            "timeline.import-motion" => {
+                if self.doc.is_none() {
+                } else if self.picker.is_native() {
+                    self.pending.push(action.to_owned());
+                } else {
+                    self.dialog = Some(Dialog::ImportMotion(String::new()));
+                }
+            }
             "viewport.reset-camera" => {
                 self.view.camera.reset();
                 self.view.touch();
@@ -1695,7 +1706,6 @@ impl Editor {
             Selection::Rotation(n) => model.rotations().find(n).is_some(),
             Selection::Glue(n) => model.glues().find(n).is_some(),
             Selection::Bone(n) => model.bones().find(n).is_some(),
-            Selection::Parameter(n) => model.parameters().find(n).is_some(),
         };
         let selected = self.view.selected();
         let kept: Vec<Selection> = selected.iter().filter(|s| exists(s)).cloned().collect();
@@ -1888,6 +1898,11 @@ impl Editor {
                 .map(|id| (*id).to_owned())
                 .collect(),
             tab_style: self.tab_style,
+            solo: self.view.solo.is_some(),
+            grid: self.view.aids.grid,
+            rulers: self.view.aids.rulers,
+            snap: self.view.aids.snap,
+            stats: self.view.aids.stats,
         };
         menu::resolve(menu::MENU, &state, &|key| tr(ctx, key), &|action| {
             self.keymap.shortcut_text(ctx, action)
@@ -1997,8 +2012,7 @@ impl Editor {
                             | Selection::Warp(n)
                             | Selection::Rotation(n)
                             | Selection::Glue(n)
-                            | Selection::Bone(n)
-                            | Selection::Parameter(n)) = one;
+                            | Selection::Bone(n)) = one;
                             hint(ui, n.clone());
                         }
                         many => {
@@ -2022,6 +2036,7 @@ impl Editor {
 
     fn dialogs(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
+            self.last_dialog_id = None;
             return;
         };
         let t = |key: &str| tr(ctx, key);
@@ -2081,6 +2096,8 @@ impl Editor {
                 unreachable!("handled above")
             }
         };
+        let focus_first = self.last_dialog_id != Some(id);
+        self.last_dialog_id = Some(id);
         tsukumoe_ui::dialog(ctx, id, &title, &mut open, |ui| {
             match &mut dialog {
                 Dialog::Open(text)
@@ -2089,17 +2106,26 @@ impl Editor {
                 | Dialog::ImportMotion(text)
                 | Dialog::Reference(text) => {
                     let name = t("dialog-path");
-                    text_input(ui, text, &name, &name).request_focus();
+                    let r = text_input(ui, text, &name, &name);
+                    if focus_first {
+                        r.request_focus();
+                    }
                 }
                 Dialog::NewProject(text)
                 | Dialog::SaveAsFolder(text)
                 | Dialog::ExportFrames(text) => {
                     let name = t("dialog-folder-path");
-                    text_input(ui, text, &name, &name).request_focus();
+                    let r = text_input(ui, text, &name, &name);
+                    if focus_first {
+                        r.request_focus();
+                    }
                 }
                 Dialog::NewFromPsd(psd, folder) => {
                     let name = t("dialog-psd-file-path");
-                    text_input(ui, psd, &name, &name).request_focus();
+                    let r = text_input(ui, psd, &name, &name);
+                    if focus_first {
+                        r.request_focus();
+                    }
                     let name = t("dialog-folder-path");
                     text_input(ui, folder, &name, &name);
                 }
@@ -2111,7 +2137,10 @@ impl Editor {
                 }
                 Dialog::SaveLayout(text) => {
                     let name = t("layout-name");
-                    text_input(ui, text, &name, &name).request_focus();
+                    let r = text_input(ui, text, &name, &name);
+                    if focus_first {
+                        r.request_focus();
+                    }
                 }
                 Dialog::ConfirmPreset(_) => {
                     hint(ui, t("layout-confirm-body"));
@@ -2578,7 +2607,6 @@ impl PanelHost for Panels<'_> {
             "physics" => Icon::Activity,
             "model_settings" => Icon::Settings,
             "bones" => Icon::Bone,
-            "ai_diff" => Icon::Sparkles,
             _ => return None,
         })
     }
@@ -2797,8 +2825,7 @@ fn selection_name(s: &Selection) -> &str {
         | Selection::Warp(n)
         | Selection::Rotation(n)
         | Selection::Glue(n)
-        | Selection::Bone(n)
-        | Selection::Parameter(n) => n,
+        | Selection::Bone(n) => n,
     }
 }
 
@@ -3731,13 +3758,11 @@ mod tests {
         assert_eq!(*editor.layouts.current(other), before);
         // A layout that lacks the panel gets it in the right strip.
         let layout = editor.layouts.current_mut(editor.workspace);
-        layout.remove("ai_diff");
-        assert!(!layout.contains("ai_diff"));
-        editor.run_action(&ctx, "panel.show.ai_diff");
+        layout.remove("bones");
+        assert!(!layout.contains("bones"));
+        editor.run_action(&ctx, "panel.show.bones");
         let layout = editor.layouts.current(editor.workspace);
-        assert!(
-            layout.right.panels.contains(&"ai_diff".to_owned()) && layout.is_visible("ai_diff")
-        );
+        assert!(layout.right.panels.contains(&"bones".to_owned()) && layout.is_visible("bones"));
         // An unknown panel is not an action.
         assert!(!editor.run_action(&ctx, "panel.show.nope"));
     }

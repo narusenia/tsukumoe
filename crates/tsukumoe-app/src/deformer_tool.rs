@@ -29,8 +29,12 @@ pub const MENU_ACTIONS: [&str; 3] = [
     "deformer.reset",
 ];
 
-/// A control point or a handle is picked within this many points of the pointer.
+/// A control point or a handle is picked within this many points of the pointer (default).
 pub const PICK_RADIUS: f32 = 8.0;
+
+fn pick_radius() -> f32 {
+    crate::options::tuning().vertex_radius
+}
 /// A press that moves less than this many points is a click.
 const DRAG_THRESHOLD: f32 = 3.0;
 
@@ -306,12 +310,13 @@ pub fn hit_test(shape: &Shape, m: &Mapper, at: [f32; 2]) -> Hit {
         let s = m.to_screen(p);
         (s[0] - at[0]).hypot(s[1] - at[1])
     };
+    let radius = pick_radius();
     // Handles first: they sit apart from the grid, but the origin may sit on a point.
     let handle = shape
         .handles()
         .into_iter()
         .map(|(h, p)| (h, near(p)))
-        .filter(|&(_, d)| d <= PICK_RADIUS)
+        .filter(|&(_, d)| d <= radius)
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((h, _)) = handle {
         return Hit::Handle(h);
@@ -321,7 +326,7 @@ pub fn hit_test(shape: &Shape, m: &Mapper, at: [f32; 2]) -> Hit {
         .iter()
         .enumerate()
         .map(|(i, &p)| (i, near(p)))
-        .filter(|&(_, d)| d <= PICK_RADIUS)
+        .filter(|&(_, d)| d <= radius)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(Hit::Nothing, |(i, _)| Hit::Point(i as u32))
 }
@@ -373,7 +378,7 @@ pub fn pick_deformer_at(
             let (_, o) = shape.handles().into_iter().next()?;
             let s = m.to_screen(o);
             let d = (s[0] - at[0]).hypot(s[1] - at[1]);
-            (d <= PICK_RADIUS).then(|| (name.to_owned(), d))
+            (d <= pick_radius()).then(|| (name.to_owned(), d))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((name, _)) = origin {

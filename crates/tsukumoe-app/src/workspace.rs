@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tsukumoe_ui::dock::Layout;
 
 /// The standard panels, by id. Every layout must stay within this set.
-pub const PANELS: [&str; 13] = [
+pub const PANELS: [&str; 12] = [
     "viewport",
     "tree",
     "deformers",
@@ -22,13 +22,12 @@ pub const PANELS: [&str; 13] = [
     "expressions",
     "physics",
     "model_settings",
-    "ai_diff",
 ];
 
 /// Panels a layout may leave out until their contents exist: the presets do not
 /// place them, and a layout without one is not given it back. The panel menu
 /// (`panel.show.*`) still brings one in, to the right strip.
-pub const OPTIONAL_PANELS: [&str; 1] = ["ai_diff"];
+pub const OPTIONAL_PANELS: [&str; 0] = [];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -311,15 +310,14 @@ mod tests {
 
     #[test]
     fn a_layout_may_leave_out_an_optional_panel_and_the_panel_menu_brings_it_back() {
-        let layout = builtin_layout(Preset::Tsukumoe, Workspace::Modeling);
+        let mut layout = builtin_layout(Preset::Tsukumoe, Workspace::Modeling);
         for id in OPTIONAL_PANELS {
             assert!(!layout.contains(id), "{id}");
         }
-        let layout = with_all_panels(layout.clone());
-        assert!(!layout.contains("ai_diff"));
-        let mut layout = layout;
-        layout.show_panel("ai_diff");
-        assert!(layout.right.panels.contains(&"ai_diff".to_owned()));
+        layout.remove("history");
+        assert!(!layout.contains("history"));
+        layout.show_panel("history");
+        assert!(layout.right.panels.contains(&"history".to_owned()));
     }
 
     #[test]
@@ -338,7 +336,7 @@ mod tests {
         // Saved before the panel existed: seven panels, none of them the new one.
         let old = r#"{"current":{"modeling":{"root":{"type":"split","axis":"horizontal","ratio":0.5,
             "a":{"type":"tabs","tabs":["viewport","tree"]},
-            "b":{"type":"tabs","tabs":["parameters","inspector","history","ai_diff"]}}}}}"#;
+            "b":{"type":"tabs","tabs":["parameters","inspector","history"]}}}}}"#;
         let l = Layouts::from_json(old);
         let layout = l.current(Workspace::Modeling);
         assert!(layout.right.panels.contains(&"deformers".to_owned()));

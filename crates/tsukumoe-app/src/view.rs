@@ -31,7 +31,6 @@ pub enum Selection {
     Rotation(String),
     Glue(String),
     Bone(String),
-    Parameter(String),
 }
 
 /// A zoom and a shift of the view that fits the model. `center` is the offset
@@ -420,13 +419,10 @@ impl ViewState {
         if self.param_focus.as_deref() == Some(from) {
             self.param_focus = Some(to.to_owned());
         }
-        if self.selection == Some(Selection::Parameter(from.to_owned())) {
-            self.selection = Some(Selection::Parameter(to.to_owned()));
-        }
         self.touch();
     }
 
-    /// Drops the value, the focus and the selection of a deleted parameter.
+    /// Drops the value and focus of a deleted parameter.
     pub fn forget_param(&mut self, name: &str) {
         self.params.remove(name);
         self.param_links.retain(|(a, b)| a != name && b != name);
@@ -438,9 +434,6 @@ impl ViewState {
         }
         if self.param_focus.as_deref() == Some(name) {
             self.param_focus = None;
-        }
-        if self.selection == Some(Selection::Parameter(name.to_owned())) {
-            self.selection = None;
         }
         self.touch();
     }
@@ -476,7 +469,7 @@ pub fn meshes_of_item(model: &tsukumoe_core::model::Model, item: &Selection) -> 
                     .collect()
             })
             .unwrap_or_default(),
-        Selection::Parameter(_) | Selection::Bone(_) => Vec::new(),
+        Selection::Bone(_) => Vec::new(),
     }
 }
 
