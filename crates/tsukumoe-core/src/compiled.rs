@@ -828,6 +828,14 @@ impl Model {
         part_ids
     }
 
+    /// Part names in compiled order, matching [`CompiledModel::part_opacity`] indices.
+    pub fn part_order_names(&self) -> Vec<String> {
+        self.part_order()
+            .into_iter()
+            .filter_map(|id| self.parts.name(id).map(str::to_owned))
+            .collect()
+    }
+
     /// Flattens the model for evaluation. Physics is compiled too, but
     /// its state lives in the frame.
     pub fn compile(&self) -> Result<CompiledModel<'static>, CompileError> {

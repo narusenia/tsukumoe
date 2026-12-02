@@ -122,6 +122,8 @@ pub struct ViewState {
     pub camera: Camera,
     /// Current parameter values by name; absent means the default.
     params: BTreeMap<String, f32>,
+    /// Temporary part opacity overrides from timeline playback; absent means model value.
+    part_opacities: BTreeMap<String, f32>,
     /// Counts changes the viewport must redraw for.
     revision: u64,
     pub param_filter: String,
@@ -366,6 +368,29 @@ impl ViewState {
         self.params.insert(name.to_owned(), value);
         self.touch();
         value
+    }
+
+    pub fn set_part_opacity(&mut self, name: &str, value: f32) {
+        let value = if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if self.part_opacities.get(name).copied() != Some(value) {
+            self.part_opacities.insert(name.to_owned(), value);
+            self.touch();
+        }
+    }
+
+    pub fn clear_part_opacities(&mut self) {
+        if !self.part_opacities.is_empty() {
+            self.part_opacities.clear();
+            self.touch();
+        }
+    }
+
+    pub fn part_opacities(&self) -> impl Iterator<Item = (&str, f32)> {
+        self.part_opacities.iter().map(|(k, &v)| (k.as_str(), v))
     }
 
     /// Moves a parameter's value and the panel focus to its new name.

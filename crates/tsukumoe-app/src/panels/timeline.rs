@@ -48,6 +48,8 @@ pub struct State {
     /// The playhead moved or the motion changed: the parameters follow.
     apply: bool,
     scrubbing: bool,
+    /// The UI pass number on which [`tick`] already advanced playback.
+    last_tick_pass: Option<u64>,
 }
 
 impl Default for State {
@@ -66,6 +68,7 @@ impl Default for State {
             drag: None,
             apply: false,
             scrubbing: false,
+            last_tick_pass: None,
         }
     }
 }
@@ -174,6 +177,63 @@ pub fn values_at(model: &Model, motion: &Motion, time: f32) -> Vec<(String, f32)
         .collect()
 }
 
+/// The part opacities a motion gives at `time`: one per part opacity curve.
+pub fn part_opacities_at(model: &Model, motion: &Motion, time: f32) -> Vec<(String, f32)> {
+    motion
+        .curves
+        .iter()
+        .filter_map(|c| match c.target {
+            CurveTarget::PartOpacity(id) => {
+                Some((model.parts().name(id)?.to_owned(), c.value_at(time)))
+            }
+            CurveTarget::Parameter(_) => None,
+        })
+        .collect()
+}
+
+/// Applies the motion's parameter and part opacity curves at the current playhead.
+fn apply_playhead(model: &Model, motion: &Motion, view: &mut ViewState) {
+    let time = view.timeline.time;
+    for (param, value) in values_at(model, motion, time) {
+        if let Some(id) = model.parameters().find(&param)
+            && let Some(p) = model.parameters().get(id)
+        {
+            view.set_param(&param, p, value);
+        }
+    }
+    let part_values = part_opacities_at(model, motion, time);
+    view.clear_part_opacities();
+    for (part, value) in part_values {
+        view.set_part_opacity(&part, value);
+    }
+}
+
+/// Advances timeline playback and applies curves even when the Timeline tab is
+/// hidden. Safe to call both from `Editor::ui` and `timeline::show`: advances
+/// at most once per egui pass.
+pub fn tick(ctx: &egui::Context, model: &Model, view: &mut ViewState) {
+    let pass = ctx.cumulative_pass_nr();
+    if view.timeline.last_tick_pass == Some(pass) {
+        return;
+    }
+    view.timeline.last_tick_pass = Some(pass);
+    if view.timeline.motion.is_some() && view.timeline.current(model).is_none() {
+        view.timeline.select_motion(None);
+        view.clear_part_opacities();
+    }
+    let Some((_, motion)) = view.timeline.current(model).map(|(n, m)| (n, m.clone())) else {
+        view.clear_part_opacities();
+        return;
+    };
+    view.timeline.advance(&motion, ctx.input(|i| i.stable_dt));
+    if view.timeline.playing {
+        ctx.request_repaint();
+    }
+    if std::mem::take(&mut view.timeline.apply) {
+        apply_playhead(model, &motion, view);
+    }
+}
+
 pub(super) fn set_curve(motion: &str, index: usize, curve: &Curve) -> Command {
     Command::SetMotionCurve {
         motion: motion.to_owned(),
@@ -253,10 +313,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let mut outs = Vec::new();
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
-    // The motion may be gone (undo, another document).
-    if view.timeline.motion.is_some() && view.timeline.current(model).is_none() {
-        view.timeline.select_motion(None);
-    }
+    tick(&ctx, model, view);
     toolbar(ui, model, view, &mut outs);
     let Some((name, motion)) = view
         .timeline
@@ -266,10 +323,6 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         hint(ui, t("timeline-empty"));
         return outs;
     };
-    view.timeline.advance(&motion, ui.input(|i| i.stable_dt));
-    if view.timeline.playing {
-        ui.ctx().request_repaint();
-    }
     actions_row(ui, model, view, &name, &motion, &mut outs);
     // The curve editor takes the lower part when a curve is picked.
     let editor = view.timeline.curve.filter(|i| *i < motion.curves.len());
@@ -284,17 +337,10 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
             super::curve_editor::show(ui, model, view, &name, ci, &mut outs);
         });
     }
-    key_fields(ui, view, &motion);
-    commit_work(ui, view, &name, &motion, &mut outs);
+    let fields_active = key_fields(ui, view, &motion);
+    commit_work(ui, view, &name, &motion, fields_active, &mut outs);
     if std::mem::take(&mut view.timeline.apply) {
-        let time = view.timeline.time;
-        for (param, value) in values_at(model, &motion, time) {
-            if let Some(id) = model.parameters().find(&param)
-                && let Some(p) = model.parameters().get(id)
-            {
-                view.set_param(&param, p, value);
-            }
-        }
+        apply_playhead(model, &motion, view);
     }
     outs
 }
@@ -417,33 +463,63 @@ fn actions_row(
             let id = model.parameters().find(f)?;
             Some((f, model.parameters().get(id)?))
         });
-        let has = param.is_some_and(|(f, _)| {
-            let id = model.parameters().find(f);
-            motion
+        let part = match &view.selection {
+            Some(crate::view::Selection::Part(p)) => model
+                .parts()
+                .find(p)
+                .and_then(|id| Some((p.as_str(), id, model.parts().get(id)?))),
+            _ => None,
+        };
+        let target_info = if let Some((f, p)) = param {
+            let id = model.parameters().find(f).expect("checked");
+            let has = motion
                 .curves
                 .iter()
-                .any(|c| id.is_some_and(|id| c.target == CurveTarget::Parameter(id)))
-        });
-        ui.add_enabled_ui(param.is_some(), |ui| {
+                .any(|c| c.target == CurveTarget::Parameter(id));
+            Some((
+                MotionTarget::Parameter { name: f.to_owned() },
+                f.to_owned(),
+                view.param(f, p),
+                has,
+            ))
+        } else if let Some((p_name, id, part_def)) = part {
+            let has = motion
+                .curves
+                .iter()
+                .any(|c| c.target == CurveTarget::PartOpacity(id));
+            let val = view
+                .part_opacities()
+                .find(|(n, _)| *n == p_name)
+                .map_or(part_def.opacity, |(_, v)| v);
+            Some((
+                MotionTarget::PartOpacity {
+                    name: p_name.to_owned(),
+                },
+                p_name.to_owned(),
+                val,
+                has,
+            ))
+        } else {
+            None
+        };
+        ui.add_enabled_ui(target_info.is_some(), |ui| {
             if button(ui, &t("timeline-add-curve"), Variant::Secondary).clicked()
-                && let Some((f, _)) = param
+                && let Some((target, label, _, has)) = &target_info
                 && !has
             {
                 outs.push(Out::Command(
                     Command::AddMotionCurve {
                         motion: name.to_owned(),
-                        target: MotionTarget::Parameter { name: f.to_owned() },
+                        target: target.clone(),
                     },
-                    format!("motion_curve_add: {f}"),
+                    format!("motion_curve_add: {label}"),
                 ));
             }
             if button(ui, &t("timeline-key-here"), Variant::Secondary).clicked()
-                && let Some((f, p)) = param
+                && let Some((target, label, value, _)) = &target_info
             {
-                let value = view.param(f, p);
-                let target = MotionTarget::Parameter { name: f.to_owned() };
-                match key_here(model, name, &target, view.timeline.time, value) {
-                    Ok(command) => outs.push(Out::Command(command, format!("motion_key: {f}"))),
+                match key_here(model, name, target, view.timeline.time, *value) {
+                    Ok(command) => outs.push(Out::Command(command, format!("motion_key: {label}"))),
                     Err(key) => outs.push(Out::Error(key)),
                 }
             }
@@ -758,21 +834,22 @@ fn wheel(ui: &Ui, view: &mut ViewState, response: &egui::Response, track: Rect) 
     st.scroll = st.scroll.max(0.0);
 }
 
-/// Time and value of the picked key as fields; a change goes into the working copy.
-fn key_fields(ui: &mut Ui, view: &mut ViewState, motion: &Motion) {
+/// Time and value of the picked key as fields; a change goes into the working
+/// copy. Returns `true` while either field is being edited (focused or dragged).
+fn key_fields(ui: &mut Ui, view: &mut ViewState, motion: &Motion) -> bool {
     let ctx = ui.ctx().clone();
     let (Some(ci), Some(ki)) = (view.timeline.curve, view.timeline.key) else {
-        return;
+        return false;
     };
     let mut curve = match &view.timeline.work {
         Some((wi, c)) if *wi == ci => c.clone(),
         _ => match motion.curves.get(ci) {
             Some(c) => c.clone(),
-            None => return,
+            None => return false,
         },
     };
     let Some([mut time, mut value]) = curve.key(ki) else {
-        return;
+        return false;
     };
     let lo = ki
         .checked_sub(1)
@@ -780,36 +857,40 @@ fn key_fields(ui: &mut Ui, view: &mut ViewState, motion: &Motion) {
         .map_or(0.0, |b| b[0]);
     let hi = curve.key(ki + 1).map_or(3600.0, |a| a[0]);
     let before = (time, value);
+    let mut active = false;
     ui.horizontal(|ui| {
         ui.label(tr(&ctx, "timeline-time"));
-        number(ui, &mut time, lo..=hi, 0.01, &tr(&ctx, "timeline-time"));
+        let r_time = number(ui, &mut time, lo..=hi, 0.01, &tr(&ctx, "timeline-time"));
         ui.label(tr(&ctx, "timeline-value"));
-        number(
+        let r_val = number(
             ui,
             &mut value,
             -1.0e6..=1.0e6,
             0.01,
             &tr(&ctx, "timeline-value"),
         );
+        active = r_time.has_focus() || r_time.dragged() || r_val.has_focus() || r_val.dragged();
     });
     if (time, value) != before && curve.move_key(ki, time.clamp(lo, hi), value).is_ok() {
         view.timeline.work = Some((ci, curve));
     }
+    active
 }
 
-/// Sends the working copy of a curve once the pointer and the keyboard let go,
+/// Sends the working copy of a curve once the drag and key fields let go,
 /// if it differs from the model's.
 fn commit_work(
     ui: &mut Ui,
     view: &mut ViewState,
     name: &str,
     motion: &Motion,
+    fields_active: bool,
     outs: &mut Vec<Out>,
 ) {
     if view.timeline.work.is_none() {
         return;
     }
-    if ui.input(|i| i.pointer.any_down()) || ui.memory(|m| m.focused().is_some()) {
+    if ui.input(|i| i.pointer.any_down()) || view.timeline.drag.is_some() || fields_active {
         return;
     }
     let Some((i, curve)) = view.timeline.work.take() else {
@@ -1026,5 +1107,62 @@ mod tests {
         };
         assert!(matches!(segments[0], Segment::Bezier(_)));
         assert_eq!(segments[0].end(), [2.0, 10.0]);
+    }
+
+    #[test]
+    fn work_commits_even_when_an_unrelated_widget_has_focus() {
+        let mut h = harness(model());
+        let mut edited = h.state().model.motions().iter().next().unwrap().2.curves[0].clone();
+        edited.move_key(1, 1.5, 5.0).unwrap();
+        h.state_mut().view.timeline.work = Some((0, edited));
+        // Simulate another panel (like Tree) holding keyboard focus.
+        h.ctx
+            .memory_mut(|m| m.request_focus(egui::Id::unique("unrelated-tree-panel")));
+        h.run();
+        assert!(
+            h.state().view.timeline.work.is_none(),
+            "working curve should commit despite unrelated focus"
+        );
+        assert!(
+            matches!(
+                h.state().outs.last(),
+                Some(Out::Command(Command::SetMotionCurve { .. }, _))
+            ),
+            "expected SetMotionCurve command"
+        );
+    }
+
+    #[test]
+    fn part_opacity_curves_apply_during_playback() {
+        let mut m = model();
+        m.apply(Command::AddPart {
+            name: "Hair".into(),
+            parent: None,
+        })
+        .unwrap();
+        m.apply(Command::AddMotionCurve {
+            motion: "M".into(),
+            target: MotionTarget::PartOpacity {
+                name: "Hair".into(),
+            },
+        })
+        .unwrap();
+        m.apply(Command::SetMotionCurve {
+            motion: "M".into(),
+            curve: 1,
+            start: [0.0, 1.0],
+            segments: vec![Segment::Linear([2.0, 0.2])],
+        })
+        .unwrap();
+        let mut h = harness(m);
+        h.state_mut().view.timeline.seek(1.0);
+        h.run();
+        let op = h
+            .state()
+            .view
+            .part_opacities()
+            .find(|(n, _)| *n == "Hair")
+            .map(|(_, v)| v);
+        assert!(op.is_some_and(|v| (v - 0.6).abs() < 1e-4), "got {op:?}");
     }
 }

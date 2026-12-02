@@ -56,21 +56,31 @@ fn size_of(view: [f32; 4]) -> (u32, u32) {
     )
 }
 
-/// The parameter curves of the motion, with the parameter's index in the model.
+enum CompiledTarget {
+    Parameter(usize),
+    PartOpacity(usize),
+}
+
+/// The curves of the motion, with their indices in the compiled model.
 fn curves<'m>(
     model: &Model,
     compiled: &tsukumoe_core::compiled::CompiledModel,
     motion: &'m Motion,
-) -> Vec<(usize, &'m Curve)> {
+) -> Vec<(CompiledTarget, &'m Curve)> {
+    let part_names = model.part_order_names();
     motion
         .curves
         .iter()
         .filter_map(|c| match c.target {
             CurveTarget::Parameter(id) => {
                 let index = compiled.parameter_index(model.parameters().name(id)?)?;
-                Some((index, c))
+                Some((CompiledTarget::Parameter(index), c))
             }
-            CurveTarget::PartOpacity(_) => None,
+            CurveTarget::PartOpacity(id) => {
+                let name = model.parts().name(id)?;
+                let index = part_names.iter().position(|n| n == name)?;
+                Some((CompiledTarget::PartOpacity(index), c))
+            }
         })
         .collect()
 }
@@ -92,8 +102,14 @@ pub fn render(
         let mut frame = Frame::new(&compiled);
         for k in 0..count {
             let t = k as f32 * dt;
-            for (index, curve) in &curves {
-                frame.set_parameter(*index, curve.value_at(t));
+            for (target, curve) in &curves {
+                let v = curve.value_at(t);
+                match *target {
+                    CompiledTarget::Parameter(index) => frame.set_parameter(index, v),
+                    CompiledTarget::PartOpacity(index) => {
+                        frame.set_part_opacity(index, v.clamp(0.0, 1.0));
+                    }
+                }
             }
             frame.advance(&compiled, dt);
             each(k, &mut frame);

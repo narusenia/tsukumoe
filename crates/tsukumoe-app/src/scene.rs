@@ -119,6 +119,7 @@ pub struct Scene {
     pub model: CompiledModel<'static>,
     pub frame: Frame,
     bounds: [f32; 4],
+    part_names: Vec<String>,
     warp_names: Vec<String>,
     rotation_names: Vec<String>,
     previews: Vec<Preview>,
@@ -155,6 +156,7 @@ impl Scene {
             model,
             frame,
             bounds,
+            part_names: source.part_order_names(),
             warp_names: source
                 .warps()
                 .iter()
@@ -387,8 +389,8 @@ impl Scene {
         self.bounds
     }
 
-    /// Sets every parameter of the frame from the view state (the default when
-    /// the view has no value).
+    /// Sets every parameter and part opacity override of the frame from the
+    /// view state (the model defaults when the view has no override).
     pub fn apply(&mut self, view: &ViewState) {
         for i in 0..self.model.parameters.len() {
             let default = self.model.parameters[i].default;
@@ -397,6 +399,15 @@ impl Scene {
         for (name, value) in view.set_values() {
             if let Some(i) = self.model.parameter_index(name) {
                 self.frame.set_parameter(i, value);
+            }
+        }
+        for i in 0..self.model.part_opacity.len() {
+            let default = self.model.part_opacity[i];
+            self.frame.set_part_opacity(i, default);
+        }
+        for (name, value) in view.part_opacities() {
+            if let Some(i) = self.part_names.iter().position(|n| n == name) {
+                self.frame.set_part_opacity(i, value);
             }
         }
     }

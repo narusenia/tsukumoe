@@ -171,7 +171,13 @@ pub fn show(
                         move_clamped(&mut next, k, t, v);
                     }
                 }
-                view.timeline.work = Some((ci, next));
+                view.timeline.work = None;
+                if next != curve {
+                    outs.push(Out::Command(
+                        set_curve(name, ci, &next),
+                        format!("motion_key_align: {name}"),
+                    ));
+                }
             }
         });
     });
