@@ -573,6 +573,36 @@ impl MeshTool {
         self.edge = None;
     }
 
+    /// Drops references to meshes or vertex indices that no longer exist in `model`,
+    /// and cancels any in-flight drag gesture (e.g. after undo/redo).
+    pub fn sanitize_model(&mut self, model: &tsukumoe_core::model::Model) {
+        self.gesture = None;
+        self.snapshot = None;
+        let Some(name) = self.mesh.as_deref() else {
+            self.clear_selection();
+            self.pen_from = None;
+            return;
+        };
+        let Some(mesh) = model
+            .meshes()
+            .find(name)
+            .and_then(|id| model.meshes().get(id))
+        else {
+            self.mesh = None;
+            self.clear_selection();
+            self.pen_from = None;
+            return;
+        };
+        let count = mesh.positions.len() as u32;
+        self.vertices.retain(|&v| v < count);
+        if self.edge.is_some_and(|(a, b)| a >= count || b >= count) {
+            self.edge = None;
+        }
+        if self.pen_from.is_some_and(|v| v >= count) {
+            self.pen_from = None;
+        }
+    }
+
     fn select(&mut self, hit: Hit, shift: bool) {
         match hit {
             Hit::Vertex(v) => {

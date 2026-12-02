@@ -118,6 +118,13 @@ pub struct Pending {
     shown: bool,
 }
 
+/// Who owns the active live edit being coalesced into one undo step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LiveOwner {
+    Inspector(String),
+    MeshGrid(String),
+}
+
 pub struct Editor {
     pub doc: Option<Document>,
     pub workspace: Workspace,
@@ -133,10 +140,10 @@ pub struct Editor {
     pub drag: DragAssignment,
     pub confirm: Confirm,
     pub options: Options,
-    /// The live edit under way in the inspector (its key and the dispatcher revision after its last step).
-    live_edit: Option<(String, u64)>,
-    /// The key of a live edit the model refused: the rest of that drag is skipped.
-    live_blocked: Option<String>,
+    /// The live edit under way (its owner and the dispatcher revision after its last step).
+    live_edit: Option<(LiveOwner, u64)>,
+    /// The owner of a live edit the model refused: the rest of that drag is skipped.
+    live_blocked: Option<LiveOwner>,
     /// The last mesh or deformer action run, for `edit.repeat`.
     last_repeatable: Option<String>,
     /// The mesh a grid was just laid on and its shape before: +/- and the wheel re-lay it as one undo step.
@@ -430,28 +437,43 @@ impl Editor {
         key: String,
         ended: bool,
     ) {
-        let blocked = self.live_blocked.as_deref() == Some(key.as_str());
+        self.submit_live_owned(ctx, command, None, LiveOwner::Inspector(key), ended);
+    }
+
+    fn submit_live_owned(
+        &mut self,
+        ctx: &Context,
+        command: Option<tsukumoe_core::command::Command>,
+        label: Option<String>,
+        owner: LiveOwner,
+        ended: bool,
+    ) {
+        let blocked = self.live_blocked.as_ref() == Some(&owner);
         let revision = self.doc.as_ref().map(|d| d.dispatcher.revision());
         let amend = self
             .live_edit
             .as_ref()
-            .is_some_and(|(k, r)| *k == key && Some(*r) == revision);
+            .is_some_and(|(k, r)| *k == owner && Some(*r) == revision);
         if ended {
-            self.live_edit = None;
-            self.live_blocked = None;
+            if self.live_edit.as_ref().is_some_and(|(k, _)| *k == owner) {
+                self.live_edit = None;
+            }
+            if blocked {
+                self.live_blocked = None;
+            }
         }
         let Some(command) = command else { return };
         if blocked {
             return;
         }
-        if self.submit_inner(ctx, command, None, amend) {
+        if self.submit_inner(ctx, command, label, amend) {
             self.live_edit = (!ended)
-                .then(|| self.doc.as_ref().map(|d| (key, d.dispatcher.revision())))
+                .then(|| self.doc.as_ref().map(|d| (owner, d.dispatcher.revision())))
                 .flatten();
         } else if !ended {
             // The model refused it (off a key, say): say so once, not on every frame.
             self.live_edit = None;
-            self.live_blocked = Some(key);
+            self.live_blocked = Some(owner);
         }
     }
 
@@ -1041,7 +1063,7 @@ impl Editor {
             self.live_edit = self
                 .doc
                 .as_ref()
-                .map(|d| (format!("grid:{name}"), d.dispatcher.revision()));
+                .map(|d| (LiveOwner::MeshGrid(name.clone()), d.dispatcher.revision()));
             self.grid_live = Some((name, g));
         }
     }
@@ -1052,12 +1074,12 @@ impl Editor {
         let Some((name, g)) = self.grid_live.clone() else {
             return false;
         };
-        let key = format!("grid:{name}");
+        let owner = LiveOwner::MeshGrid(name.clone());
         let revision = self.doc.as_ref().map(|d| d.dispatcher.revision());
         let live = self
             .live_edit
             .as_ref()
-            .is_some_and(|(k, r)| *k == key && Some(*r) == revision);
+            .is_some_and(|(k, r)| *k == owner && Some(*r) == revision);
         if !live || self.view.tool != Tool::Mesh {
             self.grid_live = None;
             return false;
@@ -1068,7 +1090,9 @@ impl Editor {
         self.mesh_tool.grid_auto = false;
         let op = self.mesh_tool.fill_grid(&name, &g);
         match op {
-            Ok((command, _)) => self.submit_live(ctx, Some(command), key, false),
+            Ok((command, label)) => {
+                self.submit_live_owned(ctx, Some(command), Some(label), owner, false)
+            }
             Err(e) => self.toasts.push(ctx, Tone::Error, tr(ctx, e.key())),
         }
         true
@@ -1641,11 +1665,95 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> bool {
-        self.doc.as_mut().is_some_and(|d| d.dispatcher.undo())
+        let changed = self.doc.as_mut().is_some_and(|d| d.dispatcher.undo());
+        if changed {
+            self.sanitize_after_model_change();
+        }
+        changed
     }
 
     pub fn redo(&mut self) -> bool {
-        self.doc.as_mut().is_some_and(|d| d.dispatcher.redo())
+        let changed = self.doc.as_mut().is_some_and(|d| d.dispatcher.redo());
+        if changed {
+            self.sanitize_after_model_change();
+        }
+        changed
+    }
+
+    /// Drops stale selection, solo, parameter focus, glue source, live edit,
+    /// and tool vertex/handle references after undo, redo, or history jump.
+    pub fn sanitize_after_model_change(&mut self) {
+        self.live_edit = None;
+        self.live_blocked = None;
+        self.grid_live = None;
+        self.view.grid_live = false;
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let model = doc.dispatcher.model();
+        let exists = |s: &Selection| match s {
+            Selection::Part(n) => model.parts().find(n).is_some(),
+            Selection::Mesh(n) => model.meshes().find(n).is_some(),
+            Selection::Warp(n) => model.warps().find(n).is_some(),
+            Selection::Rotation(n) => model.rotations().find(n).is_some(),
+            Selection::Glue(n) => model.glues().find(n).is_some(),
+            Selection::Bone(n) => model.bones().find(n).is_some(),
+            Selection::Parameter(n) => model.parameters().find(n).is_some(),
+        };
+        let selected = self.view.selected();
+        let kept: Vec<Selection> = selected.iter().filter(|s| exists(s)).cloned().collect();
+        if kept.len() != selected.len() {
+            self.view.select_all(kept);
+        }
+        if self.view.solo.as_ref().is_some_and(|s| !exists(s)) {
+            self.view.solo = None;
+            self.view.touch();
+        }
+        if self.view.anchor.as_ref().is_some_and(|s| !exists(s)) {
+            self.view.anchor = None;
+        }
+        if self
+            .view
+            .param_focus
+            .as_deref()
+            .is_some_and(|n| model.parameters().find(n).is_none())
+        {
+            self.view.param_focus = None;
+        }
+        if self
+            .view
+            .param_dialog
+            .as_deref()
+            .is_some_and(|n| model.parameters().find(n).is_none())
+        {
+            self.view.param_dialog = None;
+        }
+        if self
+            .view
+            .param_source
+            .as_deref()
+            .is_some_and(|n| model.parameters().find(n).is_none())
+        {
+            self.view.param_source = None;
+        }
+        if let Some((mesh_name, verts)) = &mut self.view.glue_source {
+            if let Some(m) = model
+                .meshes()
+                .find(mesh_name)
+                .and_then(|id| model.meshes().get(id))
+            {
+                let count = m.positions.len() as u32;
+                verts.retain(|&v| v < count);
+                if verts.is_empty() {
+                    self.view.glue_source = None;
+                }
+            } else {
+                self.view.glue_source = None;
+            }
+        }
+        self.mesh_tool.sanitize_model(model);
+        self.deformer_tool.sanitize_model(model);
+        self.bone_tool.sanitize_model(model);
     }
 
     pub fn switch_workspace(&mut self, workspace: Workspace) {
@@ -2487,7 +2595,13 @@ impl PanelHost for Panels<'_> {
             return;
         };
         match id {
-            "history" => history::show(ui, &mut doc.dispatcher),
+            "history" => {
+                let before = doc.dispatcher.cursor();
+                history::show(ui, &mut doc.dispatcher);
+                if doc.dispatcher.cursor() != before {
+                    editor.sanitize_after_model_change();
+                }
+            }
             "timeline" => {
                 for out in timeline::show(ui, doc.dispatcher.model(), &mut editor.view) {
                     editor.apply_timeline_out(&ctx, out);
@@ -2511,7 +2625,17 @@ impl PanelHost for Panels<'_> {
                 for out in bones::show(ui, doc.dispatcher.model(), &mut editor.view) {
                     match out {
                         bones::Out::Command(command, label) => {
-                            editor.submit_labeled(&ctx, command, Some(label));
+                            let renamed = match &command {
+                                tsukumoe_core::command::Command::RenameBone {
+                                    new_name, ..
+                                } => Some(new_name.clone()),
+                                _ => None,
+                            };
+                            if editor.submit_labeled(&ctx, command, Some(label))
+                                && let Some(new_name) = renamed
+                            {
+                                editor.view.select_only(Selection::Bone(new_name));
+                            }
                         }
                         bones::Out::Error(key) => {
                             editor.toasts.push(&ctx, Tone::Error, tr(&ctx, key));
@@ -2573,7 +2697,9 @@ impl PanelHost for Panels<'_> {
                 match requests.live.take() {
                     Some(live) => editor.submit_live(&ctx, command, live.key, live.ended),
                     None => {
-                        editor.live_edit = None;
+                        if matches!(editor.live_edit, Some((LiveOwner::Inspector(_), _))) {
+                            editor.live_edit = None;
+                        }
                         if let Some(command) = command {
                             editor.submit(&ctx, command);
                         }

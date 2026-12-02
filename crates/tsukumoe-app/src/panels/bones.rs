@@ -165,11 +165,10 @@ fn fields(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs: &m
                 outs.push(Out::Command(
                     Command::RenameBone {
                         name: name.to_owned(),
-                        new_name: new_name.clone(),
+                        new_name,
                     },
                     format!("bone_rename: {name}"),
                 ));
-                view.select_only(Selection::Bone(new_name));
             }
 
             let none = t("bones-no-parent");

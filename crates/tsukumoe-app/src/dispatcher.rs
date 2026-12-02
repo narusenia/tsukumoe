@@ -114,10 +114,12 @@ impl Dispatcher {
     /// continuously (a drag), so that the whole edit is one undo step. The
     /// caller makes sure the last step is its own.
     pub fn amend_labeled(&mut self, command: Command, label: Option<String>) -> Result<(), String> {
-        if self.cursor > 0 {
-            self.undo();
+        let undid = self.cursor > 0 && self.undo();
+        let res = self.submit_labeled(command, label);
+        if res.is_err() && undid {
+            self.redo();
         }
-        self.submit_labeled(command, label)
+        res
     }
 
     pub fn undo(&mut self) -> bool {
@@ -331,5 +333,22 @@ mod tests {
     fn commands_are_described_by_type_and_name() {
         assert_eq!(describe(&add("p")), "add_parameter: p");
         assert_eq!(describe(&Command::Batch { commands: vec![] }), "batch");
+    }
+
+    #[test]
+    fn failed_amend_restores_previous_step() {
+        let mut d = Dispatcher::new(Model::new());
+        d.submit(add("a")).unwrap();
+        assert_eq!(d.cursor(), 1);
+        assert_eq!(names(&d), ["a"]);
+        let bad = Command::SetParameterRange {
+            name: "a".into(),
+            min: 10.0,
+            max: -10.0,
+            default: 0.0,
+        };
+        assert!(d.amend_labeled(bad, None).is_err());
+        assert_eq!(d.cursor(), 1);
+        assert_eq!(names(&d), ["a"]);
     }
 }

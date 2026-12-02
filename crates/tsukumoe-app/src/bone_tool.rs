@@ -107,6 +107,29 @@ pub struct BoneTool {
     pointer: Option<[f32; 2]>,
 }
 
+impl BoneTool {
+    /// Drops references to meshes or bones that no longer exist in `model`,
+    /// and cancels any in-flight drag gesture (e.g. after undo/redo).
+    pub fn sanitize_model(&mut self, model: &Model) {
+        self.drag = None;
+        self.pointer = None;
+        if self
+            .mesh
+            .as_deref()
+            .is_some_and(|n| model.meshes().find(n).is_none())
+        {
+            self.mesh = None;
+        }
+        if self
+            .bone
+            .as_deref()
+            .is_some_and(|n| model.bones().find(n).is_none())
+        {
+            self.bone = None;
+        }
+    }
+}
+
 fn p64(p: Point) -> [f64; 2] {
     [f64::from(p[0]), f64::from(p[1])]
 }

@@ -419,6 +419,28 @@ impl DeformerTool {
         &self.points
     }
 
+    /// Drops references to deformers or control points that no longer exist in
+    /// `model`, and cancels any in-flight drag gesture (e.g. after undo/redo).
+    pub fn sanitize_model(&mut self, model: &Model) {
+        self.gesture = None;
+        let Some(name) = self.deformer.as_deref() else {
+            self.points.clear();
+            return;
+        };
+        if let Some(id) = model.warps().find(name) {
+            let count = model
+                .warps()
+                .get(id)
+                .map_or(0, |w| w.base_points.len() as u32);
+            self.points.retain(|&p| p < count);
+        } else if model.rotations().find(name).is_some() {
+            self.points.clear();
+        } else {
+            self.deformer = None;
+            self.points.clear();
+        }
+    }
+
     /// True while grid points are being dragged (not a handle or a box).
     pub fn is_moving_points(&self) -> bool {
         matches!(
