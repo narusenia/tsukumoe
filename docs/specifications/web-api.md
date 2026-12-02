@@ -18,7 +18,7 @@ Status: defined in M3-04. The implementation is the crate `tsukumoe-wasm` (one W
 - Errors are thrown (or the promise rejects) as `Error` with a message for people; branch on the call that failed, not on the wording.
 - Indices are non-negative integers; an out-of-range index is `false` (parameter calls) or an `Error` / `RangeError` (`mesh(i)`, motion layers).
 - Names are UTF-8 strings. Parameters, motions, expressions and meshes are listed in file order.
-- `free()` releases the native memory; the object cannot be used afterwards. Garbage collection does not free it.
+- `free()` (and `[Symbol.dispose]()`) releases the native memory; the object cannot be used afterwards. Garbage collection does not free it. A `Model` owned by a `Player` is released by `player.free()`, and calling `player.model.free()` throws.
 - `update(dt)` is in seconds; a negative or non-finite `dt` counts as 0 and one over `MAX_DT` (10 s) is cut, as in `tsukumoe-runtime`.
 
 ## 3. Backends
@@ -34,7 +34,7 @@ The canvas is drawn with premultiplied alpha, so transparent parts show what is 
 | Property | Type | Content |
 |---|---|---|
 | `meshCount`, `vertexCount`, `indexCount` | number | sizes |
-| `order` | `Uint32Array` (`meshCount`) | mesh indices, back to front |
+| `order` | `Uint32Array` (visible drawables) | mesh indices of visible drawables, back to front |
 | `orderChanged` | boolean | the order differs from the previous update |
 | `positions` | `Float32Array` (`2 * vertexCount`) | `x, y` of all meshes in mesh order, drawing space (y up) |
 | `uvs` | `Float32Array` (`2 * vertexCount`) | `u, v` (`v = 0` is the top row) |
@@ -53,9 +53,9 @@ The canvas is drawn with premultiplied alpha, so transparent parts show what is 
 
 ## 5. API
 
-`Model`: `Model.load(tmod, options)`, `parameters` (`index`, `name`, `min`, `max`, `default`), `parameterIndex(name)`, `setParameter(index, value)`, `clearParameter(index)`, `parameterValues`, `motionNames`, `expressionNames`, `playMotion(name, layer, priority)`, `stopMotion(layer)`, `isMotionPlaying(layer)`, `playExpression(name)`, `stopExpression(name)`, `setBlink(left, right, interval)`, `setBreath(parameter, cycle, amplitude, offset)`, `clearAuto()`, `update(dt)`, `textures`, `meshNames`, `bounds`, `drawList`, `free()`. Semantics are those of `tsukumoe-runtime` (`runtime-api.md`): a held parameter wins over motions, expressions and automatic motion; a motion of a higher priority is not interrupted (`playMotion` returns `false`).
+`Model`: `Model.load(tmod, options)`, `parameters` (`index`, `name`, `min`, `max`, `default`, `repeat`), `modelInfo` (`title`, `author`, `license`, `notes`), `standardParameter(role)`, `hitAreas`, `hitTest(x, y)`, `parameterIndex(name)`, `setParameter(index, value)`, `clearParameter(index)`, `parameterValues` (zero-copy `Float32Array` view), `motionNames`, `expressionNames`, `playMotion(name, layer, priority)`, `stopMotion(layer)`, `stopAllMotions()`, `isMotionPlaying(layer)`, `playExpression(name)`, `stopExpression(name)`, `stopAllExpressions()`, `isExpressionActive(name)`, `expressionWeight(name)`, `resetPhysics()`, `setBlink(left, right, intervalOrOptions)`, `clearBlink()`, `setBreath(parameter, cycle, amplitude, offset)`, `clearBreath()`, `clearAuto()`, `update(dt)`, `textures`, `meshNames`, `bounds`, `drawList`, `free()`, `[Symbol.dispose]()`. Semantics are those of `tsukumoe-runtime` (`runtime-api.md`): a held parameter wins over motions, expressions and automatic motion; a motion of a higher priority is not interrupted (`playMotion` returns `false`); blink and breath can be enabled or cleared independently.
 
-`Player`: `model`, `backend`, `timings` (milliseconds: PNG decode, instance, adapter, device, pipelines, texture upload), `update(dt)`, `render()`, `setView(x0, y0, x1, y1)`, `fitView()`, `resize(width, height)`, `readPixels(width, height)` (premultiplied RGBA8, rows top to bottom, `width * 4` a multiple of 256), `free()`.
+`Player`: `model`, `backend`, `timings` (milliseconds: PNG decode, instance, adapter, device, pipelines, texture upload), `update(dt)`, `render()`, `setView(x0, y0, x1, y1)`, `fitView()`, `resize(width, height)`, `readPixels(width, height)` (premultiplied RGBA8, rows top to bottom, any positive dimensions), `free()`, `[Symbol.dispose]()`.
 
 ## 6. Size
 

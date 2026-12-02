@@ -12,7 +12,7 @@ Any renderer that follows this document and consumes the draw list must produce 
 
 - The draw list (`draw-list.md`): vertex positions, UVs, indices, opacity, draw order, mask references (and inversion), multiply colour, screen colour, blend mode, double-sidedness.
 - Drawing space is Y-up. A **view** rectangle `(x_min, y_min, x_max, y_max)` of drawing space is mapped onto the whole output image. The top row of the image is `y_max`.
-- Textures are RGBA8. UV `(0, 0)` is the top-left corner of the image (`v = 0` is the top row). Samples are taken at pixel centres with bilinear filtering and clamped edges.
+- Textures are RGBA8. UV `(0, 0)` is the top-left corner of the image (`v = 0` is the top row). Samples inside `[0, 1] × [0, 1]` are taken at pixel centres with bilinear filtering; fragments whose UV falls outside `[0, 1]` sample transparent `(0, 0, 0, 0)` so mesh vertices can extend past texture bounds without edge smearing.
 - The output is RGBA8, premultiplied, cleared to `(0, 0, 0, 0)`.
 
 ## 2. Draw order
