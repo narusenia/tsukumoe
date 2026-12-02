@@ -93,7 +93,7 @@ pub fn render(
     motion: &Motion,
     mut on_frame: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
 ) -> Result<usize, String> {
-    let compiled = model.compile().map_err(|e| format!("{e:?}"))?;
+    let compiled = model.compile().map_err(|e| e.to_string())?;
     let curves = curves(model, &compiled, motion);
     let count = frame_count(motion);
     let dt = 1.0 / motion.fps;

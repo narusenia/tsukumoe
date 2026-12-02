@@ -321,7 +321,7 @@ impl Document {
             .model()
             .validate()
             .iter()
-            .map(|e| format!("{e:?}"))
+            .map(ToString::to_string)
             .collect()
     }
 

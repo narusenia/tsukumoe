@@ -828,7 +828,7 @@ pub(super) fn settings_section(
         if icon_button(ui, Icon::Trash, &t("param-delete"), Variant::Danger).clicked() {
             match param_ops::delete_parameter(model, name) {
                 Some(op) => outs.push(Out::Confirm(Kind::Parameter, name.to_owned(), op)),
-                None => outs.push(Out::Error("param-err-not-bound")),
+                None => outs.push(Out::Error("param-err-in-use")),
             }
         }
         let response = text_input(ui, &mut text, &t("param-name"), &t("param-name"));

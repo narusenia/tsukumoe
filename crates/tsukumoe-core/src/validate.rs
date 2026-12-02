@@ -36,6 +36,35 @@ pub enum ModelError {
     },
 }
 
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DanglingReference { owner, field } => {
+                write!(f, "{owner}: {field} refers to a missing element")
+            }
+            Self::InvalidParameterRange { owner } => {
+                write!(f, "{owner}: invalid parameter range")
+            }
+            Self::KeyOutOfParameterRange { owner } => {
+                write!(f, "{owner}: key outside parameter range")
+            }
+            Self::KeyformCountMismatch {
+                owner,
+                expected,
+                actual,
+            } => {
+                write!(f, "{owner}: expected {expected} keyforms, found {actual}")
+            }
+            Self::GeometryMismatch { owner, field } => {
+                write!(f, "{owner}: invalid geometry in {field}")
+            }
+            Self::Cycle { owner } => write!(f, "{owner}: parent cycle"),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
 #[derive(Default)]
 struct Report(Vec<ModelError>);
 

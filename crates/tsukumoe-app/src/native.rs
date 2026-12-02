@@ -14,13 +14,14 @@ use muda::{
 use crate::menu::Entry;
 
 /// Keys of the labels muda cannot get from [`Entry`] (the app and window menus).
-const FIXED_KEYS: [&str; 6] = [
+const FIXED_KEYS: [&str; 7] = [
     "menu-about",
     "menu-hide",
     "menu-quit",
     "menu-window",
     "menu-minimize",
     "menu-zoom",
+    "app-title",
 ];
 
 pub struct NativeMenu {
@@ -63,7 +64,7 @@ impl NativeMenu {
         let (entries, fixed) = &now;
         let menu = Menu::new();
         let text = |i: usize| Some(fixed[i].as_str());
-        let app = Submenu::new("Tsukumoe", true);
+        let app = Submenu::new(&fixed[6], true);
         let window = Submenu::new(&fixed[3], true);
         let items: Vec<Box<dyn IsMenuItem>> = vec![
             Box::new(PredefinedMenuItem::about(text(0), None)),

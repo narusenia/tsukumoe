@@ -1417,9 +1417,18 @@ impl Editor {
         title_key: &str,
         parent: Option<&eframe::Frame>,
     ) -> Option<PathBuf> {
+        let filter = match kind {
+            PickKind::OpenProject | PickKind::SaveProject => Some(tr(ctx, "pick-filter-project")),
+            PickKind::Export => Some(tr(ctx, "pick-filter-runtime")),
+            PickKind::Psd => Some(tr(ctx, "pick-filter-psd")),
+            PickKind::Motion => Some(tr(ctx, "pick-filter-motion")),
+            PickKind::Image => Some(tr(ctx, "pick-filter-png")),
+            PickKind::OpenFolder | PickKind::SaveFolder | PickKind::NewFolder => None,
+        };
         let request = PickRequest {
             kind,
             title: tr(ctx, title_key),
+            filter,
             start_dir: self.last_dir.clone(),
         };
         let path = self.picker.pick(&request, parent)?;
@@ -1976,13 +1985,10 @@ impl Editor {
 
     /// The OS title (task bar, Mission Control) follows the project.
     fn sync_window_title(&mut self, ctx: &Context) {
+        let app = tr(ctx, "app-title");
         let title = match &self.doc {
-            Some(d) => format!(
-                "{}{} - Tsukumoe",
-                d.name(),
-                if d.dirty() { " *" } else { "" }
-            ),
-            None => "Tsukumoe".to_owned(),
+            Some(d) => format!("{}{} - {app}", d.name(), if d.dirty() { " *" } else { "" }),
+            None => app,
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -2626,7 +2632,7 @@ impl PanelHost for Panels<'_> {
                     }
                 }
                 _ => {
-                    hint(ui, tr(&ctx, "history-empty"));
+                    hint(ui, tr(&ctx, "app-no-project"));
                 }
             }
             return;

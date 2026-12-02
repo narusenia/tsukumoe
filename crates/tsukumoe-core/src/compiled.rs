@@ -53,6 +53,42 @@ pub enum CompileError {
     Layout(String),
 }
 
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(errors) => {
+                if let Some(first) = errors.first() {
+                    write!(f, "{first}")?;
+                    if errors.len() > 1 {
+                        write!(f, " (+{} more)", errors.len() - 1)?;
+                    }
+                    Ok(())
+                } else {
+                    write!(f, "model validation failed")
+                }
+            }
+            Self::Expression { driver, error } => {
+                write!(f, "driver '{driver}': {error:?}")
+            }
+            Self::DuplicateDriverOutput { driver } => {
+                write!(f, "driver '{driver}': duplicate output parameter")
+            }
+            Self::DriverCycle { driver } => {
+                write!(f, "driver '{driver}': cyclic dependency")
+            }
+            Self::DegenerateBone { bone } => {
+                write!(f, "bone '{bone}': degenerate rest transform")
+            }
+            Self::PhysicsOutputConflict { group } => {
+                write!(f, "physics '{group}': output conflicts with a driver")
+            }
+            Self::Layout(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
 /// Marks "no element" in an index field (a bone, a part, an influence run).
 pub const NONE: u32 = u32::MAX;
 pub const NO_BONE: u32 = NONE;

@@ -30,7 +30,7 @@ pub fn show(ui: &mut Ui, recent: &[PathBuf]) -> Vec<String> {
     let mut actions = Vec::new();
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 4.0).max(8.0));
-        ui.heading("Tsukumoe");
+        ui.heading(tr(&ctx, "app-title"));
         ui.add_space(12.0);
         for (key, action, variant) in [
             ("menu-new", "file.new", Variant::Primary),

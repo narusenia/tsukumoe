@@ -33,6 +33,8 @@ pub enum PickKind {
 pub struct PickRequest {
     pub kind: PickKind,
     pub title: String,
+    /// Localized filter label for file pickers (fallback when `None`).
+    pub filter: Option<String>,
     /// Where the dialog starts: the last folder used.
     pub start_dir: Option<PathBuf>,
 }
@@ -78,21 +80,22 @@ impl FilePicker for RfdPicker {
         if let Some(frame) = parent {
             dialog = dialog.set_parent(frame);
         }
+        let filter = |fallback: &'static str| request.filter.as_deref().unwrap_or(fallback);
         match request.kind {
             PickKind::OpenProject => dialog
-                .add_filter("Tsukumoe project", &["tsukumoe"])
+                .add_filter(filter("Tsukumoe project"), &["tsukumoe"])
                 .pick_file(),
             PickKind::SaveProject => dialog
-                .add_filter("Tsukumoe project", &["tsukumoe"])
+                .add_filter(filter("Tsukumoe project"), &["tsukumoe"])
                 .set_file_name("model.tsukumoe")
                 .save_file(),
             PickKind::Export => dialog
-                .add_filter("Tsukumoe runtime", &["tmod"])
+                .add_filter(filter("Tsukumoe runtime"), &["tmod"])
                 .set_file_name("model.tmod")
                 .save_file(),
-            PickKind::Psd => dialog.add_filter("PSD", &["psd"]).pick_file(),
-            PickKind::Motion => dialog.add_filter("Motion", &["json"]).pick_file(),
-            PickKind::Image => dialog.add_filter("PNG", &["png"]).pick_file(),
+            PickKind::Psd => dialog.add_filter(filter("PSD"), &["psd"]).pick_file(),
+            PickKind::Motion => dialog.add_filter(filter("Motion"), &["json"]).pick_file(),
+            PickKind::Image => dialog.add_filter(filter("PNG"), &["png"]).pick_file(),
             PickKind::OpenFolder | PickKind::SaveFolder | PickKind::NewFolder => {
                 dialog.pick_folder()
             }

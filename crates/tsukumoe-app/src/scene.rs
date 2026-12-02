@@ -134,7 +134,7 @@ impl Scene {
     /// [`Scene::new`] drawing only the meshes named in `keep` (when given), on top
     /// of the ones the model already hides. The model is not changed.
     pub fn new_solo(source: &Model, keep: Option<&[String]>) -> Result<Self, String> {
-        let mut model = source.compile().map_err(|e| format!("{e:?}"))?;
+        let mut model = source.compile().map_err(|e| e.to_string())?;
         if let Some(keep) = keep {
             let kept: Vec<u32> = keep
                 .iter()

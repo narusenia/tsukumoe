@@ -149,9 +149,9 @@ pub fn capture(model: &Model, view: &ViewState, expression: &str) -> Vec<Command
 
 fn blend_key(blend: ExpressionBlend) -> &'static str {
     match blend {
-        ExpressionBlend::Add => "expression-blend-add",
-        ExpressionBlend::Multiply => "expression-blend-multiply",
-        ExpressionBlend::Overwrite => "expression-blend-overwrite",
+        ExpressionBlend::Add => "expressions-blend-add",
+        ExpressionBlend::Multiply => "expressions-blend-multiply",
+        ExpressionBlend::Overwrite => "expressions-blend-overwrite",
     }
 }
 
