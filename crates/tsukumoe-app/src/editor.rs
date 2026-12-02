@@ -2383,8 +2383,9 @@ impl Editor {
                         Tone::Success,
                         tr_args(ctx, "psd-imported", &[("count", Arg::from(layers))]),
                     );
-                    // The viewport reads its textures when it is made.
+                    // The viewport and thumbnail atlas read textures lazily when rebuilt.
                     self.viewport = None;
+                    self.view.atlas = Atlas::default();
                     *open = false;
                 }
                 Err(e) => state.error = Some(e),

@@ -5,14 +5,14 @@
 //! import's map and the user's choices. It touches no file; applying it is
 //! one `Batch`, and the texture files are written afterwards.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Seek};
 
 use serde::Serialize;
 use tsukumoe_core::command::Command;
 use tsukumoe_core::elements::Point;
 use tsukumoe_core::model::Model;
-use tsukumoe_core::rig::{ArtMesh, BlendMode};
+use tsukumoe_core::rig::{ArtMesh, BlendMode, MeshId};
 
 use crate::map::{GroupRec, LayerRec, MAP_VERSION, PsdMap, Source, UNITS_PER_PIXEL};
 use crate::reader::{Limits, Psd, PsdError};
@@ -197,13 +197,25 @@ fn quad(rect: [i32; 4], scale: f32) -> (Vec<Point>, Vec<Point>, Vec<u32>) {
 
 /// UVs for the same canvas pixels in a texture that now covers `new`.
 pub fn remap_uvs(uvs: &[Point], old: [i32; 4], new: [i32; 4]) -> Vec<Point> {
-    let (ow, oh) = ((old[2] - old[0]) as f32, (old[3] - old[1]) as f32);
-    let (nw, nh) = ((new[2] - new[0]) as f32, (new[3] - new[1]) as f32);
+    let (ow, oh) = (
+        (i64::from(old[2]) - i64::from(old[0])) as f64,
+        (i64::from(old[3]) - i64::from(old[1])) as f64,
+    );
+    let (nw, nh) = (
+        (i64::from(new[2]) - i64::from(new[0])) as f64,
+        (i64::from(new[3]) - i64::from(new[1])) as f64,
+    );
+    if ow <= 0.0 || oh <= 0.0 || nw <= 0.0 || nh <= 0.0 {
+        return uvs.to_vec();
+    }
     uvs.iter()
         .map(|&[u, v]| {
-            let x = old[0] as f32 + u * ow;
-            let y = old[1] as f32 + v * oh;
-            [(x - new[0] as f32) / nw, (y - new[1] as f32) / nh]
+            let x = f64::from(old[0]) + f64::from(u) * ow;
+            let y = f64::from(old[1]) + f64::from(v) * oh;
+            [
+                ((x - f64::from(new[0])) / nw) as f32,
+                ((y - f64::from(new[1])) / nh) as f32,
+            ]
         })
         .collect()
 }
@@ -482,19 +494,22 @@ pub fn plan(
         }
     }
 
-    // Meshes that other meshes mask must stop being masks before removal.
-    for name in &removed {
-        let Some(id) = model.meshes().find(name) else {
-            continue;
-        };
+    // Detach all references to removed meshes before issuing RemoveMesh so the
+    // batch never fails with DanglingReference (even when multiple masks or
+    // glues/hit areas reference removed meshes).
+    let removed_ids: HashSet<MeshId> = removed
+        .iter()
+        .filter_map(|name| model.meshes().find(name))
+        .collect();
+    if !removed_ids.is_empty() {
         for (_, other, mesh) in model.meshes().iter() {
-            if removed.contains(other) || !mesh.masks.contains(&id) {
+            if removed.contains(other) || !mesh.masks.iter().any(|m| removed_ids.contains(m)) {
                 continue;
             }
             let masks = mesh
                 .masks
                 .iter()
-                .filter(|&&m| m != id)
+                .filter(|m| !removed_ids.contains(m))
                 .filter_map(|&m| model.meshes().name(m).map(str::to_owned))
                 .collect();
             commands.push(Command::SetMeshMasks {
@@ -502,6 +517,30 @@ pub fn plan(
                 masks,
                 inverted: mesh.mask_inverted,
             });
+        }
+        for (_, glue_name, glue) in model.glues().iter() {
+            if removed_ids.contains(&glue.mesh_a) || removed_ids.contains(&glue.mesh_b) {
+                commands.push(Command::RemoveGlue {
+                    name: glue_name.to_owned(),
+                });
+                notes.push(Note {
+                    code: "removed_reference",
+                    layer: glue_name.to_owned(),
+                    message: "glue removed because a referenced mesh was removed".into(),
+                });
+            }
+        }
+        for area in &model.settings().hit_areas {
+            if removed_ids.contains(&area.mesh) {
+                commands.push(Command::RemoveHitArea {
+                    name: area.name.clone(),
+                });
+                notes.push(Note {
+                    code: "removed_reference",
+                    layer: area.name.clone(),
+                    message: "hit area removed because its mesh was removed".into(),
+                });
+            }
         }
     }
     for name in &removed {
@@ -637,7 +676,7 @@ pub fn plan(
                 decide(
                     "blend_mode",
                     l.blend != rec.blend,
-                    Some(mesh.blend_mode) == blend_mode(&rec.blend),
+                    mesh.blend_mode == blend_mode(&rec.blend).unwrap_or(BlendMode::Normal),
                     Command::SetMeshBlendMode {
                         name: rec.mesh.clone(),
                         blend_mode: blend,
@@ -661,6 +700,25 @@ pub fn plan(
                         draw_order: l.z as f32,
                     },
                 );
+                let current_part = model.parts().name(mesh.part);
+                decide(
+                    "part",
+                    part != rec.part,
+                    current_part == Some(rec.part.as_str()),
+                    Command::SetMeshPart {
+                        name: rec.mesh.clone(),
+                        part: part.clone(),
+                    },
+                );
+                if mesh.keyforms.is_some()
+                    && (set.contains(&"opacity") || set.contains(&"draw_order"))
+                {
+                    notes.push(Note {
+                        code: "keyformed_attr",
+                        layer: l.key.clone(),
+                        message: "base opacity/draw order updated, but per-keyform attributes take precedence".into(),
+                    });
+                }
                 let current: Vec<&str> = mesh
                     .masks
                     .iter()
@@ -686,6 +744,7 @@ pub fn plan(
                         kept.push("clipping");
                     }
                 }
+                let part_updated = set.contains(&"part");
                 let action =
                     if !image && set.is_empty() && kept.is_empty() && renamed_from.is_none() {
                         Action::Unchanged
@@ -704,7 +763,7 @@ pub fn plan(
                 new_layers.push(LayerRec {
                     key: l.key.clone(),
                     mesh: rec.mesh.clone(),
-                    part: rec.part.clone(),
+                    part: if part_updated { part } else { rec.part.clone() },
                     texture: layer_texture[&i].clone(),
                     rect,
                     image_hash: l.image_hash.clone(),
@@ -738,7 +797,9 @@ pub fn plan(
             }
         }
     }
-    // Existing layer meshes keep their own file, whose index may have moved too.
+    // Existing layer meshes keep their own file, whose index may have moved
+    // or been regenerated if the file was previously missing.
+    let written_paths: BTreeSet<&str> = textures.iter().map(|t| t.path.as_str()).collect();
     for r in &new_layers {
         let Some(id) = model.meshes().find(&r.mesh) else {
             continue;
@@ -749,13 +810,15 @@ pub fn plan(
         if removed.contains(&r.mesh) {
             continue;
         }
-        if let Some(old_path) = sorted_existing.get(mesh.texture as usize)
-            && *old_path == r.texture
-            && index_of(old_path) != mesh.texture
-        {
+        let old_path = sorted_existing.get(mesh.texture as usize);
+        let follows_layer = old_path.is_none()
+            || old_path.is_some_and(|p| *p == r.texture)
+            || written_paths.contains(r.texture.as_str());
+        let want = index_of(&r.texture);
+        if follows_layer && want != mesh.texture {
             commands.push(Command::SetMeshTexture {
                 name: r.mesh.clone(),
-                texture: index_of(old_path),
+                texture: want,
             });
         }
     }

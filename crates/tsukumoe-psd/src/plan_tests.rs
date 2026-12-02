@@ -552,3 +552,56 @@ fn scanning_and_writing_reuse_one_layer_buffer() {
     .unwrap();
     assert_eq!(layer_buffer_allocations() - before, 1);
 }
+
+#[test]
+fn removing_two_masks_of_one_mesh_simultaneously_succeeds() {
+    let v1 = spec(vec![
+        layer("other", 0, 0, 8, 8, 1),
+        layer("mask_a", 0, 0, 4, 4, 2),
+        layer("mask_b", 2, 2, 6, 6, 3),
+    ]);
+    let mut p = Proj::default();
+    import(&mut p, &v1, &Choices::default());
+    // Manually assign BOTH mask_a and mask_b as masks of `other`.
+    p.model
+        .apply(Command::SetMeshMasks {
+            name: "other".into(),
+            masks: vec!["mask_a".into(), "mask_b".into()],
+            inverted: false,
+        })
+        .unwrap();
+    // Reimport with both mask_a and mask_b deleted.
+    let v2 = spec(vec![layer("other", 0, 0, 8, 8, 1)]);
+    let choices = Choices {
+        remove_missing: true,
+        ..Choices::default()
+    };
+    import(&mut p, &v2, &choices);
+    assert!(p.model.meshes().find("mask_a").is_none());
+    assert!(p.model.meshes().find("mask_b").is_none());
+    assert!(mesh(&p.model, "other").masks.is_empty());
+}
+
+#[test]
+fn unsupported_blend_updated_to_supported_blend_on_reimport() {
+    let mut l1 = LayerSpec::solid("glow", 0, 0, 4, 4, px(1));
+    l1.blend = *b"scrn"; // unsupported -> Normal
+    let v1 = spec(vec![Node::Layer(l1)]);
+    let mut p = Proj::default();
+    import(&mut p, &v1, &Choices::default());
+    assert_eq!(mesh(&p.model, "glow").blend_mode, BlendMode::Normal);
+
+    let mut l2 = LayerSpec::solid("glow", 0, 0, 4, 4, px(1));
+    l2.blend = *b"lddg"; // supported -> Additive
+    let v2 = spec(vec![Node::Layer(l2)]);
+    import(&mut p, &v2, &Choices::default());
+    assert_eq!(mesh(&p.model, "glow").blend_mode, BlendMode::Additive);
+}
+
+#[test]
+fn remap_uvs_handles_zero_size_rect_without_nan() {
+    let uvs = vec![[0.0, 0.0], [1.0, 1.0]];
+    let out = crate::plan::remap_uvs(&uvs, [0, 0, 10, 10], [5, 5, 5, 5]);
+    assert_eq!(out, uvs);
+    assert!(out.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+}
