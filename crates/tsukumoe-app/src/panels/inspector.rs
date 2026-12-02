@@ -632,6 +632,25 @@ fn show_at_inner(
             if let Some(c) = blend_row(ui, &ctx, name, mesh.blend_mode) {
                 command = Some(c);
             }
+            let mut ds = mesh.double_sided;
+            if checkbox(ui, &mut ds, &tr(&ctx, "inspector-double-sided")).changed() {
+                command = Some(Command::SetMeshDoubleSided {
+                    name: name.clone(),
+                    double_sided: ds,
+                });
+            }
+            form_row(ui, &tr(&ctx, "inspector-texture"), |ui| {
+                let mut tex = mesh.texture;
+                let r = ui
+                    .add(egui::DragValue::new(&mut tex).range(0..=64))
+                    .accessible_name(tr(&ctx, "inspector-texture"));
+                if r.changed() && tex != mesh.texture {
+                    command = Some(Command::SetMeshTexture {
+                        name: name.clone(),
+                        texture: tex,
+                    });
+                }
+            });
             if let Some(c) = mask_rows(ui, &ctx, model, name) {
                 command = Some(c);
             }
@@ -762,6 +781,23 @@ fn show_at_inner(
                         Some(1.0),
                     ) {
                         requests.opacity = Some((name.clone(), v));
+                    }
+                });
+            } else {
+                form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
+                    if let Some(v) = commit_field(
+                        ui,
+                        &format!("{name}/rot-base-opacity"),
+                        r.base.opacity,
+                        0.0..=1.0,
+                        0.005,
+                        &tr(&ctx, "inspector-opacity"),
+                        Some(1.0),
+                    ) {
+                        command = Some(Command::SetRotationOpacity {
+                            name: name.clone(),
+                            opacity: v,
+                        });
                     }
                 });
             }

@@ -125,6 +125,24 @@ impl BoneBase {
     }
 }
 
+/// One entry in a mutually exclusive pose group, referencing parts by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PoseEntrySpec {
+    pub part: String,
+    #[serde(default)]
+    pub linked: Vec<String>,
+}
+
+/// A model's pose definition (mutually exclusive part groups) by part name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PoseSpec {
+    #[serde(default)]
+    pub fade_in: f32,
+    pub groups: Vec<Vec<PoseEntrySpec>>,
+}
+
 /// One bone's share of a vertex, the bone by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -584,6 +602,45 @@ pub enum Command {
         name: String,
         influences: Vec<Vec<BoneWeight>>,
     },
+    /// Sets whether a mesh is rendered double-sided (disabling back-face culling).
+    SetMeshDoubleSided { name: String, double_sided: bool },
+    /// Sets the human-readable display name of a parameter.
+    SetParameterDisplayName { name: String, display_name: String },
+    /// Sets the base opacity of a rotation deformer (fails if it has keyforms).
+    SetRotationOpacity { name: String, opacity: f32 },
+    /// Adds a parameter expression driver writing to `output`.
+    AddDriver {
+        name: String,
+        output: String,
+        expression: String,
+    },
+    /// Replaces the expression of an existing parameter driver.
+    SetDriverExpression { name: String, expression: String },
+    /// Removes a parameter driver by name.
+    RemoveDriver { name: String },
+    /// Adds an additive blend shape targeting a mesh or warp deformer.
+    AddBlendShape {
+        name: String,
+        target: ElementRef,
+        parameter: String,
+        keys: Vec<f32>,
+        weights: Vec<f32>,
+        deltas: Vec<Point>,
+    },
+    /// Updates the keys, weights, and deltas of an existing blend shape.
+    SetBlendShape {
+        name: String,
+        keys: Vec<f32>,
+        weights: Vec<f32>,
+        deltas: Vec<Point>,
+    },
+    /// Removes a blend shape by name.
+    RemoveBlendShape { name: String },
+    /// Replaces (or clears with `None`) the model's mutually exclusive pose groups.
+    SetPose {
+        #[serde(default)]
+        pose: Option<PoseSpec>,
+    },
     /// Applies the commands in order as one undo step; if one fails, none
     /// of them is applied.
     Batch { commands: Vec<Command> },
@@ -799,6 +856,116 @@ impl Model {
             Command::SetMeshVisible { name, visible } => {
                 let id = self.resolve::<ArtMesh>(name)?;
                 self.modify(changes, id, |m| m.visible = *visible);
+            }
+            Command::SetMeshDoubleSided { name, double_sided } => {
+                let id = self.resolve::<ArtMesh>(name)?;
+                self.modify(changes, id, |m| m.double_sided = *double_sided);
+            }
+            Command::SetParameterDisplayName { name, display_name } => {
+                let id = self.resolve::<Parameter>(name)?;
+                self.modify(changes, id, |p| p.display_name = display_name.clone());
+            }
+            Command::SetRotationOpacity { name, opacity } => {
+                let id = self.resolve::<RotationDeformer>(name)?;
+                self.reject_keyforms::<RotationDeformer>(id, name, |d| d.keyforms.is_some())?;
+                if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                    return Err(refused(name, "bad-range"));
+                }
+                self.modify(changes, id, |d| d.base.opacity = *opacity);
+            }
+            Command::AddDriver {
+                name,
+                output,
+                expression,
+            } => {
+                let output = self.resolve::<Parameter>(output)?;
+                let driver = crate::driver::Driver {
+                    output,
+                    expression: expression.clone(),
+                };
+                self.insert(changes, name, driver)?;
+            }
+            Command::SetDriverExpression { name, expression } => {
+                let id = self.resolve::<crate::driver::Driver>(name)?;
+                self.modify(changes, id, |d| d.expression = expression.clone());
+            }
+            Command::RemoveDriver { name } => {
+                let id = self.resolve::<crate::driver::Driver>(name)?;
+                self.remove(changes, id);
+            }
+            Command::AddBlendShape {
+                name,
+                target,
+                parameter,
+                keys,
+                weights,
+                deltas,
+            } => {
+                let target = match target {
+                    ElementRef::Mesh { name: n } => {
+                        crate::rig::BlendTarget::Mesh(self.resolve::<ArtMesh>(n)?)
+                    }
+                    ElementRef::Deformer { name: n } => {
+                        crate::rig::BlendTarget::Warp(self.resolve::<WarpDeformer>(n)?)
+                    }
+                    _ => return Err(refused(name, "bad-target")),
+                };
+                let parameter = self.resolve::<Parameter>(parameter)?;
+                let bs = crate::rig::BlendShape {
+                    target,
+                    parameter,
+                    keys: keys.clone(),
+                    weights: weights.clone(),
+                    deltas: deltas.clone(),
+                };
+                self.insert(changes, name, bs)?;
+            }
+            Command::SetBlendShape {
+                name,
+                keys,
+                weights,
+                deltas,
+            } => {
+                let id = self.resolve::<crate::rig::BlendShape>(name)?;
+                self.modify(changes, id, |bs| {
+                    bs.keys = keys.clone();
+                    bs.weights = weights.clone();
+                    bs.deltas = deltas.clone();
+                });
+            }
+            Command::RemoveBlendShape { name } => {
+                let id = self.resolve::<crate::rig::BlendShape>(name)?;
+                self.remove(changes, id);
+            }
+            Command::SetPose { pose } => {
+                let next = match pose {
+                    None => None,
+                    Some(spec) => {
+                        if !spec.fade_in.is_finite() || spec.fade_in < 0.0 {
+                            return Err(refused("pose", "bad-range"));
+                        }
+                        let mut groups = Vec::with_capacity(spec.groups.len());
+                        for group in &spec.groups {
+                            let mut entries = Vec::with_capacity(group.len());
+                            for entry in group {
+                                let part = self.resolve::<Part>(&entry.part)?;
+                                let mut linked = Vec::with_capacity(entry.linked.len());
+                                for l in &entry.linked {
+                                    linked.push(self.resolve::<Part>(l)?);
+                                }
+                                entries.push(crate::playback::PoseEntry { part, linked });
+                            }
+                            groups.push(entries);
+                        }
+                        Some(crate::playback::Pose {
+                            fade_in: spec.fade_in,
+                            groups,
+                        })
+                    }
+                };
+                let before = self.pose.clone();
+                self.pose = next.clone();
+                changes.push(Change::Pose(Box::new((before, next))));
             }
             Command::AddMesh {
                 name,
@@ -1965,6 +2132,57 @@ mod tests {
                 role: StandardRole::AngleX,
                 parameter: None,
             },
+            Command::SetMeshDoubleSided {
+                name: "Scalp".into(),
+                double_sided: true,
+            },
+            Command::SetParameterDisplayName {
+                name: "AngleX".into(),
+                display_name: "Head Angle X".into(),
+            },
+            rotation("BaseRot", None),
+            Command::SetRotationOpacity {
+                name: "BaseRot".into(),
+                opacity: 0.7,
+            },
+            add_param("DrvOut"),
+            Command::AddDriver {
+                name: "Drv".into(),
+                output: "DrvOut".into(),
+                expression: "AngleX * 0.5".into(),
+            },
+            Command::SetDriverExpression {
+                name: "Drv".into(),
+                expression: "-AngleX".into(),
+            },
+            Command::RemoveDriver { name: "Drv".into() },
+            Command::AddBlendShape {
+                name: "BS".into(),
+                target: ElementRef::Mesh {
+                    name: "Scalp".into(),
+                },
+                parameter: "AngleX".into(),
+                keys: vec![0.0, 1.0],
+                weights: vec![0.0, 1.0],
+                deltas: vec![[0.0, 0.1]; 4],
+            },
+            Command::SetBlendShape {
+                name: "BS".into(),
+                keys: vec![0.0, 1.0],
+                weights: vec![0.0, 1.0],
+                deltas: vec![[0.0, 0.2]; 4],
+            },
+            Command::RemoveBlendShape { name: "BS".into() },
+            Command::SetPose {
+                pose: Some(PoseSpec {
+                    fade_in: 0.5,
+                    groups: vec![vec![PoseEntrySpec {
+                        part: "Fringe".into(),
+                        linked: vec![],
+                    }]],
+                }),
+            },
+            Command::SetPose { pose: None },
         ]
     }
 

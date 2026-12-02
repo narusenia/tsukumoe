@@ -159,7 +159,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     let ctx = ui.ctx().clone();
     let theme = Theme::get(&ctx);
     let mut outs = Vec::new();
-    header(ui, model, view, panel);
+    header(ui, model, view, panel, &mut outs);
     // A selection made elsewhere opens the folders above it, then scrolls to it.
     if let Some(sel) = view.selection.clone()
         && view.tree(panel).seen.as_ref() != Some(&sel)
@@ -951,13 +951,35 @@ fn pick_list<'a>(ui: &mut Ui, id: &str, names: impl Iterator<Item = &'a String>)
 }
 
 /// The filter field, the kind toggles, the sort order and the folder buttons.
-fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) {
+fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel, outs: &mut Vec<Out>) {
     let ctx = ui.ctx().clone();
     let name = tr(&ctx, "filter-name");
     text_input(ui, &mut view.tree_mut(panel).filter, &name, &name);
     // The toolbar is icons only (the names are the tooltips and the accessible
     // names); it wraps when the panel is narrow.
     ui.horizontal_wrapped(|ui| {
+        if panel == Panel::Parts
+            && icon_button(
+                ui,
+                Icon::Plus,
+                &tr(&ctx, "tree-new-part"),
+                Variant::Secondary,
+            )
+            .clicked()
+        {
+            let new_name = (1..)
+                .map(|n| format!("Part{n}"))
+                .find(|candidate| model.parts().find(candidate).is_none())
+                .expect("endless range");
+            let parent = match &view.selection {
+                Some(Selection::Part(p)) if model.parts().find(p).is_some() => Some(p.clone()),
+                _ => None,
+            };
+            outs.push(Out::Command(Command::AddPart {
+                name: new_name,
+                parent,
+            }));
+        }
         let toggle = |on: bool| if on { Variant::Primary } else { Variant::Ghost };
         for &kind in panel.kinds() {
             let on = view.tree(panel).kinds.contains(&kind);

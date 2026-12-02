@@ -231,15 +231,43 @@ fn toolbar(ui: &mut Ui, model: &Model, view: &mut ViewState, st: &mut State, out
             st.stop(model, view);
             st.name = Some(name);
         }
-        if let Some(name) = st.name.clone()
-            && icon_button(ui, Icon::Trash, &t("expressions-delete"), Variant::Ghost).clicked()
-        {
-            st.stop(model, view);
-            outs.push(Out::Command(
-                Command::RemoveExpression { name: name.clone() },
-                format!("expression_remove: {name}"),
-            ));
-            st.name = None;
+        if let Some(name) = st.name.clone() {
+            let rename_id = ui.make_persistent_id(("expr-rename", &name));
+            let mut draft = ui
+                .data(|d| d.get_temp::<String>(rename_id))
+                .unwrap_or_else(|| name.clone());
+            let r = ui
+                .scope(|ui| {
+                    ui.set_max_width(110.0);
+                    tsukumoe_ui::text_input(ui, &mut draft, &t("expressions-rename"), &name)
+                })
+                .inner;
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(rename_id, draft.clone()));
+            }
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(rename_id));
+                let trimmed = draft.trim();
+                if !trimmed.is_empty() && trimmed != name {
+                    st.stop(model, view);
+                    outs.push(Out::Command(
+                        Command::RenameExpression {
+                            name: name.clone(),
+                            new_name: trimmed.to_owned(),
+                        },
+                        format!("expression_rename: {name}"),
+                    ));
+                    st.name = Some(trimmed.to_owned());
+                }
+            }
+            if icon_button(ui, Icon::Trash, &t("expressions-delete"), Variant::Ghost).clicked() {
+                st.stop(model, view);
+                outs.push(Out::Command(
+                    Command::RemoveExpression { name: name.clone() },
+                    format!("expression_remove: {name}"),
+                ));
+                st.name = None;
+            }
         }
     });
 }

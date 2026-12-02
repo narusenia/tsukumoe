@@ -232,6 +232,16 @@ mod tests {
             Command::RenameHitArea { .. } => "rename_hit_area",
             Command::SetHitAreaMesh { .. } => "set_hit_area_mesh",
             Command::SetStandardParameter { .. } => "set_standard_parameter",
+            Command::SetMeshDoubleSided { .. } => "set_mesh_double_sided",
+            Command::SetParameterDisplayName { .. } => "set_parameter_display_name",
+            Command::SetRotationOpacity { .. } => "set_rotation_opacity",
+            Command::AddDriver { .. } => "add_driver",
+            Command::SetDriverExpression { .. } => "set_driver_expression",
+            Command::RemoveDriver { .. } => "remove_driver",
+            Command::AddBlendShape { .. } => "add_blend_shape",
+            Command::SetBlendShape { .. } => "set_blend_shape",
+            Command::RemoveBlendShape { .. } => "remove_blend_shape",
+            Command::SetPose { .. } => "set_pose",
         }
     }
 
@@ -718,6 +728,50 @@ mod tests {
                 role: tsukumoe_core::settings::StandardRole::AngleX,
                 parameter: None,
             },
+            Command::SetMeshDoubleSided {
+                name: String::new(),
+                double_sided: true,
+            },
+            Command::SetParameterDisplayName {
+                name: String::new(),
+                display_name: String::new(),
+            },
+            Command::SetRotationOpacity {
+                name: String::new(),
+                opacity: 1.0,
+            },
+            Command::AddDriver {
+                name: String::new(),
+                output: String::new(),
+                expression: String::new(),
+            },
+            Command::SetDriverExpression {
+                name: String::new(),
+                expression: String::new(),
+            },
+            Command::RemoveDriver {
+                name: String::new(),
+            },
+            Command::AddBlendShape {
+                name: String::new(),
+                target: ElementRef::Mesh {
+                    name: String::new(),
+                },
+                parameter: String::new(),
+                keys: vec![0.0, 1.0],
+                weights: vec![0.0, 1.0],
+                deltas: vec![],
+            },
+            Command::SetBlendShape {
+                name: String::new(),
+                keys: vec![0.0, 1.0],
+                weights: vec![0.0, 1.0],
+                deltas: vec![],
+            },
+            Command::RemoveBlendShape {
+                name: String::new(),
+            },
+            Command::SetPose { pose: None },
             Command::Batch { commands: vec![] },
         ];
         let listed: Vec<String> = all().into_iter().map(|c| c.name).collect();

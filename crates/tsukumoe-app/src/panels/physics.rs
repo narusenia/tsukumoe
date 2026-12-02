@@ -19,7 +19,7 @@ use tsukumoe_ui::{
 use crate::physics_preset::{self as preset, HEAD_INPUTS, Preset, feel_of};
 use crate::view::ViewState;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Pendulum,
     Chain,
@@ -598,8 +598,16 @@ fn stop_test(model: &Model, view: &mut ViewState) {
     }
 }
 
-/// The button that wiggles the inputs of the picked group, and the wiggle.
-fn test_row(ui: &mut Ui, model: &Model, view: &mut ViewState, kind: Kind, name: &str) {
+/// The button that wiggles the inputs of the picked group, and the wiggle,
+/// plus an inline rename field for the selected physics group.
+fn test_row(
+    ui: &mut Ui,
+    model: &Model,
+    view: &mut ViewState,
+    kind: Kind,
+    name: &str,
+    outs: &mut Vec<Out>,
+) {
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
     let names = input_names(model, kind, name);
@@ -634,6 +642,38 @@ fn test_row(ui: &mut Ui, model: &Model, view: &mut ViewState, kind: Kind, name: 
                     });
                 }
             });
+        }
+        let rename_id = ui.make_persistent_id(("physics-rename", kind, name));
+        let mut draft = ui
+            .data(|d| d.get_temp::<String>(rename_id))
+            .unwrap_or_else(|| name.to_owned());
+        let r = ui
+            .add(
+                egui::TextEdit::singleline(&mut draft)
+                    .desired_width(120.0)
+                    .hint_text(name),
+            )
+            .accessible_name(t("physics-rename"));
+        if r.changed() {
+            ui.data_mut(|d| d.insert_temp(rename_id, draft.clone()));
+        }
+        if r.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(rename_id));
+            let trimmed = draft.trim();
+            if !trimmed.is_empty() && trimmed != name {
+                let command = match kind {
+                    Kind::Pendulum => Command::RenamePendulum {
+                        name: name.to_owned(),
+                        new_name: trimmed.to_owned(),
+                    },
+                    Kind::Chain => Command::RenamePhysicsChain {
+                        name: name.to_owned(),
+                        new_name: trimmed.to_owned(),
+                    },
+                };
+                outs.push(Out::Command(command, format!("physics_rename: {name}")));
+                view.physics.selected = Some((kind, trimmed.to_owned()));
+            }
         }
     });
     if let Some(test) = view.physics.testing.as_mut() {
@@ -746,7 +786,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         hint(ui, t("physics-empty"));
         return outs;
     };
-    test_row(ui, model, view, kind, &name);
+    test_row(ui, model, view, kind, &name, &mut outs);
     let focus = view.param_focus.clone();
     let focus = focus.as_deref();
     let crate::panels::physics::State {

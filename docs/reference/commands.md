@@ -1387,6 +1387,150 @@ with the vertex). An empty list takes the skin off the mesh.
 {"type":"set_mesh_influences","name":"Skin","influences":[[{"bone":"Arm","weight":1.0}]]}
 ```
 
+### `set_mesh_double_sided`
+
+Sets whether a mesh is rendered double-sided (disabling back-face culling).
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `double_sided` | boolean | yes |  |
+| `name` | string | yes |  |
+| `type` | `"set_mesh_double_sided"` | no |  |
+
+```json
+{"type":"set_mesh_double_sided","name":"Skin","double_sided":true}
+```
+
+### `set_parameter_display_name`
+
+Sets the human-readable display name of a parameter.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `display_name` | string | yes |  |
+| `name` | string | yes |  |
+| `type` | `"set_parameter_display_name"` | no |  |
+
+```json
+{"type":"set_parameter_display_name","name":"ParamAngleX","display_name":"Angle X"}
+```
+
+### `set_rotation_opacity`
+
+Sets the base opacity of a rotation deformer (fails if it has keyforms).
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `opacity` | number | yes |  |
+| `type` | `"set_rotation_opacity"` | no |  |
+
+```json
+{"type":"set_rotation_opacity","name":"HeadRot","opacity":0.8}
+```
+
+### `add_driver`
+
+Adds a parameter expression driver writing to `output`.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `expression` | string | yes |  |
+| `name` | string | yes |  |
+| `output` | string | yes |  |
+| `type` | `"add_driver"` | no |  |
+
+```json
+{"type":"add_driver","name":"MirrorX","output":"ParamAngleY","expression":"-ParamAngleX"}
+```
+
+### `set_driver_expression`
+
+Replaces the expression of an existing parameter driver.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `expression` | string | yes |  |
+| `name` | string | yes |  |
+| `type` | `"set_driver_expression"` | no |  |
+
+```json
+{"type":"set_driver_expression","name":"MirrorX","expression":"ParamAngleX * 0.5"}
+```
+
+### `remove_driver`
+
+Removes a parameter driver by name.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `type` | `"remove_driver"` | no |  |
+
+```json
+{"type":"remove_driver","name":"MirrorX"}
+```
+
+### `add_blend_shape`
+
+Adds an additive blend shape targeting a mesh or warp deformer.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `deltas` | number[2][] | yes |  |
+| `keys` | number[] | yes |  |
+| `name` | string | yes |  |
+| `parameter` | string | yes |  |
+| `target` | ElementRef | yes |  |
+| `type` | `"add_blend_shape"` | no |  |
+| `weights` | number[] | yes |  |
+
+```json
+{"type":"add_blend_shape","name":"Smile","target":{"kind":"mesh","name":"Skin"},"parameter":"ParamAngleX","keys":[0.0,1.0],"weights":[0.0,1.0],"deltas":[[0.0,0.1],[0.0,0.1],[0.0,0.0]]}
+```
+
+### `set_blend_shape`
+
+Updates the keys, weights, and deltas of an existing blend shape.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `deltas` | number[2][] | yes |  |
+| `keys` | number[] | yes |  |
+| `name` | string | yes |  |
+| `type` | `"set_blend_shape"` | no |  |
+| `weights` | number[] | yes |  |
+
+```json
+{"type":"set_blend_shape","name":"Smile","keys":[0.0,1.0],"weights":[0.0,1.0],"deltas":[[0.0,0.2],[0.0,0.2],[0.0,0.0]]}
+```
+
+### `remove_blend_shape`
+
+Removes a blend shape by name.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `type` | `"remove_blend_shape"` | no |  |
+
+```json
+{"type":"remove_blend_shape","name":"Smile"}
+```
+
+### `set_pose`
+
+Replaces (or clears with `None`) the model's mutually exclusive pose groups.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `pose` | any | no | `null` |
+| `type` | `"set_pose"` | no |  |
+
+```json
+{"type":"set_pose","pose":{"fade_in":0.5,"groups":[[{"part":"Face","linked":[]}]]}}
+```
+
 ### `batch`
 
 Applies the commands in order as one undo step; if one fails, none

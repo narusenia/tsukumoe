@@ -276,6 +276,243 @@ fn info_section(
     }
 }
 
+fn drivers_section(
+    ui: &mut Ui,
+    model: &Model,
+    drafts: &mut HashMap<String, String>,
+    outs: &mut Vec<Out>,
+) {
+    let ctx = ui.ctx().clone();
+    let t = |k: &str| tr(&ctx, k);
+    tsukumoe_ui::collapsible(
+        ui,
+        "model-settings-drivers",
+        &t("model-settings-drivers"),
+        false,
+        |ui| {
+            let params: Vec<&str> = model.parameters().iter().map(|(_, n, _)| n).collect();
+            for (_, name, drv) in model.drivers().iter() {
+                let target = model.parameters().name(drv.output).unwrap_or("?");
+                ui.push_id(("driver", name), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{name} \u{2192} {target}"));
+                        if icon_button(
+                            ui,
+                            Icon::Trash,
+                            &t("model-settings-driver-remove"),
+                            Variant::Ghost,
+                        )
+                        .clicked()
+                        {
+                            outs.push(Out::Command(
+                                Command::RemoveDriver {
+                                    name: name.to_owned(),
+                                },
+                                format!("driver_remove: {name}"),
+                            ));
+                        }
+                    });
+                    let key = format!("driver.expr.{name}");
+                    if let Some(expr) = text_field(
+                        ui,
+                        drafts,
+                        &key,
+                        &drv.expression,
+                        &t("model-settings-driver-expr"),
+                    ) {
+                        outs.push(Out::Command(
+                            Command::SetDriverExpression {
+                                name: name.to_owned(),
+                                expression: expr,
+                            },
+                            format!("driver_expr: {name}"),
+                        ));
+                    }
+                });
+            }
+            ui.add_enabled_ui(!params.is_empty(), |ui| {
+                if button(ui, &t("model-settings-driver-add"), Variant::Secondary).clicked() {
+                    let name = (1..)
+                        .map(|n| format!("Driver{n}"))
+                        .find(|cand| model.drivers().find(cand).is_none())
+                        .expect("endless range");
+                    let output = params[0].to_owned();
+                    outs.push(Out::Command(
+                        Command::AddDriver {
+                            name: name.clone(),
+                            output: output.clone(),
+                            expression: "0.0".to_owned(),
+                        },
+                        format!("driver_add: {name}"),
+                    ));
+                }
+            });
+        },
+    );
+}
+
+fn blend_shapes_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
+    let ctx = ui.ctx().clone();
+    let t = |k: &str| tr(&ctx, k);
+    tsukumoe_ui::collapsible(
+        ui,
+        "model-settings-blend-shapes",
+        &t("model-settings-blend-shapes"),
+        false,
+        |ui| {
+            for (_, name, bs) in model.blend_shapes().iter() {
+                let param = model.parameters().name(bs.parameter).unwrap_or("?");
+                let target = match bs.target {
+                    tsukumoe_core::rig::BlendTarget::Mesh(id) => {
+                        model.meshes().name(id).unwrap_or("?")
+                    }
+                    tsukumoe_core::rig::BlendTarget::Warp(id) => {
+                        model.warps().name(id).unwrap_or("?")
+                    }
+                };
+                ui.horizontal(|ui| {
+                    ui.label(format!("{name}: {target} ({param})"));
+                    if icon_button(
+                        ui,
+                        Icon::Trash,
+                        &t("model-settings-blend-shape-remove"),
+                        Variant::Ghost,
+                    )
+                    .clicked()
+                    {
+                        outs.push(Out::Command(
+                            Command::RemoveBlendShape {
+                                name: name.to_owned(),
+                            },
+                            format!("blend_shape_remove: {name}"),
+                        ));
+                    }
+                });
+            }
+            let first_mesh = model.meshes().iter().next();
+            let first_param = model.parameters().iter().next();
+            ui.add_enabled_ui(first_mesh.is_some() && first_param.is_some(), |ui| {
+                if button(ui, &t("model-settings-blend-shape-add"), Variant::Secondary).clicked()
+                    && let (Some((_, mesh_name, mesh)), Some((_, param_name, p))) =
+                        (first_mesh, first_param)
+                {
+                    let name = (1..)
+                        .map(|n| format!("BlendShape{n}"))
+                        .find(|cand| model.blend_shapes().find(cand).is_none())
+                        .expect("endless range");
+                    outs.push(Out::Command(
+                        Command::AddBlendShape {
+                            name: name.clone(),
+                            target: tsukumoe_core::command::ElementRef::Mesh {
+                                name: mesh_name.to_owned(),
+                            },
+                            parameter: param_name.to_owned(),
+                            keys: vec![p.min, p.max],
+                            weights: vec![0.0, 1.0],
+                            deltas: vec![[0.0, 0.0]; mesh.positions.len()],
+                        },
+                        format!("blend_shape_add: {name}"),
+                    ));
+                }
+            });
+        },
+    );
+}
+
+fn pose_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
+    let ctx = ui.ctx().clone();
+    let t = |k: &str| tr(&ctx, k);
+    tsukumoe_ui::collapsible(
+        ui,
+        "model-settings-pose",
+        &t("model-settings-pose"),
+        false,
+        |ui| {
+            let parts: Vec<&str> = model.parts().iter().map(|(_, n, _)| n).collect();
+            let mut spec = model.pose().map(|pose| tsukumoe_core::command::PoseSpec {
+                fade_in: pose.fade_in,
+                groups: pose
+                    .groups
+                    .iter()
+                    .map(|g| {
+                        g.iter()
+                            .filter_map(|e| {
+                                Some(tsukumoe_core::command::PoseEntrySpec {
+                                    part: model.parts().name(e.part)?.to_owned(),
+                                    linked: e
+                                        .linked
+                                        .iter()
+                                        .filter_map(|&l| model.parts().name(l).map(str::to_owned))
+                                        .collect(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            });
+            let mut changed = false;
+            if let Some(s) = spec.as_mut() {
+                form_row(ui, &t("expressions-fade-in"), |ui| {
+                    if let Some(v) = tsukumoe_ui::number_edit(
+                        ui,
+                        s.fade_in,
+                        0.0..=10.0,
+                        0.05,
+                        &t("expressions-fade-in"),
+                    ) {
+                        s.fade_in = v;
+                        changed = true;
+                    }
+                });
+                let mut remove_group = None;
+                for (gi, group) in s.groups.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let summary: Vec<&str> = group.iter().map(|e| e.part.as_str()).collect();
+                        ui.label(format!("#{}: {}", gi + 1, summary.join(", ")));
+                        if icon_button(
+                            ui,
+                            Icon::Trash,
+                            &t("model-settings-pose-remove-group"),
+                            Variant::Ghost,
+                        )
+                        .clicked()
+                        {
+                            remove_group = Some(gi);
+                        }
+                    });
+                }
+                if let Some(gi) = remove_group {
+                    s.groups.remove(gi);
+                    changed = true;
+                }
+                if s.groups.is_empty() {
+                    spec = None;
+                }
+            }
+            ui.add_enabled_ui(!parts.is_empty(), |ui| {
+                if button(ui, &t("model-settings-pose-add-group"), Variant::Secondary).clicked() {
+                    let entry = tsukumoe_core::command::PoseEntrySpec {
+                        part: parts[0].to_owned(),
+                        linked: Vec::new(),
+                    };
+                    let s = spec.get_or_insert_with(|| tsukumoe_core::command::PoseSpec {
+                        fade_in: 0.5,
+                        groups: Vec::new(),
+                    });
+                    s.groups.push(vec![entry]);
+                    changed = true;
+                }
+            });
+            if changed {
+                outs.push(Out::Command(
+                    Command::SetPose { pose: spec },
+                    "settings_pose".to_owned(),
+                ));
+            }
+        },
+    );
+}
+
 pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let mut outs = Vec::new();
     let drafts = &mut view.model_settings.drafts;
@@ -286,6 +523,9 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
             standard_section(ui, model, &mut outs);
             hit_area_section(ui, model, drafts, &mut outs);
             info_section(ui, model, drafts, &mut outs);
+            drivers_section(ui, model, drafts, &mut outs);
+            blend_shapes_section(ui, model, &mut outs);
+            pose_section(ui, model, &mut outs);
         });
     outs
 }

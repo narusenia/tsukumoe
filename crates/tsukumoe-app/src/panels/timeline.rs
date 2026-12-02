@@ -384,14 +384,41 @@ fn toolbar(ui: &mut Ui, model: &Model, view: &mut ViewState, outs: &mut Vec<Out>
             ));
             view.timeline.select_motion(Some(name));
         }
-        if let Some(name) = view.timeline.motion.clone()
-            && icon_button(ui, Icon::Trash, &t("timeline-delete"), Variant::Ghost).clicked()
-        {
-            outs.push(Out::Command(
-                Command::RemoveMotion { name: name.clone() },
-                format!("motion_remove: {name}"),
-            ));
-            view.timeline.select_motion(None);
+        if let Some(name) = view.timeline.motion.clone() {
+            let rename_id = ui.make_persistent_id(("timeline-rename", &name));
+            let mut draft = ui
+                .data(|d| d.get_temp::<String>(rename_id))
+                .unwrap_or_else(|| name.clone());
+            let r = ui
+                .scope(|ui| {
+                    ui.set_max_width(110.0);
+                    tsukumoe_ui::text_input(ui, &mut draft, &t("timeline-rename"), &name)
+                })
+                .inner;
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(rename_id, draft.clone()));
+            }
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(rename_id));
+                let trimmed = draft.trim();
+                if !trimmed.is_empty() && trimmed != name {
+                    outs.push(Out::Command(
+                        Command::RenameMotion {
+                            name: name.clone(),
+                            new_name: trimmed.to_owned(),
+                        },
+                        format!("motion_rename: {name}"),
+                    ));
+                    view.timeline.select_motion(Some(trimmed.to_owned()));
+                }
+            }
+            if icon_button(ui, Icon::Trash, &t("timeline-delete"), Variant::Ghost).clicked() {
+                outs.push(Out::Command(
+                    Command::RemoveMotion { name: name.clone() },
+                    format!("motion_remove: {name}"),
+                ));
+                view.timeline.select_motion(None);
+            }
         }
         if icon_button(ui, Icon::Upload, &t("timeline-import"), Variant::Ghost).clicked() {
             outs.push(Out::Import);
@@ -425,8 +452,14 @@ fn actions_row(
             "{:.2} / {:.2} s",
             view.timeline.time, motion.duration
         ));
-        // Length, rate and loop: one command per finished edit.
-        let mut next = (motion.duration, motion.fps, motion.looped);
+        // Length, rate, fades and loop: one command per finished edit.
+        let mut next = (
+            motion.duration,
+            motion.fps,
+            motion.looped,
+            motion.fade_in,
+            motion.fade_out,
+        );
         let mut changed = false;
         tsukumoe_ui::group_rule(ui);
         tsukumoe_ui::hint(ui, t("timeline-duration"));
@@ -439,6 +472,16 @@ fn actions_row(
             next.1 = v;
             changed = true;
         }
+        tsukumoe_ui::hint(ui, t("expressions-fade-in"));
+        if let Some(v) = number_edit(ui, next.3, 0.0..=60.0, 0.05, &t("expressions-fade-in")) {
+            next.3 = v;
+            changed = true;
+        }
+        tsukumoe_ui::hint(ui, t("expressions-fade-out"));
+        if let Some(v) = number_edit(ui, next.4, 0.0..=60.0, 0.05, &t("expressions-fade-out")) {
+            next.4 = v;
+            changed = true;
+        }
         changed |= checkbox(ui, &mut next.2, &t("timeline-loop")).changed();
         if changed {
             outs.push(Out::Command(
@@ -447,11 +490,47 @@ fn actions_row(
                     duration: next.0,
                     fps: next.1,
                     looped: next.2,
-                    fade_in: motion.fade_in,
-                    fade_out: motion.fade_out,
+                    fade_in: next.3,
+                    fade_out: next.4,
                 },
                 format!("motion_timing: {name}"),
             ));
+        }
+        if let Some(ci) = view.timeline.curve.filter(|&i| i < motion.curves.len()) {
+            tsukumoe_ui::group_rule(ui);
+            let curve = &motion.curves[ci];
+            let mut fi = curve.fade_in.unwrap_or(0.0);
+            let mut fo = curve.fade_out.unwrap_or(0.0);
+            let mut fade_changed = false;
+            if let Some(v) = number_edit(ui, fi, 0.0..=60.0, 0.05, &t("timeline-curve-fade-in")) {
+                fi = v;
+                fade_changed = true;
+            }
+            if let Some(v) = number_edit(ui, fo, 0.0..=60.0, 0.05, &t("timeline-curve-fade-out")) {
+                fo = v;
+                fade_changed = true;
+            }
+            if fade_changed {
+                outs.push(Out::Command(
+                    Command::SetMotionCurveFade {
+                        motion: name.to_owned(),
+                        curve: ci,
+                        fade_in: (fi > 0.0).then_some(fi),
+                        fade_out: (fo > 0.0).then_some(fo),
+                    },
+                    format!("motion_curve_fade: {name}"),
+                ));
+            }
+            if icon_button(ui, Icon::Trash, &t("timeline-remove-curve"), Variant::Ghost).clicked() {
+                outs.push(Out::Command(
+                    Command::RemoveMotionCurve {
+                        motion: name.to_owned(),
+                        curve: ci,
+                    },
+                    format!("motion_remove_curve: {name}"),
+                ));
+                view.timeline.curve = None;
+            }
         }
     });
     ui.horizontal_wrapped(|ui| {

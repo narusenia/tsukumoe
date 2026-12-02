@@ -939,6 +939,30 @@ pub(super) fn settings_section(
         }
     });
     ui.data_mut(|d| d.insert_temp(buffer_id, text));
+    // Display name (human-readable label shown alongside the parameter id).
+    let disp_id = ui.make_persistent_id(("param-display-name", name));
+    let mut disp: String = ui
+        .data_mut(|d| d.get_temp(disp_id))
+        .unwrap_or_else(|| p.display_name.clone());
+    let disp_r = text_input(
+        ui,
+        &mut disp,
+        &t("param-display-name"),
+        &t("param-display-name"),
+    );
+    if disp_r.lost_focus() {
+        if disp != p.display_name {
+            outs.push(Out::Op((
+                Command::SetParameterDisplayName {
+                    name: name.to_owned(),
+                    display_name: disp.clone(),
+                },
+                format!("param_display_name: {name}"),
+            )));
+        }
+        disp = p.display_name.clone();
+    }
+    ui.data_mut(|d| d.insert_temp(disp_id, disp));
     // The group: edited in a buffer like the name; empty takes the parameter out of it.
     let group_id = ui.make_persistent_id(("param-group-name", name));
     let current = p.group.clone().unwrap_or_default();

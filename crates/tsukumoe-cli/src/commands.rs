@@ -726,6 +726,58 @@ pub fn examples() -> Vec<Command> {
             role: StandardRole::AngleX,
             parameter: Some("ParamAngleX".into()),
         },
+        Command::SetMeshDoubleSided {
+            name: "Skin".into(),
+            double_sided: true,
+        },
+        Command::SetParameterDisplayName {
+            name: "ParamAngleX".into(),
+            display_name: "Angle X".into(),
+        },
+        Command::SetRotationOpacity {
+            name: "HeadRot".into(),
+            opacity: 0.8,
+        },
+        Command::AddDriver {
+            name: "MirrorX".into(),
+            output: "ParamAngleY".into(),
+            expression: "-ParamAngleX".into(),
+        },
+        Command::SetDriverExpression {
+            name: "MirrorX".into(),
+            expression: "ParamAngleX * 0.5".into(),
+        },
+        Command::RemoveDriver {
+            name: "MirrorX".into(),
+        },
+        Command::AddBlendShape {
+            name: "Smile".into(),
+            target: ElementRef::Mesh {
+                name: "Skin".into(),
+            },
+            parameter: "ParamAngleX".into(),
+            keys: vec![0.0, 1.0],
+            weights: vec![0.0, 1.0],
+            deltas: vec![[0.0, 0.1], [0.0, 0.1], [0.0, 0.0]],
+        },
+        Command::SetBlendShape {
+            name: "Smile".into(),
+            keys: vec![0.0, 1.0],
+            weights: vec![0.0, 1.0],
+            deltas: vec![[0.0, 0.2], [0.0, 0.2], [0.0, 0.0]],
+        },
+        Command::RemoveBlendShape {
+            name: "Smile".into(),
+        },
+        Command::SetPose {
+            pose: Some(tsukumoe_core::command::PoseSpec {
+                fade_in: 0.5,
+                groups: vec![vec![tsukumoe_core::command::PoseEntrySpec {
+                    part: "Face".into(),
+                    linked: vec![],
+                }]],
+            }),
+        },
         Command::Batch {
             commands: vec![add_parameter, add_part],
         },
@@ -829,6 +881,16 @@ pub fn tag(command: &Command) -> &'static str {
         Command::RenameHitArea { .. } => "rename_hit_area",
         Command::SetHitAreaMesh { .. } => "set_hit_area_mesh",
         Command::SetStandardParameter { .. } => "set_standard_parameter",
+        Command::SetMeshDoubleSided { .. } => "set_mesh_double_sided",
+        Command::SetParameterDisplayName { .. } => "set_parameter_display_name",
+        Command::SetRotationOpacity { .. } => "set_rotation_opacity",
+        Command::AddDriver { .. } => "add_driver",
+        Command::SetDriverExpression { .. } => "set_driver_expression",
+        Command::RemoveDriver { .. } => "remove_driver",
+        Command::AddBlendShape { .. } => "add_blend_shape",
+        Command::SetBlendShape { .. } => "set_blend_shape",
+        Command::RemoveBlendShape { .. } => "remove_blend_shape",
+        Command::SetPose { .. } => "set_pose",
     }
 }
 
