@@ -181,14 +181,21 @@ fn straight_distances(positions: &[Point], anchors: &[u32], radius: f32) -> Vec<
     for &a in anchors {
         out[a as usize] = 0.0;
     }
-    if radius <= 0.0 || anchors.is_empty() {
+    if !radius.is_finite() || radius <= 0.0 || anchors.is_empty() {
+        return out;
+    }
+    let inv_r = 1.0 / f64::from(radius);
+    if !inv_r.is_finite() {
         return out;
     }
     let cell = |p: Point| {
-        (
-            (p[0] / radius).floor() as i64,
-            (p[1] / radius).floor() as i64,
-        )
+        let cx = (f64::from(p[0]) * inv_r)
+            .floor()
+            .clamp((i64::MIN + 1) as f64, (i64::MAX - 1) as f64) as i64;
+        let cy = (f64::from(p[1]) * inv_r)
+            .floor()
+            .clamp((i64::MIN + 1) as f64, (i64::MAX - 1) as f64) as i64;
+        (cx, cy)
     };
     let mut grid: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
     for &a in anchors {
@@ -199,8 +206,10 @@ fn straight_distances(positions: &[Point], anchors: &[u32], radius: f32) -> Vec<
         let mut best = out[i];
         for dx in -1..=1 {
             for dy in -1..=1 {
-                for &a in grid.get(&(cx + dx, cy + dy)).into_iter().flatten() {
-                    best = best.min(dist(p, positions[a as usize]));
+                if let (Some(nx), Some(ny)) = (cx.checked_add(dx), cy.checked_add(dy)) {
+                    for &a in grid.get(&(nx, ny)).into_iter().flatten() {
+                        best = best.min(dist(p, positions[a as usize]));
+                    }
                 }
             }
         }

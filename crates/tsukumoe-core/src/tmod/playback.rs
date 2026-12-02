@@ -435,8 +435,22 @@ impl PlaybackData<'static> {
             let curve_start = idx(d.curves.len());
             for c in &m.curves {
                 let (target_kind, target) = match c.target {
-                    CurveTarget::Parameter(id) => (TARGET_PARAMETER, param_index[&id]),
-                    CurveTarget::PartOpacity(id) => (TARGET_PART_OPACITY, part_index[&id]),
+                    CurveTarget::Parameter(id) => (
+                        TARGET_PARAMETER,
+                        *param_index.get(&id).ok_or(LayoutError {
+                            array: "motion_curves",
+                            index: d.curves.len(),
+                            reason: "dangling parameter target",
+                        })?,
+                    ),
+                    CurveTarget::PartOpacity(id) => (
+                        TARGET_PART_OPACITY,
+                        *part_index.get(&id).ok_or(LayoutError {
+                            array: "motion_curves",
+                            index: d.curves.len(),
+                            reason: "dangling part target",
+                        })?,
+                    ),
                 };
                 let segment_start = idx(d.segments.len());
                 for s in &c.segments {
@@ -486,8 +500,13 @@ impl PlaybackData<'static> {
         for (_, name, e) in model.expressions.iter() {
             let param_start = idx(d.expression_params.len());
             for p in &e.parameters {
+                let &pidx = param_index.get(&p.parameter).ok_or(LayoutError {
+                    array: "expression_params",
+                    index: d.expression_params.len(),
+                    reason: "dangling parameter target",
+                })?;
                 d.expression_params.to_mut().push(ExpressionParamDef {
-                    parameter: idx(param_index[&p.parameter]),
+                    parameter: idx(pidx),
                     blend: match p.blend {
                         ExpressionBlend::Add => BLEND_ADD,
                         ExpressionBlend::Multiply => BLEND_MULTIPLY,
@@ -511,11 +530,21 @@ impl PlaybackData<'static> {
                 let entry_start = idx(d.pose_entries.len());
                 for e in group {
                     let link_start = idx(d.pose_links.len());
-                    d.pose_links
-                        .to_mut()
-                        .extend(e.linked.iter().map(|id| idx(part_index[id])));
+                    for id in &e.linked {
+                        let &lidx = part_index.get(id).ok_or(LayoutError {
+                            array: "pose_links",
+                            index: d.pose_links.len(),
+                            reason: "dangling linked part",
+                        })?;
+                        d.pose_links.to_mut().push(idx(lidx));
+                    }
+                    let &pidx = part_index.get(&e.part).ok_or(LayoutError {
+                        array: "pose_entries",
+                        index: d.pose_entries.len(),
+                        reason: "dangling pose part",
+                    })?;
                     d.pose_entries.to_mut().push(PoseEntryDef {
-                        part: idx(part_index[&e.part]),
+                        part: idx(pidx),
                         link_start,
                         link_count: idx(e.linked.len()),
                     });

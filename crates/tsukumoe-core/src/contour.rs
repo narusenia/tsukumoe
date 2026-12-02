@@ -287,6 +287,7 @@ fn trace(alpha: &Alpha, threshold: u8, precise: bool) -> Vec<Vec<P>> {
 
 /// Douglas-Peucker on a closed ring; keeps the first vertex and the one
 /// farthest from it.
+#[cfg(test)]
 fn simplify(ring: &[P], tolerance: f64) -> Vec<P> {
     simplify_indices(ring, tolerance)
         .into_iter()
@@ -294,7 +295,7 @@ fn simplify(ring: &[P], tolerance: f64) -> Vec<P> {
         .collect()
 }
 
-/// The vertices [`simplify`] keeps, as indices into `ring`, in order.
+/// The vertices `simplify` keeps, as indices into `ring`, in order.
 fn simplify_indices(ring: &[P], tolerance: f64) -> Vec<usize> {
     let n = ring.len();
     if tolerance <= 0.0 || n < 4 {
@@ -337,7 +338,12 @@ fn corners(ring: &[P]) -> Vec<usize> {
             let (a, b, c) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
             let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
             let norm = u[0].hypot(u[1]) * v[0].hypot(v[1]);
-            norm > 0.0 && ((u[0] * v[0] + u[1] * v[1]) / norm).acos().to_degrees() >= CORNER_DEGREES
+            norm > 0.0
+                && ((u[0] * v[0] + u[1] * v[1]) / norm)
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+                    >= CORNER_DEGREES
         })
         .collect()
 }
@@ -528,10 +534,10 @@ pub fn islands(alpha: &Alpha, params: &ContourParams) -> Result<Vec<Island>, Con
         let Some(ring) = offset_ring(&thin, f64::from(params.offset)) else {
             continue;
         };
-        let inner = lattice(&ring, f64::from(params.spacing));
-        if ring.len() + inner.len() > MAX_POINTS {
+        if ring.len() > MAX_POINTS {
             return Err(ContourError::TooManyPoints);
         }
+        let inner = lattice(&ring, f64::from(params.spacing), MAX_POINTS - ring.len())?;
         out.push(Island {
             outline: ring.iter().map(|&p| to_point(p)).collect(),
             inner: inner.into_iter().map(to_point).collect(),
@@ -544,9 +550,9 @@ pub fn islands(alpha: &Alpha, params: &ContourParams) -> Result<Vec<Island>, Con
 }
 
 /// Lattice points inside `ring`, at least a quarter of the spacing from it.
-fn lattice(ring: &[P], spacing: f64) -> Vec<P> {
+fn lattice(ring: &[P], spacing: f64, limit: usize) -> Result<Vec<P>, ContourError> {
     if spacing <= 0.0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for p in ring {
@@ -563,13 +569,16 @@ fn lattice(ring: &[P], spacing: f64) -> Vec<P> {
         while x <= hi[0] {
             let p = [x, y];
             if inside(ring, p) && ring_distance(ring, p) >= spacing / 4.0 {
+                if points.len() >= limit {
+                    return Err(ContourError::TooManyPoints);
+                }
                 points.push(p);
             }
             x += spacing;
         }
         y += spacing;
     }
-    points
+    Ok(points)
 }
 
 /// Bowyer-Watson Delaunay triangulation, counter-clockwise triangles.
@@ -657,8 +666,28 @@ pub fn triangulate_polygon(
         indices: delaunay(&p64).into_iter().flatten().collect(),
     };
     let n = outline.len() as u32;
+    let build_edges = |indices: &[u32]| -> HashSet<(u32, u32)> {
+        indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|t| {
+                [
+                    (t[0].min(t[1]), t[0].max(t[1])),
+                    (t[1].min(t[2]), t[1].max(t[2])),
+                    (t[2].min(t[0]), t[2].max(t[0])),
+                ]
+            })
+            .collect()
+    };
+    let mut edges = build_edges(&g.indices);
     for i in 0..n {
-        g = mesh_edit::connect(&g, i, (i + 1) % n).map_err(|_| ContourError::CannotTriangulate)?;
+        let j = (i + 1) % n;
+        let key = (i.min(j), i.max(j));
+        if !edges.contains(&key) {
+            g = mesh_edit::connect(&g, i, j).map_err(|_| ContourError::CannotTriangulate)?;
+            edges = build_edges(&g.indices);
+        }
     }
     let ring = &p64[..outline.len()];
     let kept: Vec<u32> = g
@@ -693,6 +722,9 @@ struct UvMap {
 
 impl UvMap {
     fn new(g: &Geometry) -> Result<Self, ContourError> {
+        if g.uvs.len() != g.positions.len() {
+            return Err(ContourError::NoUvMapping);
+        }
         let at = |v: &[Point], i: u32| [f64::from(v[i as usize][0]), f64::from(v[i as usize][1])];
         let triangles: Vec<_> = g
             .indices

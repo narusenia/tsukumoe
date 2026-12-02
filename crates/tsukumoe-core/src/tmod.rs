@@ -416,7 +416,12 @@ pub fn write_with(
     if !playback.is_empty() {
         // Optional: a reader that predates these sections skips them.
         let p = playback;
-        let mut optional = |id, count: usize, data: &[u8]| -> Result<(), Error> {
+        fn push_opt<'a>(
+            s: &mut Vec<Section<'a>>,
+            id: u32,
+            count: usize,
+            data: &'a [u8],
+        ) -> Result<(), Error> {
             s.push(Section {
                 id,
                 flags: 0,
@@ -424,48 +429,61 @@ pub fn write_with(
                     id,
                     reason: "too many elements",
                 })?,
-                data: Cow::Owned(data.to_vec()),
+                data: Cow::Borrowed(data),
             });
             Ok(())
-        };
-        optional(id::PLAYBACK_STRINGS, p.strings.len(), &p.strings)?;
-        optional(
+        }
+        push_opt(&mut s, id::PLAYBACK_STRINGS, p.strings.len(), &p.strings)?;
+        push_opt(
+            &mut s,
             id::MOTIONS,
             p.motions.len(),
             bytemuck::cast_slice(&p.motions),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::MOTION_CURVES,
             p.curves.len(),
             bytemuck::cast_slice(&p.curves),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::MOTION_SEGMENTS,
             p.segments.len(),
             bytemuck::cast_slice(&p.segments),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::EXPRESSIONS,
             p.expressions.len(),
             bytemuck::cast_slice(&p.expressions),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::EXPRESSION_PARAMS,
             p.expression_params.len(),
             bytemuck::cast_slice(&p.expression_params),
         )?;
-        optional(id::POSE, p.pose.len(), bytemuck::cast_slice(&p.pose))?;
-        optional(
+        push_opt(
+            &mut s,
+            id::POSE,
+            p.pose.len(),
+            bytemuck::cast_slice(&p.pose),
+        )?;
+        push_opt(
+            &mut s,
             id::POSE_GROUPS,
             p.pose_groups.len(),
             bytemuck::cast_slice(&p.pose_groups),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::POSE_ENTRIES,
             p.pose_entries.len(),
             bytemuck::cast_slice(&p.pose_entries),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::POSE_LINKS,
             p.pose_links.len(),
             bytemuck::cast_slice(&p.pose_links),
@@ -500,7 +518,12 @@ pub fn write_with(
         // Optional, and written together: a reader that predates settings
         // skips them. Written after `warp_bezier` (0x9B) so section IDs are
         // strictly ascending (`file-formats.md` §2.3).
-        let mut optional = |id, count: usize, data: &[u8]| -> Result<(), Error> {
+        fn push_opt<'a>(
+            s: &mut Vec<Section<'a>>,
+            id: u32,
+            count: usize,
+            data: &'a [u8],
+        ) -> Result<(), Error> {
             s.push(Section {
                 id,
                 flags: 0,
@@ -508,26 +531,30 @@ pub fn write_with(
                     id,
                     reason: "too many elements",
                 })?,
-                data: Cow::Owned(data.to_vec()),
+                data: Cow::Borrowed(data),
             });
             Ok(())
-        };
-        optional(
+        }
+        push_opt(
+            &mut s,
             id::SETTINGS_STRINGS,
             model.settings_strings.len(),
             &model.settings_strings,
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::MODEL_INFO,
             model.model_info.len(),
             bytemuck::cast_slice(&model.model_info),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::HIT_AREAS,
             model.hit_areas.len(),
             bytemuck::cast_slice(&model.hit_areas),
         )?;
-        optional(
+        push_opt(
+            &mut s,
             id::STANDARD_PARAMS,
             model.standard_params.len(),
             bytemuck::cast_slice(&model.standard_params),

@@ -124,38 +124,24 @@ impl Page {
                 });
             }
         }
-        // Drop what another free rectangle already covers.
+        // Drop what another free rectangle already covers (including duplicates).
         let mut keep = vec![true; next.len()];
         for i in 0..next.len() {
             for j in 0..next.len() {
                 if i != j
                     && keep[j]
                     && next[j].contains(&next[i])
-                    && (next[i].w, next[i].h) != (next[j].w, next[j].h)
+                    && ((next[i].w, next[i].h) != (next[j].w, next[j].h) || j < i)
                 {
                     keep[i] = false;
                     break;
                 }
             }
         }
-        let mut seen: Vec<Rect> = Vec::new();
         self.free = next
             .into_iter()
             .zip(keep)
-            .filter(|(_, k)| *k)
-            .map(|(r, _)| r)
-            .filter(|r| {
-                // Equal rectangles collapse to one.
-                if seen
-                    .iter()
-                    .any(|s| (s.x, s.y, s.w, s.h) == (r.x, r.y, r.w, r.h))
-                {
-                    false
-                } else {
-                    seen.push(*r);
-                    true
-                }
-            })
+            .filter_map(|(r, k)| k.then_some(r))
             .collect();
         self.extent = (
             self.extent.0.max(used.right()),
@@ -165,7 +151,11 @@ impl Page {
 }
 
 fn cover(extent: u32, max: u32) -> u32 {
-    extent.max(1).next_power_of_two().min(max)
+    extent
+        .max(1)
+        .checked_next_power_of_two()
+        .unwrap_or(max)
+        .min(max)
 }
 
 /// Packs images of the given `(width, height)` into pages of at most

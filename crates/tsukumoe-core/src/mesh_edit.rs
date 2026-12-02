@@ -135,6 +135,12 @@ fn lerp(a: Point, b: Point, t: f32) -> Point {
 /// on an edge it splits the triangles on both sides in two. The UV comes from
 /// the barycentric weights.
 pub fn add_vertex(g: &Geometry, at: Point) -> Result<Geometry, EditError> {
+    let mut out = g.clone();
+    add_vertex_in_place(&mut out, at)?;
+    Ok(out)
+}
+
+fn add_vertex_in_place(g: &mut Geometry, at: Point) -> Result<(), EditError> {
     let p = [f64::from(at[0]), f64::from(at[1])];
     let mut best: Option<(usize, [f64; 3], f64)> = None;
     for t in 0..g.indices.len() / 3 {
@@ -156,28 +162,35 @@ pub fn add_vertex(g: &Geometry, at: Point) -> Result<Geometry, EditError> {
     }
     let (t, w, _) = best.ok_or(EditError::OutsideMesh)?;
     let v = tri(g, t);
-    let on_edge: Vec<usize> = (0..3).filter(|&k| w[k] <= ON_EDGE).collect();
-    match on_edge.as_slice() {
-        [] => {}
-        &[k] => {
-            let (u, x) = (v[(k + 1) % 3], v[(k + 2) % 3]);
-            let (wu, wx) = (w[(k + 1) % 3], w[(k + 2) % 3]);
-            return split_edge(g, u, x, (wx / (wu + wx)) as f32);
+    let mut on_edge_count = 0usize;
+    let mut edge_k = 0usize;
+    for (k, &wk) in w.iter().enumerate() {
+        if wk <= ON_EDGE {
+            on_edge_count += 1;
+            edge_k = k;
+        }
+    }
+    match on_edge_count {
+        0 => {}
+        1 => {
+            let (u, x) = (v[(edge_k + 1) % 3], v[(edge_k + 2) % 3]);
+            let (wu, wx) = (w[(edge_k + 1) % 3], w[(edge_k + 2) % 3]);
+            *g = split_edge(g, u, x, (wx / (wu + wx)) as f32)?;
+            return Ok(());
         }
         _ => return Err(EditError::TooClose),
     }
-    let mut out = g.clone();
     let n = g.positions.len() as u32;
     let uv = |axis: usize| {
         (0..3)
             .map(|k| w[k] * f64::from(g.uvs[v[k] as usize][axis]))
             .sum::<f64>() as f32
     };
-    out.positions.push(at);
-    out.uvs.push([uv(0), uv(1)]);
-    set_tri(&mut out, t, [v[0], v[1], n]);
-    out.indices.extend([v[1], v[2], n, v[2], v[0], n]);
-    Ok(out)
+    g.positions.push(at);
+    g.uvs.push([uv(0), uv(1)]);
+    set_tri(g, t, [v[0], v[1], n]);
+    g.indices.extend([v[1], v[2], n, v[2], v[0], n]);
+    Ok(())
 }
 
 /// Barycentric weights of `p` in triangle `t`, or `None` for a degenerate one.
@@ -569,8 +582,7 @@ pub fn fill_grid(g: &Geometry, cols: u32, rows: u32) -> Result<Geometry, EditErr
             {
                 continue;
             }
-            if let Ok(next) = add_vertex(&out, [p[0] as f32, p[1] as f32]) {
-                out = next;
+            if add_vertex_in_place(&mut out, [p[0] as f32, p[1] as f32]).is_ok() {
                 added += 1;
             }
         }
@@ -662,12 +674,9 @@ pub fn connect(g: &Geometry, a: u32, b: u32) -> Result<Geometry, EditError> {
     if a == b {
         return Err(EditError::NoSuchEdge);
     }
-    let has_edge = |g: &Geometry| {
-        let map = edge_map(g);
-        map.contains_key(&(a, b)) || map.contains_key(&(b, a))
-    };
     let mut out = g.clone();
-    if has_edge(&out) {
+    let mut map = edge_map(&out);
+    if map.contains_key(&(a, b)) || map.contains_key(&(b, a)) {
         return Ok(out);
     }
     let (pa, pb) = (p64(g, a), p64(g, b));
@@ -712,7 +721,7 @@ pub fn connect(g: &Geometry, a: u32, b: u32) -> Result<Geometry, EditError> {
         if steps > limit {
             return Err(EditError::CannotConnect);
         }
-        match flip(&mut out, u, v) {
+        match flip_mapped(&mut out, &mut map, u, v) {
             Ok((c, d)) => {
                 stuck = 0;
                 if crosses(&out, c, d) {
@@ -729,7 +738,7 @@ pub fn connect(g: &Geometry, a: u32, b: u32) -> Result<Geometry, EditError> {
             Err(_) => return Err(EditError::CannotConnect),
         }
     }
-    if has_edge(&out) {
+    if map.contains_key(&(a, b)) || map.contains_key(&(b, a)) {
         Ok(out)
     } else {
         Err(EditError::CannotConnect)
@@ -749,10 +758,16 @@ pub fn remove_vertices(g: &Geometry, ids: &[u32]) -> Result<Geometry, EditError>
     for &id in &ids {
         remove_one(&mut out, id)?;
     }
+    let mut used = vec![false; g.positions.len()];
+    for &v in &out.indices {
+        if let Some(slot) = used.get_mut(v as usize) {
+            *slot = true;
+        }
+    }
     let mut remap = vec![u32::MAX; g.positions.len()];
     let mut next = 0;
     for (i, slot) in remap.iter_mut().enumerate() {
-        if ids.binary_search(&(i as u32)).is_err() {
+        if used[i] && ids.binary_search(&(i as u32)).is_err() {
             *slot = next;
             next += 1;
         }

@@ -10,8 +10,7 @@
 //! of triangles that bends along the line.
 
 use super::{
-    Alpha, ContourError, ContourParams, Island, MAX_POINTS, P, area, self_intersects, simplify,
-    to_point,
+    Alpha, ContourError, ContourParams, Island, MAX_POINTS, P, area, self_intersects, to_point,
 };
 
 /// The most thinning passes: a stroke wider than twice this stays a band.
@@ -54,30 +53,33 @@ impl Grid {
     /// How many separate runs of set pixels the 8 neighbours make: 1 at an end,
     /// 2 along a line (also on a staircase), 3 or more at a branch.
     fn runs(&self, x: i32, y: i32) -> usize {
-        let n: Vec<bool> = NEIGHBOURS
-            .iter()
-            .map(|(dx, dy)| self.get(x + dx, y + dy))
-            .collect();
+        let mut n = [false; 8];
+        for (i, &(dx, dy)) in NEIGHBOURS.iter().enumerate() {
+            n[i] = self.get(x + dx, y + dy);
+        }
         (0..8).filter(|&i| !n[i] && n[(i + 1) % 8]).count()
     }
 }
 
 /// Zhang-Suen thinning: peels the border off until a line one pixel wide is left.
 fn thin(grid: &mut Grid) {
+    let mut remove = Vec::new();
     for _ in 0..MAX_PASSES {
         let mut changed = false;
         for step in 0..2 {
-            let mut remove = Vec::new();
+            remove.clear();
             for y in 0..grid.h {
                 for x in 0..grid.w {
                     if !grid.get(x, y) {
                         continue;
                     }
-                    let n: Vec<bool> = NEIGHBOURS
-                        .iter()
-                        .map(|(dx, dy)| grid.get(x + dx, y + dy))
-                        .collect();
-                    let count = n.iter().filter(|&&b| b).count();
+                    let mut n = [false; 8];
+                    let mut count = 0usize;
+                    for (i, &(dx, dy)) in NEIGHBOURS.iter().enumerate() {
+                        let on = grid.get(x + dx, y + dy);
+                        n[i] = on;
+                        count += usize::from(on);
+                    }
                     if !(2..=6).contains(&count) {
                         continue;
                     }
@@ -97,7 +99,7 @@ fn thin(grid: &mut Grid) {
                 }
             }
             changed |= !remove.is_empty();
-            for (x, y) in remove {
+            for &(x, y) in &remove {
                 grid.on[(y * grid.w + x) as usize] = false;
             }
         }
@@ -445,21 +447,55 @@ pub(super) fn islands(alpha: &Alpha, params: &ContourParams) -> Result<Vec<Islan
     Ok(out)
 }
 
-/// Douglas-Peucker on an open polyline (the ends stay).
+/// Douglas-Peucker on an open polyline (both endpoints stay, no foldback on
+/// curved C/U-shaped strokes).
 fn simplify_open(line: &[P], tolerance: f64) -> Vec<P> {
     if line.len() < 3 {
         return line.to_vec();
     }
-    // `simplify` works on rings: close the line by doubling it back, which keeps
-    // both ends because they are the farthest apart.
-    let mut ring = line.to_vec();
-    ring.extend(line[1..line.len() - 1].iter().rev());
-    let thin = simplify(&ring, tolerance);
-    // Take the way out again: the points up to the far end, in line order.
-    let far = line[line.len() - 1];
-    let end = thin
-        .iter()
-        .position(|p| p[0] == far[0] && p[1] == far[1])
-        .unwrap_or(thin.len() - 1);
-    thin[..=end].to_vec()
+    let mut keep = vec![false; line.len()];
+    keep[0] = true;
+    keep[line.len() - 1] = true;
+    let mut stack = vec![(0usize, line.len() - 1)];
+    while let Some((lo, hi)) = stack.pop() {
+        if hi <= lo + 1 {
+            continue;
+        }
+        let (a, b) = (line[lo], line[hi]);
+        let worst = (lo + 1..hi)
+            .map(|i| (i, super::segment_distance(line[i], a, b)))
+            .max_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((i, d)) = worst
+            && d > tolerance
+        {
+            keep[i] = true;
+            stack.push((lo, i));
+            stack.push((i, hi));
+        }
+    }
+    line.iter()
+        .enumerate()
+        .filter(|&(i, _)| keep[i])
+        .map(|(_, &p)| p)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simplify_open_keeps_c_curve_without_foldback() {
+        // Semicircle where the midpoint is farther from start than the end is.
+        let line: Vec<P> = (0..=20)
+            .map(|i| {
+                let a = std::f64::consts::PI * 1.5 * i as f64 / 20.0;
+                [a.cos() * 10.0, a.sin() * 10.0]
+            })
+            .collect();
+        let out = simplify_open(&line, 0.5);
+        assert_eq!(out.first(), line.first());
+        assert_eq!(out.last(), line.last());
+        assert!(out.len() >= 4 && out.len() <= line.len());
+    }
 }
