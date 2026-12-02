@@ -86,12 +86,17 @@ pub const ACTIONS: [&str; 68] = [
 
 /// The context a binding of `action` belongs to (`None` is global).
 pub fn context_of(action: &str) -> Option<&'static str> {
-    (action == "edit.repeat"
+    if action.starts_with("mesh.") {
+        Some("viewport:mesh")
+    } else if action == "edit.repeat"
         || action.starts_with("viewport.")
-        || action.starts_with("mesh.")
         || action.starts_with("deformer.")
-        || action.starts_with("proportional."))
-    .then_some("viewport")
+        || action.starts_with("proportional.")
+    {
+        Some("viewport")
+    } else {
+        None
+    }
 }
 
 /// The icon an action's menu entry shows, if it has one.

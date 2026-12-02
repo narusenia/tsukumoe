@@ -993,12 +993,6 @@ impl Editor {
 
     /// A mesh tool key (delete, connect, flip) on the mesh being edited.
     fn run_mesh_action(&mut self, ctx: &Context, action: &str) {
-        // D also switches to the deformer tool; keep that outside the mesh tool.
-        // G is bound to nothing else.
-        if action == "mesh.retriangulate" && self.view.tool != Tool::Mesh {
-            self.view.tool = Tool::Deformer;
-            return;
-        }
         if action == "mesh.edge-pen" {
             if self.view.tool == Tool::Mesh {
                 self.mesh_tool.pen = !self.mesh_tool.pen;
@@ -1802,7 +1796,12 @@ impl Editor {
             timeline::tick(&ctx, doc.dispatcher.model(), &mut self.view);
         }
         let active: &[&str] = if self.viewport_hovered {
-            &["viewport"]
+            match self.view.tool {
+                Tool::Select => &["viewport", "viewport:select"],
+                Tool::Mesh => &["viewport", "viewport:mesh"],
+                Tool::Deformer => &["viewport", "viewport:deformer"],
+                Tool::Bone => &["viewport", "viewport:bone"],
+            }
         } else {
             &[]
         };
@@ -3352,9 +3351,15 @@ mod tests {
             .click(&positions, &indices, &m, [100.0, 100.0], false);
         assert!(editor.run_action(&ctx, "mesh.delete-vertices"));
         assert_eq!(count(&editor.doc.as_ref().unwrap().dispatcher), 9);
-        // D outside the mesh tool still picks the deformer tool.
+        // Outside the mesh tool, mesh.retriangulate does not hijack the active tool,
+        // and the keymap resolves D to tool.deformer instead of mesh.retriangulate.
         assert!(editor.run_action(&ctx, "mesh.retriangulate"));
-        assert_eq!(editor.view.tool, Tool::Deformer);
+        assert_eq!(editor.view.tool, Tool::Select);
+        assert_eq!(
+            crate::actions::context_of("mesh.retriangulate"),
+            Some("viewport:mesh")
+        );
+        assert_eq!(crate::actions::context_of("tool.deformer"), None);
     }
 
     #[test]

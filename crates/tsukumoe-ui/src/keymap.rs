@@ -91,6 +91,28 @@ impl Keymap {
         Ok(())
     }
 
+    /// Adds a binding for `action` in `context` without removing other bindings
+    /// for the same action (so e.g. both `Delete` and `Backspace` can trigger it).
+    pub fn add_binding(
+        &mut self,
+        action: &str,
+        context: Option<&str>,
+        keys: &str,
+    ) -> Result<(), String> {
+        let shortcut = parse_shortcut(keys).map_err(|e| format!("{action}: {e}"))?;
+        let exists = self.bindings.iter().any(|b| {
+            b.action == action && b.context.as_deref() == context && b.shortcut == shortcut
+        });
+        if !exists {
+            self.bindings.push(Binding {
+                action: action.to_owned(),
+                context: context.map(str::to_owned),
+                shortcut,
+            });
+        }
+        Ok(())
+    }
+
     /// Removes the binding of `action` in `context`; false if there was none.
     pub fn unbind(&mut self, action: &str, context: Option<&str>) -> bool {
         let before = self.bindings.len();
@@ -122,7 +144,7 @@ impl Keymap {
         let file: KeymapFile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut map = Self::new();
         for b in file.bindings {
-            map.bind(&b.action, b.context.as_deref(), &b.keys)?;
+            map.add_binding(&b.action, b.context.as_deref(), &b.keys)?;
         }
         Ok(map)
     }
@@ -182,7 +204,13 @@ impl Keymap {
             })
             .filter(|b| {
                 let m = b.shortcut.modifiers;
-                !typing || m.ctrl || m.alt || m.command || m.mac_cmd
+                if !typing {
+                    return true;
+                }
+                if !(m.ctrl || m.alt || m.command || m.mac_cmd) {
+                    return false;
+                }
+                !is_text_edit_shortcut(&b.shortcut)
             })
             .collect();
         candidates.sort_by_key(|b| {
@@ -197,6 +225,32 @@ impl Keymap {
             .map(|b| b.action.clone())
             .collect()
     }
+}
+
+/// Standard text-editing shortcuts that must stay with a focused `TextEdit`
+/// instead of triggering editor-wide actions (e.g. `Mod+Z` undoing the model
+/// while the user is typing a parameter name).
+fn is_text_edit_shortcut(s: &KeyboardShortcut) -> bool {
+    let m = s.modifiers;
+    let primary = m.command || m.ctrl || m.mac_cmd;
+    if !primary || m.alt {
+        return false;
+    }
+    matches!(
+        s.logical_key,
+        Key::Z
+            | Key::Y
+            | Key::X
+            | Key::C
+            | Key::V
+            | Key::A
+            | Key::Backspace
+            | Key::Delete
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Home
+            | Key::End
+    )
 }
 
 /// The text form of a shortcut that [`parse_shortcut`] reads back.
@@ -388,5 +442,59 @@ mod tests {
         let t = sample().shortcut_text(&ctx, "edit.undo").unwrap();
         assert!(t.contains('Z'));
         assert!(sample().shortcut_text(&ctx, "nope").is_none());
+    }
+
+    #[test]
+    fn json_keeps_multiple_bindings_for_the_same_action_and_context() {
+        let json = r#"{"bindings":[
+            {"action":"mesh.delete-vertices","context":"viewport:mesh","keys":"Delete"},
+            {"action":"mesh.delete-vertices","context":"viewport:mesh","keys":"Backspace"}
+        ]}"#;
+        let k = Keymap::from_json(json).unwrap();
+        assert_eq!(
+            press(&k, &["viewport:mesh"], Key::Delete, Modifiers::NONE),
+            ["mesh.delete-vertices"]
+        );
+        assert_eq!(
+            press(&k, &["viewport:mesh"], Key::Backspace, Modifiers::NONE),
+            ["mesh.delete-vertices"]
+        );
+    }
+
+    #[test]
+    fn text_edit_focus_keeps_standard_editing_shortcuts_from_firing() {
+        let mut k = Keymap::new();
+        k.bind("edit.undo", None, "Mod+Z").unwrap();
+        k.bind("edit.redo", None, "Mod+Shift+Z").unwrap();
+        k.bind("file.save", None, "Mod+S").unwrap();
+
+        let run = |key: Key, modifiers: Modifiers| {
+            let ctx = Context::default();
+            let mut value = String::new();
+            let mut frame = |input: RawInput| {
+                let mut fired = Vec::new();
+                let mut output = ctx.run_ui(input, |ui| {
+                    let r = ui.text_edit_singleline(&mut value);
+                    ui.memory_mut(|m| m.request_focus(r.id));
+                    fired = k.triggered(ui.ctx(), &[]);
+                });
+                output.textures_delta.clear();
+                fired
+            };
+            frame(RawInput::default());
+            let mut input = RawInput::default();
+            input.events.push(Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            frame(input)
+        };
+
+        assert!(run(Key::Z, Modifiers::COMMAND).is_empty());
+        assert!(run(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).is_empty());
+        assert_eq!(run(Key::S, Modifiers::COMMAND), ["file.save"]);
     }
 }
