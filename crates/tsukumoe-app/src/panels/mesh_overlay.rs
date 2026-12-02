@@ -20,16 +20,60 @@ const DOT_SELECTED: f32 = 4.5;
 /// Dims the picture so that the mesh being edited stands out: a veil over
 /// `rect`, then `focus` (the edited mesh drawn alone on a transparent
 /// texture) above it, so that mesh is not dimmed.
-pub fn veil(painter: &Painter, theme: &Theme, rect: Rect, focus: Option<egui::TextureId>) {
+pub fn veil(
+    painter: &Painter,
+    theme: &Theme,
+    rect: Rect,
+    focus: Option<egui::TextureId>,
+    flip_x: bool,
+) {
     painter.rect_filled(rect, 0.0, theme.colors.background.gamma_multiply(0.45));
     if let Some(id) = focus {
+        paint_image_flipped(painter, id, rect, flip_x, egui::Color32::WHITE);
+    }
+}
+
+/// Paints a texture into `rect`, mirroring horizontally when `flip_x` is true.
+pub fn paint_image_flipped(
+    painter: &Painter,
+    id: egui::TextureId,
+    rect: Rect,
+    flip_x: bool,
+    tint: egui::Color32,
+) {
+    if !flip_x {
         painter.image(
             id,
             rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
+            tint,
         );
+        return;
     }
+    let mut mesh = egui::Mesh::with_texture(id);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_top(),
+        uv: pos2(1.0, 0.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_top(),
+        uv: pos2(0.0, 0.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_bottom(),
+        uv: pos2(0.0, 1.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_bottom(),
+        uv: pos2(1.0, 1.0),
+        color: tint,
+    });
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Draws `positions` (or `preview` while a vertex drag is on) as edges and dots.

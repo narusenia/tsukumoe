@@ -1500,6 +1500,10 @@ impl Editor {
                 self.view.camera.reset();
                 self.view.touch();
             }
+            "viewport.flip-horizontal" => {
+                self.view.camera.flip_x = !self.view.camera.flip_x;
+                self.view.touch();
+            }
             other => {
                 if let Some(id) = other
                     .strip_prefix("panel.show.")
@@ -2898,9 +2902,11 @@ impl PanelHost for Panels<'_> {
             "inspector" => {
                 let mut requests = inspector::Requests::default();
                 let at = crate::keyed::values(doc.dispatcher.model(), &editor.view);
-                let command = inspector::show_at(
+                let selected = editor.view.selected();
+                let command = inspector::show_selected(
                     ui,
                     doc.dispatcher.model(),
+                    &selected,
                     editor.view.selection.as_ref(),
                     Some(&editor.deformer_tool),
                     &mut requests,

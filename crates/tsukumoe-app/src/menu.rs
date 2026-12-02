@@ -71,6 +71,10 @@ pub const MENU: &[Def] = &[
             item("viewport.zoom-in", "action-viewport-zoom-in"),
             item("viewport.zoom-out", "action-viewport-zoom-out"),
             item("viewport.reset-camera", "action-viewport-reset-camera"),
+            item(
+                "viewport.flip-horizontal",
+                "action-viewport-flip-horizontal",
+            ),
             item("viewport.solo", "action-viewport-solo"),
             Def::Separator,
             item("view.toggle-grid", "action-view-toggle-grid"),

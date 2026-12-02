@@ -27,10 +27,12 @@ pub struct State {
     pub name: Option<String>,
     /// How much of the expression the preview applies, 0 to 1.
     pub weight: f32,
+    /// Additional expressions layered on top of the active one during preview.
+    pub overlays: Vec<(String, f32)>,
     /// The values the preview started from, while it runs.
     base: Option<Vec<(String, f32)>>,
-    /// The expression as last applied, to notice an edit.
-    applied: Option<(Expression, f32)>,
+    /// The expression stack as last applied, to notice an edit.
+    applied: Option<Vec<(Expression, f32)>>,
 }
 
 impl Default for State {
@@ -38,6 +40,7 @@ impl Default for State {
         Self {
             name: None,
             weight: 1.0,
+            overlays: Vec::new(),
             base: None,
             applied: None,
         }
@@ -90,34 +93,56 @@ impl State {
         self.applied = None;
     }
 
-    /// Applies the expression to the view's values if it or the weight
-    /// changed since the last time.
+    /// Applies the active expression and any enabled overlays to the view's values
+    /// if the stack or weights changed since the last time.
     fn apply(&mut self, model: &Model, view: &mut ViewState, expression: &Expression) {
-        if self.applied.as_ref() == Some(&(expression.clone(), self.weight)) {
+        let mut stack: Vec<(Expression, f32)> = vec![(expression.clone(), self.weight)];
+        for (ov_name, ov_weight) in &self.overlays {
+            if self.name.as_deref() == Some(ov_name.as_str()) {
+                continue;
+            }
+            if let Some(id) = model.expressions().find(ov_name)
+                && let Some(expr) = model.expressions().get(id)
+            {
+                stack.push((expr.clone(), *ov_weight));
+            }
+        }
+        if self.applied.as_ref() == Some(&stack) {
             return;
         }
         let Some(base) = self.base.as_mut() else {
             return;
         };
-        for item in &expression.parameters {
-            let (Some(name), Some(p)) = (
-                model.parameters().name(item.parameter),
-                model.parameters().get(item.parameter),
-            ) else {
-                continue;
-            };
-            // An item added during the preview starts from the current value.
-            let at = match base.iter().position(|(n, _)| n == name) {
-                Some(at) => at,
-                None => {
-                    base.push((name.to_owned(), view.param(name, p)));
-                    base.len() - 1
+        // Reset every tracked parameter to base before layering the stack.
+        let mut current: std::collections::BTreeMap<String, f32> = base.iter().cloned().collect();
+        for (expr, weight) in &stack {
+            for item in &expr.parameters {
+                let (Some(name), Some(p)) = (
+                    model.parameters().name(item.parameter),
+                    model.parameters().get(item.parameter),
+                ) else {
+                    continue;
+                };
+                if !current.contains_key(name) {
+                    let initial = view.param(name, p);
+                    base.push((name.to_owned(), initial));
+                    current.insert(name.to_owned(), initial);
                 }
-            };
-            let value = blended(item.blend, base[at].1, item.value, self.weight);
-            view.set_param(name, p, value);
+                let val = current[name];
+                current.insert(
+                    name.to_owned(),
+                    blended(item.blend, val, item.value, *weight),
+                );
+            }
         }
-        self.applied = Some((expression.clone(), self.weight));
+        for (name, value) in current {
+            if let Some(id) = model.parameters().find(&name)
+                && let Some(p) = model.parameters().get(id)
+            {
+                view.set_param(&name, p, value);
+            }
+        }
+        self.applied = Some(stack);
     }
 }
 
@@ -432,6 +457,38 @@ fn actions(
             &t("expressions-weight"),
         );
     });
+    let others: Vec<String> = model
+        .expressions()
+        .iter()
+        .map(|(_, n, _)| n.to_owned())
+        .filter(|n| n != name)
+        .collect();
+    if !others.is_empty() {
+        tsukumoe_ui::collapsible(
+            ui,
+            "expressions-overlays",
+            &t("expressions-overlays"),
+            false,
+            |ui| {
+                for other in &others {
+                    let existing = st.overlays.iter().position(|(n, _)| n == other);
+                    let mut on = existing.is_some();
+                    ui.horizontal(|ui| {
+                        if tsukumoe_ui::checkbox(ui, &mut on, other).changed() {
+                            if on {
+                                st.overlays.push((other.clone(), 1.0));
+                            } else if let Some(i) = existing {
+                                st.overlays.remove(i);
+                            }
+                        }
+                        if let Some(i) = st.overlays.iter().position(|(n, _)| n == other) {
+                            number(ui, &mut st.overlays[i].1, 0.0..=1.0, 0.05, other);
+                        }
+                    });
+                }
+            },
+        );
+    }
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! values live here, never in the `Model`, and none of it is in the undo
 //! history.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsukumoe_core::elements::Parameter;
 
@@ -23,7 +23,7 @@ impl std::fmt::Debug for ReferenceTexture {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Selection {
     Part(String),
     Mesh(String),
@@ -39,6 +39,8 @@ pub enum Selection {
 pub struct Camera {
     pub zoom: f32,
     pub center: [f32; 2],
+    /// Mirror the viewport horizontally for symmetry inspection without changing the model.
+    pub flip_x: bool,
     /// Set by [`Camera::reset`] so the viewport re-fits the baseline bounds once.
     pub fit_requested: bool,
 }
@@ -50,14 +52,16 @@ impl Default for Camera {
         Self {
             zoom: 1.0,
             center: [0.0, 0.0],
+            flip_x: false,
             fit_requested: false,
         }
     }
 }
 
 impl Camera {
-    /// The visible rectangle `[x0, y0, x1, y1]` (y up) for a fitted one.
-    pub fn view(&self, fitted: [f32; 4]) -> [f32; 4] {
+    /// The unflipped visible rectangle `[x0, y0, x1, y1]` (y up) for GPU rendering,
+    /// preserving triangle winding for single-sided meshes.
+    pub fn unflipped_view(&self, fitted: [f32; 4]) -> [f32; 4] {
         let (w, h) = (fitted[2] - fitted[0], fitted[3] - fitted[1]);
         let cx = (fitted[0] + fitted[2]) / 2.0 + self.center[0] * w;
         let cy = (fitted[1] + fitted[3]) / 2.0 + self.center[1] * h;
@@ -65,9 +69,22 @@ impl Camera {
         [cx - hw, cy - hh, cx + hw, cy + hh]
     }
 
+    /// The visible rectangle `[x0, y0, x1, y1]` (y up) for a fitted one. When
+    /// `flip_x` is enabled, `x0` and `x1` are swapped so screen-to-model mapping
+    /// matches the horizontally mirrored canvas.
+    pub fn view(&self, fitted: [f32; 4]) -> [f32; 4] {
+        let [x0, y0, x1, y1] = self.unflipped_view(fitted);
+        if self.flip_x {
+            [x1, y0, x0, y1]
+        } else {
+            [x0, y0, x1, y1]
+        }
+    }
+
     /// Drags the picture by `delta` points inside a viewport of `size` points.
     pub fn pan(&mut self, delta: [f32; 2], size: [f32; 2]) {
-        self.center[0] -= delta[0] / size[0].max(1.0) / self.zoom;
+        let sign = if self.flip_x { 1.0 } else { -1.0 };
+        self.center[0] += sign * delta[0] / size[0].max(1.0) / self.zoom;
         // Screen y grows downward, model y upward.
         self.center[1] += delta[1] / size[1].max(1.0) / self.zoom;
     }
@@ -76,10 +93,11 @@ impl Camera {
     /// (fractions from the top left of the viewport) where it is.
     pub fn zoom_at(&mut self, factor: f32, anchor: [f32; 2]) {
         let zoom = (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+        let sign = if self.flip_x { -1.0 } else { 1.0 };
         // In fitted-size units, relative to the fitted center.
-        let ax = self.center[0] + (anchor[0] - 0.5) / self.zoom;
+        let ax = self.center[0] + sign * (anchor[0] - 0.5) / self.zoom;
         let ay = self.center[1] - (anchor[1] - 0.5) / self.zoom;
-        self.center[0] = ax - (anchor[0] - 0.5) / zoom;
+        self.center[0] = ax - sign * (anchor[0] - 0.5) / zoom;
         self.center[1] = ay + (anchor[1] - 0.5) / zoom;
         self.zoom = zoom;
     }
@@ -175,6 +193,10 @@ pub struct ViewState {
     pub model_settings: crate::panels::model_settings::State,
     /// Proportional edit options; not saved with the project or the layout.
     pub proportional: crate::proportional::Proportional,
+    /// Elements locked against viewport picking/editing. Not saved.
+    pub locked_elements: BTreeSet<Selection>,
+    /// Parameters locked against slider/number editing. Not saved.
+    pub locked_params: BTreeSet<String>,
 }
 
 impl ViewState {
@@ -419,12 +441,16 @@ impl ViewState {
         if self.param_focus.as_deref() == Some(from) {
             self.param_focus = Some(to.to_owned());
         }
+        if self.locked_params.remove(from) {
+            self.locked_params.insert(to.to_owned());
+        }
         self.touch();
     }
 
     /// Drops the value and focus of a deleted parameter.
     pub fn forget_param(&mut self, name: &str) {
         self.params.remove(name);
+        self.locked_params.remove(name);
         self.param_links.retain(|(a, b)| a != name && b != name);
         if self.param_dialog.as_deref() == Some(name) {
             self.param_dialog = None;
@@ -434,6 +460,28 @@ impl ViewState {
         }
         if self.param_focus.as_deref() == Some(name) {
             self.param_focus = None;
+        }
+        self.touch();
+    }
+
+    pub fn is_locked(&self, s: &Selection) -> bool {
+        self.locked_elements.contains(s)
+    }
+
+    pub fn toggle_lock(&mut self, s: Selection) {
+        if !self.locked_elements.remove(&s) {
+            self.locked_elements.insert(s);
+        }
+        self.touch();
+    }
+
+    pub fn is_param_locked(&self, name: &str) -> bool {
+        self.locked_params.contains(name)
+    }
+
+    pub fn toggle_param_lock(&mut self, name: &str) {
+        if !self.locked_params.remove(name) {
+            self.locked_params.insert(name.to_owned());
         }
         self.touch();
     }
@@ -626,6 +674,29 @@ mod tests {
         v.select_only(mesh("B"));
         assert_eq!(v.selected_meshes(), ["B"]);
         assert!(!v.is_selected(&mesh("A")));
+    }
+
+    #[test]
+    fn flip_x_mirrors_pan_and_keeps_zoom_anchor() {
+        let mut c = Camera {
+            flip_x: true,
+            ..Camera::default()
+        };
+        assert_eq!(c.unflipped_view(FIT), FIT);
+        assert_eq!(c.view(FIT), [1.0, -1.0, -1.0, 1.0]);
+        c.pan([50.0, 0.0], [200.0, 100.0]);
+        let anchor = [0.25, 0.75];
+        let at = |c: &Camera| {
+            let v = c.view(FIT);
+            (
+                v[0] + anchor[0] * (v[2] - v[0]),
+                v[3] - anchor[1] * (v[3] - v[1]),
+            )
+        };
+        let before = at(&c);
+        c.zoom_at(2.0, anchor);
+        let after = at(&c);
+        assert!((before.0 - after.0).abs() < 1e-5 && (before.1 - after.1).abs() < 1e-5);
     }
 
     #[test]

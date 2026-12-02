@@ -217,6 +217,7 @@ fn row(
     let bg = ui.painter().add(egui::Shape::Noop);
     let narrow = ui.available_width() < TWO_LINE_BELOW;
     let focused = view.param_focus.as_deref() == Some(name);
+    let locked = view.is_param_locked(name);
     let has_selection = !param_ops::elements(selection).is_empty();
     let row = ui.scope(|ui| {
         if narrow {
@@ -235,39 +236,41 @@ fn row(
                     },
                 );
                 link_button(ui, model, view, name, outs);
-                if reset_button(ui, value == p.default) {
+                if reset_button(ui, locked || value == p.default) {
                     value = p.default;
                     changed = true;
                 }
             });
-            ui.horizontal(|ui| {
-                ui.add_space(GRIP_WIDTH + gap);
-                let width = (ui.available_width() - NUMBER_WIDTH - gap).max(MIN_SLIDER_WIDTH);
-                let slider_rect = ui
-                    .allocate_ui(Vec2::new(width, m.control), |ui| {
-                        let r = slider(ui, &mut value, p.min..=p.max, name);
-                        changed |= r.changed();
-                        r.rect
-                    })
-                    .inner;
-                if let Some(keys) = &keys {
-                    if changed && !shift {
-                        let threshold =
-                            (p.max - p.min) * SNAP_POINTS / slider_rect.width().max(1.0);
-                        value = param_ops::snap(keys, value, threshold);
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(GRIP_WIDTH + gap);
+                    let width = (ui.available_width() - NUMBER_WIDTH - gap).max(MIN_SLIDER_WIDTH);
+                    let slider_rect = ui
+                        .allocate_ui(Vec2::new(width, m.control), |ui| {
+                            let r = slider(ui, &mut value, p.min..=p.max, name);
+                            changed |= r.changed();
+                            r.rect
+                        })
+                        .inner;
+                    if let Some(keys) = &keys {
+                        if changed && !shift {
+                            let threshold =
+                                (p.max - p.min) * SNAP_POINTS / slider_rect.width().max(1.0);
+                            value = param_ops::snap(keys, value, threshold);
+                        }
+                        paint_keys(ui, slider_rect, keys, p.min, p.max, value);
                     }
-                    paint_keys(ui, slider_rect, keys, p.min, p.max, value);
-                }
-                let speed = f64::from((p.max - p.min).abs()) / 200.0;
-                changed |= number_or(
-                    ui,
-                    &mut value,
-                    p.min..=p.max,
-                    speed.max(1e-4),
-                    name,
-                    Some(p.default),
-                )
-                .changed();
+                    let speed = f64::from((p.max - p.min).abs()) / 200.0;
+                    changed |= number_or(
+                        ui,
+                        &mut value,
+                        p.min..=p.max,
+                        speed.max(1e-4),
+                        name,
+                        Some(p.default),
+                    )
+                    .changed();
+                });
             });
         } else {
             ui.horizontal(|ui| {
@@ -290,35 +293,37 @@ fn row(
                     },
                 );
                 let width = (ui.available_width() - after).max(MIN_SLIDER_WIDTH);
-                let slider_rect = ui
-                    .allocate_ui(Vec2::new(width, m.control), |ui| {
-                        let r = slider(ui, &mut value, p.min..=p.max, name);
-                        changed |= r.changed();
-                        r.rect
-                    })
-                    .inner;
-                if let Some(keys) = &keys {
-                    if changed && !shift {
-                        let threshold =
-                            (p.max - p.min) * SNAP_POINTS / slider_rect.width().max(1.0);
-                        value = param_ops::snap(keys, value, threshold);
+                ui.add_enabled_ui(!locked, |ui| {
+                    let slider_rect = ui
+                        .allocate_ui(Vec2::new(width, m.control), |ui| {
+                            let r = slider(ui, &mut value, p.min..=p.max, name);
+                            changed |= r.changed();
+                            r.rect
+                        })
+                        .inner;
+                    if let Some(keys) = &keys {
+                        if changed && !shift {
+                            let threshold =
+                                (p.max - p.min) * SNAP_POINTS / slider_rect.width().max(1.0);
+                            value = param_ops::snap(keys, value, threshold);
+                        }
+                        paint_keys(ui, slider_rect, keys, p.min, p.max, value);
                     }
-                    paint_keys(ui, slider_rect, keys, p.min, p.max, value);
-                }
-                let speed = f64::from((p.max - p.min).abs()) / 200.0;
-                changed |= number_or(
-                    ui,
-                    &mut value,
-                    p.min..=p.max,
-                    speed.max(1e-4),
-                    name,
-                    Some(p.default),
-                )
-                .changed();
-                if reset_button(ui, value == p.default) {
-                    value = p.default;
-                    changed = true;
-                }
+                    let speed = f64::from((p.max - p.min).abs()) / 200.0;
+                    changed |= number_or(
+                        ui,
+                        &mut value,
+                        p.min..=p.max,
+                        speed.max(1e-4),
+                        name,
+                        Some(p.default),
+                    )
+                    .changed();
+                    if reset_button(ui, locked || value == p.default) {
+                        value = p.default;
+                        changed = true;
+                    }
+                });
             });
         }
         if focused && has_selection {
@@ -562,6 +567,11 @@ fn name_label(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs
     } else {
         egui::RichText::new(name)
     };
+    let locked = view.is_param_locked(name);
+    if locked {
+        let color = tsukumoe_ui::Theme::get(&ctx).colors.warning;
+        ui.add(Icon::Lock.image(color, 11.0));
+    }
     // A long name is cut to the column; the tooltip shows all of it.
     let r = ui
         .add(
@@ -579,6 +589,32 @@ fn name_label(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs
     r.context_menu(|ui| {
         if menu_item_icon(ui, Icon::Settings, &tr(&ctx, "param-settings"), None, true).clicked() {
             view.param_dialog = Some(name.to_owned());
+            ui.close();
+        }
+        let locked = view.is_param_locked(name);
+        if menu_item_icon(
+            ui,
+            if locked { Icon::Unlock } else { Icon::Lock },
+            &tr(&ctx, if locked { "param-unlock" } else { "param-lock" }),
+            None,
+            true,
+        )
+        .clicked()
+        {
+            view.toggle_param_lock(name);
+            ui.close();
+        }
+        let bound = param_ops::bound_selections(model, name);
+        if menu_item_icon(
+            ui,
+            Icon::BoxSelect,
+            &tr(&ctx, "param-select-bound"),
+            None,
+            !bound.is_empty(),
+        )
+        .clicked()
+        {
+            view.select_all(bound);
             ui.close();
         }
         let id = model.parameters().find(name);

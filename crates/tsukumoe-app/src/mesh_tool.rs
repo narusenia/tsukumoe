@@ -336,29 +336,39 @@ fn shown(model: &Model, mesh: &ArtMesh) -> bool {
     shown
 }
 
+/// Every visible mesh drawn at `at` (a point of the drawing space), front to
+/// back, from the evaluated draw list: where the pointer sees it, deformers
+/// and parameters included.
+pub fn pick_drawn_all(list: &tsukumoe_core::draw::DrawList, at: Point) -> Vec<String> {
+    let side =
+        |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+    list.order()
+        .iter()
+        .rev()
+        .filter_map(|&mesh| {
+            let d = list.drawable(mesh as usize);
+            if d.opacity <= 0.0 {
+                return None;
+            }
+            let p = d.positions.as_chunks::<2>().0;
+            let hit = d.indices.as_chunks::<3>().0.iter().any(|t| {
+                let [a, b, c] = t.map(|i| p.get(i as usize).copied());
+                let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                    return false;
+                };
+                let s = [side(a, b), side(b, c), side(c, a)];
+                s.iter().all(|&x| x >= 0.0) || s.iter().all(|&x| x <= 0.0)
+            });
+            hit.then(|| d.name.to_owned())
+        })
+        .collect()
+}
+
 /// The visible mesh drawn in front at `at` (a point of the drawing space), by
 /// name, from the evaluated draw list: where the pointer sees it, deformers
 /// and parameters included.
 pub fn pick_drawn(list: &tsukumoe_core::draw::DrawList, at: Point) -> Option<String> {
-    let side =
-        |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
-    let order = list.order();
-    order.iter().rev().find_map(|&mesh| {
-        let d = list.drawable(mesh as usize);
-        if d.opacity <= 0.0 {
-            return None;
-        }
-        let p = d.positions.as_chunks::<2>().0;
-        let hit = d.indices.as_chunks::<3>().0.iter().any(|t| {
-            let [a, b, c] = t.map(|i| p.get(i as usize).copied());
-            let (Some(a), Some(b), Some(c)) = (a, b, c) else {
-                return false;
-            };
-            let s = [side(a, b), side(b, c), side(c, a)];
-            s.iter().all(|&x| x >= 0.0) || s.iter().all(|&x| x <= 0.0)
-        });
-        hit.then(|| d.name.to_owned())
-    })
+    pick_drawn_all(list, at).into_iter().next()
 }
 
 /// The meshes drawn with their centre inside the lasso `path` (screen points),

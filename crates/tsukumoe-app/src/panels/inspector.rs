@@ -10,7 +10,10 @@ use egui::{Id, Ui};
 use tsukumoe_core::command::{Command, RotationBase};
 use tsukumoe_core::elements::ParameterId;
 use tsukumoe_core::model::Model;
-use tsukumoe_ui::{Icon, checkbox, form_row, hint, icon_button, number_or, section_header, tr};
+use tsukumoe_ui::{
+    Arg, Icon, Variant, button, checkbox, form_row, hint, icon_button, number_or, section_header,
+    tr, tr_args,
+};
 
 use crate::deformer_tool::DeformerTool;
 use crate::param_ops;
@@ -322,6 +325,194 @@ pub fn show_with(
 ) -> Option<Command> {
     let defaults = |id: ParameterId| model.parameters().get(id).map_or(0.0, |p| p.default);
     show_at(ui, model, selection, deformer, requests, &defaults)
+}
+
+/// [`show_at`] extended with multi-mesh bulk editing when two or more meshes are selected.
+pub fn show_selected(
+    ui: &mut Ui,
+    model: &Model,
+    selected: &[Selection],
+    primary: Option<&Selection>,
+    deformer: Option<&DeformerTool>,
+    requests: &mut Requests,
+    at: &dyn Fn(ParameterId) -> f32,
+) -> Option<Command> {
+    let meshes: Vec<String> = selected
+        .iter()
+        .filter_map(|s| match s {
+            Selection::Mesh(n) if model.meshes().find(n).is_some() => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    if meshes.len() >= 2 && meshes.len() == selected.len() {
+        let mut command = None;
+        egui::ScrollArea::vertical()
+            .id_salt("inspector-scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                command = show_multi_meshes(ui, model, &meshes, requests, at);
+            });
+        return command;
+    }
+    show_at(ui, model, primary, deformer, requests, at)
+}
+
+fn show_multi_meshes(
+    ui: &mut Ui,
+    model: &Model,
+    meshes: &[String],
+    requests: &mut Requests,
+    at: &dyn Fn(ParameterId) -> f32,
+) -> Option<Command> {
+    use tsukumoe_core::rig::BlendMode;
+    let ctx = ui.ctx().clone();
+    let count = meshes.len();
+    section_header(
+        ui,
+        &tr_args(
+            &ctx,
+            "inspector-multi-meshes",
+            &[("count", Arg::from(count))],
+        ),
+    );
+    let mut command = None;
+    let first = meshes
+        .first()
+        .and_then(|n| model.meshes().find(n).and_then(|id| model.meshes().get(id)))?;
+    let (opacity, _) = crate::keyed::mesh_attrs(model, &meshes[0], at)
+        .unwrap_or((first.opacity, first.draw_order));
+    form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
+        if let Some((v, ended)) = live_field(
+            ui,
+            opacity,
+            0.0..=1.0,
+            0.005,
+            &tr(&ctx, "inspector-opacity"),
+            Some(1.0),
+        ) {
+            requests.live = Some(Live {
+                key: "multi-mesh/opacity".into(),
+                ended,
+            });
+            if let Some(opacity) = v {
+                let commands = meshes
+                    .iter()
+                    .map(|name| Command::SetMeshOpacity {
+                        name: name.clone(),
+                        opacity,
+                    })
+                    .collect();
+                command = Some(Command::Batch { commands });
+            }
+        }
+    });
+    let mut blend = first.blend_mode;
+    form_row(ui, &tr(&ctx, "inspector-blend-mode"), |ui| {
+        let label = |m: BlendMode| {
+            tr(
+                &ctx,
+                match m {
+                    BlendMode::Normal => "blend-normal",
+                    BlendMode::Additive => "blend-additive",
+                    BlendMode::Multiply => "blend-multiply",
+                },
+            )
+        };
+        let options = [
+            (BlendMode::Normal, label(BlendMode::Normal)),
+            (BlendMode::Additive, label(BlendMode::Additive)),
+            (BlendMode::Multiply, label(BlendMode::Multiply)),
+        ];
+        let borrowed: Vec<(BlendMode, &str)> =
+            options.iter().map(|(m, s)| (*m, s.as_str())).collect();
+        if tsukumoe_ui::select(
+            ui,
+            "multi-mesh-blend",
+            &tr(&ctx, "inspector-blend-mode"),
+            &mut blend,
+            &borrowed,
+        )
+        .changed()
+        {
+            let commands = meshes
+                .iter()
+                .map(|name| Command::SetMeshBlendMode {
+                    name: name.clone(),
+                    blend_mode: blend,
+                })
+                .collect();
+            command = Some(Command::Batch { commands });
+        }
+    });
+    let all_double = meshes.iter().all(|n| {
+        model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| m.double_sided)
+    });
+    let mut double_sided = all_double;
+    form_row(ui, &tr(&ctx, "inspector-double-sided"), |ui| {
+        if checkbox(ui, &mut double_sided, &tr(&ctx, "inspector-double-sided")).changed() {
+            let commands = meshes
+                .iter()
+                .map(|name| Command::SetMeshDoubleSided {
+                    name: name.clone(),
+                    double_sided,
+                })
+                .collect();
+            command = Some(Command::Batch { commands });
+        }
+    });
+    form_row(ui, &tr(&ctx, "inspector-bulk-draw-order"), |ui| {
+        ui.horizontal(|ui| {
+            for delta in [-10.0_f32, -1.0, 1.0, 10.0] {
+                let text = if delta > 0.0 {
+                    format!("+{delta:.0}")
+                } else {
+                    format!("{delta:.0}")
+                };
+                if ui.small_button(text).clicked() {
+                    let commands = meshes
+                        .iter()
+                        .filter_map(|name| {
+                            let m = model.meshes().get(model.meshes().find(name)?)?;
+                            let (_, cur) = crate::keyed::mesh_attrs(model, name, at)
+                                .unwrap_or((m.opacity, m.draw_order));
+                            Some(Command::SetMeshDrawOrder {
+                                name: name.clone(),
+                                draw_order: cur + delta,
+                            })
+                        })
+                        .collect();
+                    command = Some(Command::Batch { commands });
+                }
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        if button(ui, &tr(&ctx, "inspector-bulk-show"), Variant::Secondary).clicked() {
+            let commands = meshes
+                .iter()
+                .map(|name| Command::SetMeshVisible {
+                    name: name.clone(),
+                    visible: true,
+                })
+                .collect();
+            command = Some(Command::Batch { commands });
+        }
+        if button(ui, &tr(&ctx, "inspector-bulk-hide"), Variant::Secondary).clicked() {
+            let commands = meshes
+                .iter()
+                .map(|name| Command::SetMeshVisible {
+                    name: name.clone(),
+                    visible: false,
+                })
+                .collect();
+            command = Some(Command::Batch { commands });
+        }
+    });
+    command
 }
 
 /// [`show_with`] with the parameters at the values `at` says: the opacity and

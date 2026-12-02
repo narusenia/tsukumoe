@@ -13,7 +13,7 @@
 use tsukumoe_ui::Keymap;
 
 /// Every action the editor handles, in the order the shortcut list shows them.
-pub const ACTIONS: [&str; 71] = [
+pub const ACTIONS: [&str; 72] = [
     "file.open",
     "file.save",
     "file.new",
@@ -68,6 +68,7 @@ pub const ACTIONS: [&str; 71] = [
     "viewport.zoom-in",
     "viewport.zoom-out",
     "viewport.reset-camera",
+    "viewport.flip-horizontal",
     "viewport.solo",
     "timeline.play-toggle",
     "timeline.rewind",
@@ -117,7 +118,7 @@ pub fn icon_of(action: &str) -> Option<tsukumoe_ui::Icon> {
         "tool.mesh-edit" | "mesh.edge-pen" => Icon::PenLine,
         "mesh.delete-vertices" | "mesh.delete-edge" => Icon::Trash,
         "mesh.weld" | "mesh.weld-near" | "mesh.glue-source" | "mesh.glue" => Icon::Link,
-        "mesh.symmetry" => Icon::Mirror,
+        "mesh.symmetry" | "viewport.flip-horizontal" => Icon::Mirror,
         "mesh.fill-grid" => Icon::Grid,
         "mesh.contour" => Icon::BoxSelect,
         "mesh.reset" | "deformer.reset" | "viewport.reset-camera" => Icon::RotateCcw,
@@ -197,8 +198,9 @@ mod tests {
             // Showing a panel has no default key; the menu and the keymap dialog reach it.
             // The glue actions have no Cubism key to copy; the rest are reached from the
             // menu, the palette or a pie slot.
-            const NO_DEFAULT_KEY: [&str; 24] = [
+            const NO_DEFAULT_KEY: [&str; 25] = [
                 "deformer.reset",
+                "viewport.flip-horizontal",
                 "mesh.glue-source",
                 "mesh.glue",
                 "file.new-from-psd",

@@ -301,14 +301,15 @@ pub enum ZoomOp {
     In,
     Out,
     Reset,
+    Flip,
 }
 
 /// The height the zoom bar takes at the bottom right, margin included.
 const ZOOM_BAR_HEIGHT: f32 = 40.0;
 
-/// A small bar at the bottom right: zoom out, the zoom in percent, zoom in, and
-/// back to the fitted view.
-pub fn zoom_bar(ctx: &egui::Context, rect: Rect, zoom: f32) -> Option<ZoomOp> {
+/// A small bar at the bottom right: zoom out, the zoom in percent, zoom in,
+/// horizontal flip toggle, and back to the fitted view.
+pub fn zoom_bar(ctx: &egui::Context, rect: Rect, zoom: f32, flipped: bool) -> Option<ZoomOp> {
     let mut op = None;
     area(
         "tsukumoe-viewport-zoom",
@@ -344,6 +345,21 @@ pub fn zoom_bar(ctx: &egui::Context, rect: Rect, zoom: f32) -> Option<ZoomOp> {
                 .clicked()
                 {
                     op = Some(ZoomOp::In);
+                }
+                let flip_variant = if flipped {
+                    tsukumoe_ui::Variant::Primary
+                } else {
+                    ghost
+                };
+                if tsukumoe_ui::icon_button(
+                    ui,
+                    Icon::Mirror,
+                    &name("action-viewport-flip-horizontal"),
+                    flip_variant,
+                )
+                .clicked()
+                {
+                    op = Some(ZoomOp::Flip);
                 }
                 if tsukumoe_ui::icon_button(
                     ui,
@@ -440,7 +456,7 @@ mod tests {
                 |ui, ops: &mut Vec<ZoomOp>| {
                     tsukumoe_ui::init(ui.ctx());
                     tsukumoe_ui::set_language(ui.ctx(), tsukumoe_ui::Language::En);
-                    ops.extend(zoom_bar(ui.ctx(), ui.max_rect(), 1.5));
+                    ops.extend(zoom_bar(ui.ctx(), ui.max_rect(), 1.5, false));
                 },
                 Vec::new(),
             );

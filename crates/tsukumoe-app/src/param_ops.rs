@@ -52,6 +52,46 @@ impl ParamError {
     }
 }
 
+/// Every element in `model` whose keyforms are bound to `param_name`.
+pub fn bound_selections(model: &Model, param_name: &str) -> Vec<Selection> {
+    let Some(pid) = model.parameters().find(param_name) else {
+        return Vec::new();
+    };
+    let uses = |binding_id| {
+        model
+            .bindings()
+            .get(binding_id)
+            .is_some_and(|b| b.axes().iter().any(|a| a.parameter == pid))
+    };
+    let mut out = Vec::new();
+    for (_, name, m) in model.meshes().iter() {
+        if m.keyforms.as_ref().is_some_and(|k| uses(k.binding)) {
+            out.push(Selection::Mesh(name.to_owned()));
+        }
+    }
+    for (_, name, w) in model.warps().iter() {
+        if w.keyforms.as_ref().is_some_and(|k| uses(k.binding)) {
+            out.push(Selection::Warp(name.to_owned()));
+        }
+    }
+    for (_, name, r) in model.rotations().iter() {
+        if r.keyforms.as_ref().is_some_and(|k| uses(k.binding)) {
+            out.push(Selection::Rotation(name.to_owned()));
+        }
+    }
+    for (_, name, g) in model.glues().iter() {
+        if g.keyforms.as_ref().is_some_and(|k| uses(k.binding)) {
+            out.push(Selection::Glue(name.to_owned()));
+        }
+    }
+    for (_, name, b) in model.bones().iter() {
+        if b.keyforms.as_ref().is_some_and(|k| uses(k.binding)) {
+            out.push(Selection::Bone(name.to_owned()));
+        }
+    }
+    out
+}
+
 /// The meshes, deformers, glues and bones in `selection`, as command targets.
 pub fn elements(selection: &[Selection]) -> Vec<ElementRef> {
     selection

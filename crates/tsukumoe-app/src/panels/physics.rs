@@ -8,9 +8,11 @@
 //! change shows at once.
 
 use egui::Ui;
-use tsukumoe_core::command::{Command, PhysicsInputDef, PhysicsOutputDef};
+use tsukumoe_core::command::{Command, MotionTarget, PhysicsInputDef, PhysicsOutputDef};
+use tsukumoe_core::eval::Frame;
 use tsukumoe_core::model::Model;
 use tsukumoe_core::physics::{ChainJoint, Channel, Particle, PendulumGroup, PhysicsChain, Range};
+use tsukumoe_core::playback::{CurveTarget, Segment};
 use tsukumoe_ui::{
     Icon, Variant, button, checkbox, form_row, hint, icon_button, number_edit, section_header,
     slider, tr,
@@ -598,8 +600,116 @@ fn stop_test(model: &Model, view: &mut ViewState) {
     }
 }
 
+/// Evaluates the model's physics over every frame of `motion_name` and builds a
+/// `Command::Batch` writing the resulting physics output curves onto that motion.
+pub fn bake_to_motion(model: &Model, motion_name: &str) -> Result<Command, String> {
+    let mid = model
+        .motions()
+        .find(motion_name)
+        .ok_or_else(|| format!("motion not found: {motion_name}"))?;
+    let motion = model
+        .motions()
+        .get(mid)
+        .ok_or_else(|| format!("motion not found: {motion_name}"))?;
+    let mut output_params: Vec<tsukumoe_core::elements::ParameterId> = Vec::new();
+    for g in &model.physics().pendulums {
+        for o in &g.outputs {
+            if !output_params.contains(&o.parameter) {
+                output_params.push(o.parameter);
+            }
+        }
+    }
+    for c in &model.physics().chains {
+        for o in &c.outputs {
+            if !output_params.contains(&o.parameter) {
+                output_params.push(o.parameter);
+            }
+        }
+    }
+    if output_params.is_empty() {
+        return Err("no physics outputs to bake".into());
+    }
+    let compiled = model.compile().map_err(|e| e.to_string())?;
+    let fps = motion.fps.max(1.0);
+    let dt = 1.0 / fps;
+    let ticks = (motion.duration * fps).floor() as usize;
+    let count = if motion.looped {
+        ticks.max(1)
+    } else {
+        ticks + 1
+    };
+    let compiled_outputs: Vec<(tsukumoe_core::elements::ParameterId, String, usize)> =
+        output_params
+            .into_iter()
+            .filter_map(|pid| {
+                let name = model.parameters().name(pid)?.to_owned();
+                let idx = compiled.parameter_index(&name)?;
+                Some((pid, name, idx))
+            })
+            .collect();
+    if compiled_outputs.is_empty() {
+        return Err("no physics outputs to bake".into());
+    }
+    let input_curves: Vec<(usize, &tsukumoe_core::playback::Curve)> = motion
+        .curves
+        .iter()
+        .filter_map(|c| match c.target {
+            CurveTarget::Parameter(pid) if !compiled_outputs.iter().any(|(o, _, _)| *o == pid) => {
+                let name = model.parameters().name(pid)?;
+                let idx = compiled.parameter_index(name)?;
+                Some((idx, c))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut samples: Vec<Vec<[f32; 2]>> = vec![Vec::with_capacity(count); compiled_outputs.len()];
+    let mut frame = Frame::new(&compiled);
+    for k in 0..count {
+        let t = (k as f32 * dt).min(motion.duration);
+        for &(idx, curve) in &input_curves {
+            frame.set_parameter(idx, curve.value_at(t));
+        }
+        frame.advance(&compiled, dt);
+        for (slot, &(_, _, idx)) in compiled_outputs.iter().enumerate() {
+            samples[slot].push([t, frame.parameters_mut()[idx]]);
+        }
+    }
+    let mut commands = Vec::new();
+    let mut next_curve_idx = motion.curves.len();
+    for ((pid, param_name, _), pts) in compiled_outputs.into_iter().zip(samples) {
+        if pts.is_empty() {
+            continue;
+        }
+        let curve_idx = match motion
+            .curves
+            .iter()
+            .position(|c| c.target == CurveTarget::Parameter(pid))
+        {
+            Some(i) => i,
+            None => {
+                let i = next_curve_idx;
+                next_curve_idx += 1;
+                commands.push(Command::AddMotionCurve {
+                    motion: motion_name.to_owned(),
+                    target: MotionTarget::Parameter { name: param_name },
+                });
+                i
+            }
+        };
+        let start = pts[0];
+        let segments: Vec<Segment> = pts.into_iter().skip(1).map(Segment::Linear).collect();
+        commands.push(Command::SetMotionCurve {
+            motion: motion_name.to_owned(),
+            curve: curve_idx,
+            start,
+            segments,
+        });
+    }
+    Ok(Command::Batch { commands })
+}
+
 /// The button that wiggles the inputs of the picked group, and the wiggle,
-/// plus an inline rename field for the selected physics group.
+/// plus an inline rename field and bake-to-motion button for the selected group.
 fn test_row(
     ui: &mut Ui,
     model: &Model,
@@ -675,6 +785,20 @@ fn test_row(
                 view.physics.selected = Some((kind, trimmed.to_owned()));
             }
         }
+        let motion_target = view
+            .timeline
+            .motion
+            .clone()
+            .filter(|m| model.motions().find(m).is_some())
+            .or_else(|| model.motions().iter().next().map(|(_, m, _)| m.to_owned()));
+        ui.add_enabled_ui(motion_target.is_some(), |ui| {
+            if button(ui, &t("physics-bake"), Variant::Secondary).clicked()
+                && let Some(motion) = &motion_target
+                && let Ok(cmd) = bake_to_motion(model, motion)
+            {
+                outs.push(Out::Command(cmd, format!("physics_bake: {motion}")));
+            }
+        });
     });
     if let Some(test) = view.physics.testing.as_mut() {
         test.time += ui.input(|i| i.stable_dt);

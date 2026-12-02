@@ -59,10 +59,11 @@ pub fn paint_reference(
     let min = at(m, [centre[0] - width / 2.0, centre[1] + height / 2.0]);
     let max = at(m, [centre[0] + width / 2.0, centre[1] - height / 2.0]);
     let tint = egui::Color32::WHITE.gamma_multiply(reference.opacity.clamp(0.0, 1.0));
-    painter.image(
+    crate::panels::mesh_overlay::paint_image_flipped(
+        painter,
         texture.id(),
-        Rect::from_min_max(min, max),
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Rect::from_two_pos(min, max),
+        m.view[2] < m.view[0],
         tint,
     );
 }

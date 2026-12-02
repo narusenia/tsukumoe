@@ -19,6 +19,24 @@ use tsukumoe_gpu::{Headless, Texture};
 /// The longer side of the pictures, in pixels.
 pub const LONG_SIDE: u32 = 1024;
 
+/// Configurable options for rendering a motion's frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportConfig {
+    /// Target length of the longer image side in pixels (clamped to `64..=8192`).
+    pub long_side: u32,
+    /// Optional solid RGBA8 background color composited behind the model (`None` = transparent).
+    pub background: Option<[u8; 4]>,
+}
+
+impl Default for ExportConfig {
+    fn default() -> Self {
+        Self {
+            long_side: LONG_SIDE,
+            background: None,
+        }
+    }
+}
+
 /// How many frames a motion has at its own rate: one per tick, and the last
 /// tick too when the motion does not loop.
 pub fn frame_count(motion: &Motion) -> usize {
@@ -47,14 +65,39 @@ fn safe(name: &str) -> String {
         .collect()
 }
 
-/// The size that keeps the aspect of `view` with `LONG_SIDE` on its longer side.
-fn size_of(view: [f32; 4]) -> (u32, u32) {
+/// The size that keeps the aspect of `view` with `long_side` on its longer side.
+fn size_of(view: [f32; 4], long_side: u32) -> (u32, u32) {
     let (w, h) = (view[2] - view[0], view[3] - view[1]);
-    let scale = LONG_SIDE as f32 / w.max(h);
+    let scale = long_side.clamp(64, 8192) as f32 / w.max(h);
     (
         ((w * scale).round() as u32).max(1),
         ((h * scale).round() as u32).max(1),
     )
+}
+
+/// Composites premultiplied/straight RGBA foreground pixels over an opaque/translucent background.
+pub fn composite_background(rgba: &mut [u8], bg: [u8; 4]) {
+    let bg_r = f32::from(bg[0]);
+    let bg_g = f32::from(bg[1]);
+    let bg_b = f32::from(bg[2]);
+    let bg_a = f32::from(bg[3]) / 255.0;
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = f32::from(px[3]) / 255.0;
+        let out_a = a + bg_a * (1.0 - a);
+        if out_a <= 0.0 {
+            px.copy_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let blend = |fg: u8, b: f32| {
+                ((f32::from(fg) * a + b * bg_a * (1.0 - a)) / out_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            px[0] = blend(px[0], bg_r);
+            px[1] = blend(px[1], bg_g);
+            px[2] = blend(px[2], bg_b);
+            px[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
 }
 
 enum CompiledTarget {
@@ -105,9 +148,21 @@ pub fn prepare(model: &Model, project: &Project, motion: &Motion) -> Result<Prep
 }
 
 impl Prepared {
-    /// Renders every frame of the prepared motion, checking `cancel` and updating `done`.
+    /// Renders every frame of the prepared motion with default settings.
     pub fn render_cancellable(
         &self,
+        cancel: Option<&AtomicBool>,
+        done: Option<&AtomicUsize>,
+        on_frame: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
+    ) -> Result<usize, String> {
+        self.render_with_config(ExportConfig::default(), cancel, done, on_frame)
+    }
+
+    /// Renders every frame of the prepared motion using `config`, checking `cancel`
+    /// and updating `done`.
+    pub fn render_with_config(
+        &self,
+        config: ExportConfig,
         cancel: Option<&AtomicBool>,
         done: Option<&AtomicUsize>,
         mut on_frame: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
@@ -155,7 +210,7 @@ impl Prepared {
         if !(view[2] > view[0] && view[3] > view[1]) {
             return Err("the model has nothing to draw".into());
         }
-        let (width, height) = size_of(view);
+        let (width, height) = size_of(view, config.long_side);
         let textures = self
             .texture_files
             .iter()
@@ -173,7 +228,12 @@ impl Prepared {
             failure = gpu
                 .render(&list, view, width, height)
                 .map_err(|e| e.to_string())
-                .and_then(|image| on_frame(k, image.to_png()))
+                .and_then(|mut image| {
+                    if let Some(bg) = config.background {
+                        composite_background(&mut image.rgba, bg);
+                    }
+                    on_frame(k, image.to_png())
+                })
                 .err();
             if failure.is_none() {
                 written += 1;
@@ -274,8 +334,19 @@ mod tests {
 
     #[test]
     fn the_long_side_is_fixed_and_the_aspect_kept() {
-        assert_eq!(size_of([0.0, 0.0, 2.0, 1.0]), (LONG_SIDE, LONG_SIDE / 2));
-        assert_eq!(size_of([0.0, 0.0, 1.0, 4.0]), (LONG_SIDE / 4, LONG_SIDE));
+        assert_eq!(
+            size_of([0.0, 0.0, 2.0, 1.0], LONG_SIDE),
+            (LONG_SIDE, LONG_SIDE / 2)
+        );
+        assert_eq!(
+            size_of([0.0, 0.0, 1.0, 4.0], LONG_SIDE),
+            (LONG_SIDE / 4, LONG_SIDE)
+        );
+        assert_eq!(size_of([0.0, 0.0, 2.0, 1.0], 512), (512, 256));
+        let mut px = [255, 0, 0, 128];
+        composite_background(&mut px, [0, 0, 255, 255]);
+        assert_eq!(px[3], 255);
+        assert!(px[0] > 100 && px[2] > 100);
     }
 
     #[test]

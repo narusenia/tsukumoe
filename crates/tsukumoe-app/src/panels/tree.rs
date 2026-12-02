@@ -474,6 +474,17 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                     name_color,
                 );
                 let mut after = cols.name_x + name_width + 8.0;
+                // Locked against canvas picking: a small padlock after the name.
+                if view.is_locked(&selection) && after + icon_size < right - 20.0 {
+                    let at = Rect::from_center_size(
+                        pos2(after + icon_size / 2.0 - 2.0, rect.center().y),
+                        vec2(icon_size - 3.0, icon_size - 3.0),
+                    );
+                    Icon::Lock
+                        .image(theme.colors.warning, icon_size - 3.0)
+                        .paint_at(ui, at);
+                    after += icon_size + 2.0;
+                }
                 // Bound to parameters: a small link after the name.
                 if row.bound && after + icon_size < right - 20.0 {
                     let at = Rect::from_center_size(
@@ -777,6 +788,19 @@ pub fn row_menu(
             view.touch();
             ui.close();
         }
+    }
+    let locked = view.is_locked(&me);
+    if menu_item_icon(
+        ui,
+        if locked { Icon::Unlock } else { Icon::Lock },
+        &tr(&ctx, if locked { "tree-unlock" } else { "tree-lock" }),
+        None,
+        true,
+    )
+    .clicked()
+    {
+        view.toggle_lock(me.clone());
+        ui.close();
     }
     ui.separator();
     let keyed = |ui: &mut Ui, icon: Option<Icon>, key: &str, shortcut: egui::KeyboardShortcut| {

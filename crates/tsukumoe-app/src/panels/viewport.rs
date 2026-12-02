@@ -302,7 +302,7 @@ impl Viewport {
                 &rs.device,
                 &rs.queue,
                 &list,
-                view.camera.view(fitted),
+                view.camera.unflipped_view(fitted),
                 &target.view,
                 size,
             ) {
@@ -326,7 +326,7 @@ impl Viewport {
                         &rs.device,
                         &rs.queue,
                         &list,
-                        view.camera.view(fitted),
+                        view.camera.unflipped_view(fitted),
                         &focus.view,
                         size,
                         options,
@@ -366,10 +366,11 @@ impl Viewport {
             );
         }
         if let Some(target) = &self.target {
-            ui.painter().image(
+            mesh_overlay::paint_image_flipped(
+                ui.painter(),
                 target.id,
                 rect,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                view.camera.flip_x,
                 egui::Color32::WHITE,
             );
         }
@@ -440,11 +441,14 @@ impl Viewport {
         ) {
             actions.push(action);
         }
-        if let Some(op) = overlay::zoom_bar(ui.ctx(), overlay_rect, view.camera.zoom) {
+        if let Some(op) =
+            overlay::zoom_bar(ui.ctx(), overlay_rect, view.camera.zoom, view.camera.flip_x)
+        {
             match op {
                 overlay::ZoomOp::In => view.camera.zoom_at(1.25, [0.5, 0.5]),
                 overlay::ZoomOp::Out => view.camera.zoom_at(0.8, [0.5, 0.5]),
                 overlay::ZoomOp::Reset => view.camera.reset(),
+                overlay::ZoomOp::Flip => view.camera.flip_x = !view.camera.flip_x,
             }
             view.touch();
         }
@@ -651,10 +655,13 @@ impl Viewport {
                     .camera
                     .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
-            if let Some(name) = mesh_tool::pick_drawn(
+            if let Some(name) = mesh_tool::pick_drawn_all(
                 &scene.frame.draw_list(&scene.model),
                 mapper.to_model([at.x, at.y]),
-            ) {
+            )
+            .into_iter()
+            .find(|n| !view.is_locked(&Selection::Mesh(n.clone())))
+            {
                 let item = Selection::Mesh(name);
                 if !view.is_selected(&item) {
                     view.select_only(item);
@@ -711,10 +718,13 @@ impl Viewport {
                     .camera
                     .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
-            if let Some(name) = mesh_tool::pick_drawn(
+            if let Some(name) = mesh_tool::pick_drawn_all(
                 &scene.frame.draw_list(&scene.model),
                 mapper.to_model([at.x, at.y]),
-            ) {
+            )
+            .into_iter()
+            .find(|n| !view.is_locked(&Selection::Mesh(n.clone())))
+            {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 view.set_hover(ui.ctx(), Selection::Mesh(name));
             }
@@ -737,19 +747,35 @@ impl Viewport {
                 .camera
                 .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
-        let picked = mesh_tool::pick_drawn(
+        let hits: Vec<String> = mesh_tool::pick_drawn_all(
             &scene.frame.draw_list(&scene.model),
             mapper.to_model([p.x, p.y]),
-        );
-        match picked {
-            Some(name) if modifiers.shift => view.toggle_mesh(&name),
-            Some(name) => view.select_only(Selection::Mesh(name)),
-            None if !modifiers.shift => {
+        )
+        .into_iter()
+        .filter(|n| !view.is_locked(&Selection::Mesh(n.clone())))
+        .collect();
+        if hits.is_empty() {
+            if !modifiers.shift {
                 view.selection = None;
                 view.touch();
             }
-            None => {}
+            return;
         }
+        if modifiers.shift {
+            view.toggle_mesh(&hits[0]);
+            return;
+        }
+        // Repeated plain clicks over overlapping meshes cycle through the stack front-to-back.
+        let picked = match &view.selection {
+            Some(Selection::Mesh(cur)) if hits.len() > 1 => {
+                match hits.iter().position(|n| n == cur) {
+                    Some(i) => hits[(i + 1) % hits.len()].clone(),
+                    None => hits[0].clone(),
+                }
+            }
+            _ => hits[0].clone(),
+        };
+        view.select_only(Selection::Mesh(picked));
     }
 
     /// The select tool's lasso: a drag on the viewport draws a curve, and the
@@ -815,7 +841,7 @@ impl Viewport {
             };
             for name in inside {
                 let s = Selection::Mesh(name);
-                if !items.contains(&s) {
+                if !view.is_locked(&s) && !items.contains(&s) {
                     items.push(s);
                 }
             }
@@ -1266,7 +1292,7 @@ impl Viewport {
             .as_ref()
             .filter(|_| self.focus_drawn && self.focus_mesh.as_deref() == tool.mesh())
             .map(|f| f.id);
-        mesh_overlay::veil(&painter, &theme, rect, focus);
+        mesh_overlay::veil(&painter, &theme, rect, focus, view.camera.flip_x);
         let (modifiers, escape, space_down) = ui.input(|i| {
             (
                 i.modifiers,
@@ -1352,7 +1378,12 @@ impl Viewport {
             let empty = mesh_tool::hit_test(positions, indices, &mapper, at) == Hit::Nothing;
             let picked = (empty && !modifiers.shift && !modifiers.command && !tool.pen)
                 .then(|| {
-                    mesh_tool::pick_drawn(&scene.frame.draw_list(&scene.model), mapper.to_model(at))
+                    mesh_tool::pick_drawn_all(
+                        &scene.frame.draw_list(&scene.model),
+                        mapper.to_model(at),
+                    )
+                    .into_iter()
+                    .find(|n| !view.is_locked(&Selection::Mesh(n.clone())))
                 })
                 .flatten();
             match (&mesh, picked) {

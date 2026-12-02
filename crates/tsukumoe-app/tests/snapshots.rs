@@ -133,7 +133,7 @@ fn mesh_overlay_snapshot(mode: Mode, name: &str) {
             });
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             painter.image(scene.id(), rect, uv, egui::Color32::WHITE);
-            mesh_overlay::veil(&painter, &theme, rect, Some(focus.id()));
+            mesh_overlay::veil(&painter, &theme, rect, Some(focus.id()), false);
             mesh_overlay::paint(&painter, &theme, &mapper, &positions, &indices, tool, None);
             overlay::flyout(&ctx, rect, |ui| {
                 mesh_overlay::grid_options(ui, tool);
