@@ -268,6 +268,13 @@ pub enum Command {
     /// Switches a warp deformer between bilinear and bicubic (through the
     /// grid points) interpolation.
     SetWarpBezier { name: String, bezier: bool },
+    /// Changes the grid divisions of a warp deformer, resampling its base points,
+    /// remembered rest grid, and all keyforms onto the new `(rows + 1) * (columns + 1)` grid.
+    SetWarpGridSize {
+        name: String,
+        rows: u32,
+        columns: u32,
+    },
     /// Gives a parameter a new name. Expressions of drivers that read it are
     /// rewritten to the new name; everything else refers to it by id.
     RenameParameter { name: String, new_name: String },
@@ -925,6 +932,66 @@ impl Model {
                 let id = self.resolve::<WarpDeformer>(name)?;
                 self.modify(changes, id, |d| d.bezier = *bezier);
             }
+            Command::SetWarpGridSize {
+                name,
+                rows,
+                columns,
+            } => {
+                let id = self.resolve::<WarpDeformer>(name)?;
+                if *rows == 0 || *columns == 0 || *rows > 64 || *columns > 64 {
+                    return Err(CommandError::Invalid(vec![ModelError::GeometryMismatch {
+                        owner: format!("warp deformer '{name}'"),
+                        field: "rows",
+                    }]));
+                }
+                let resample = |pts: &[Point], old_rows: u32, old_cols: u32, bezier: bool| {
+                    let grid: Vec<[f64; 2]> = pts
+                        .iter()
+                        .map(|&p| [f64::from(p[0]), f64::from(p[1])])
+                        .collect();
+                    let mut out = Vec::with_capacity(((*rows + 1) * (*columns + 1)) as usize);
+                    for r in 0..=*rows {
+                        let v = f64::from(r) / f64::from(*rows);
+                        for c in 0..=*columns {
+                            let u = f64::from(c) / f64::from(*columns);
+                            let p = if bezier {
+                                crate::deformer_space::warp_forward_bezier(
+                                    &grid,
+                                    old_rows as usize,
+                                    old_cols as usize,
+                                    [u, v],
+                                )
+                            } else {
+                                crate::deformer_space::warp_forward(
+                                    &grid,
+                                    old_rows as usize,
+                                    old_cols as usize,
+                                    [u, v],
+                                )
+                            };
+                            out.push([p[0] as f32, p[1] as f32]);
+                        }
+                    }
+                    out
+                };
+                self.modify(changes, id, |d| {
+                    let (old_r, old_c, bezier) = (d.rows, d.columns, d.bezier);
+                    if old_r == *rows && old_c == *columns {
+                        return;
+                    }
+                    d.base_points = resample(&d.base_points, old_r, old_c, bezier);
+                    if let Some(rest) = d.rest_points.as_mut() {
+                        *rest = resample(rest, old_r, old_c, bezier);
+                    }
+                    if let Some(grid) = d.keyforms.as_mut() {
+                        for kf in &mut grid.keyforms {
+                            kf.points = resample(&kf.points, old_r, old_c, bezier);
+                        }
+                    }
+                    d.rows = *rows;
+                    d.columns = *columns;
+                });
+            }
             Command::SetRotationBase { name, base } => {
                 let id = self.resolve::<RotationDeformer>(name)?;
                 self.reject_keyforms::<RotationDeformer>(id, name, |d| d.keyforms.is_some())?;
@@ -1363,6 +1430,11 @@ mod tests {
             Command::SetWarpBezier {
                 name: "Warp".into(),
                 bezier: true,
+            },
+            Command::SetWarpGridSize {
+                name: "Warp".into(),
+                rows: 2,
+                columns: 2,
             },
             Command::SetRotationBase {
                 name: "Rot".into(),

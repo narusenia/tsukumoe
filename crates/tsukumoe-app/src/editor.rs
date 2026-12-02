@@ -2912,6 +2912,18 @@ impl PanelHost for Panels<'_> {
                 if let Some((name, origin)) = requests.move_axis.take() {
                     editor.move_axis(&ctx, &name, origin);
                 }
+                if let Some(name) = requests.fit_warp.take()
+                    && let Some(doc) = editor.doc.as_ref()
+                {
+                    let result =
+                        crate::deformer_ops::fit_warp_to_children(doc.dispatcher.model(), &name);
+                    match result {
+                        Ok((cmd, label)) => {
+                            editor.submit_labeled(&ctx, cmd, Some(label));
+                        }
+                        Err(e) => editor.toasts.push(&ctx, Tone::Error, tr(&ctx, e.key())),
+                    }
+                }
                 if requests.reset {
                     let items = editor.view.selected();
                     editor.reset_deformers(&ctx, &items);

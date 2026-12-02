@@ -460,6 +460,172 @@ pub fn move_axis(model: &Model, name: &str, origin: Point) -> Result<Op, OpError
     Ok(batch(commands, format!("deformer_move_axis: {name}")))
 }
 
+/// Replaces a warp deformer's base control points with `new_points` while
+/// keeping every direct child (meshes, warps, rotations, and all their
+/// keyforms) in the exact same drawing-space position (Live2D Ctrl+drag).
+pub fn reshape_warp_keeping_children(
+    model: &Model,
+    name: &str,
+    new_points: Vec<Point>,
+) -> Result<Op, OpError> {
+    let id = model
+        .warps()
+        .find(name)
+        .ok_or_else(|| OpError::Missing(name.to_owned()))?;
+    let warp = model.warps().get(id).expect("found above");
+    if warp.keyforms.is_some() {
+        return Err(OpError::HasKeyforms(name.to_owned()));
+    }
+    let expected = ((warp.rows + 1) * (warp.columns + 1)) as usize;
+    if new_points.len() != expected {
+        return Err(OpError::Flat);
+    }
+    let me = DeformerRef::Warp(id);
+    let old = Space::of(model, Some(me))?;
+    let up = Space::of(model, warp.parent)?;
+    let new = Space::Warp {
+        grid: new_points
+            .iter()
+            .map(|&p| up.to_world([f64::from(p[0]), f64::from(p[1])]))
+            .collect(),
+        rows: warp.rows as usize,
+        columns: warp.columns as usize,
+        bezier: warp.bezier,
+    };
+    let keep = |points: &[Point]| -> Result<Vec<Point>, OpError> {
+        points
+            .iter()
+            .map(|&p| Ok(new.point_from_world(old.point_to_world(p))?))
+            .collect()
+    };
+    let mut commands = vec![
+        Command::SetWarpBasePoints {
+            name: name.to_owned(),
+            points: new_points,
+        },
+        Command::ClearWarpRestPoints {
+            name: name.to_owned(),
+        },
+    ];
+    for (_, mesh, m) in model
+        .meshes()
+        .iter()
+        .filter(|(_, _, m)| m.parent == Some(me))
+    {
+        commands.extend(mesh_shape_commands(model, mesh, m, &keep)?);
+    }
+    for (_, child, d) in model
+        .warps()
+        .iter()
+        .filter(|(_, _, d)| d.parent == Some(me))
+    {
+        commands.extend(warp_shape_commands(model, child, d, &keep)?);
+        commands.push(Command::ClearWarpRestPoints {
+            name: child.to_owned(),
+        });
+    }
+    for (_, child, d) in model
+        .rotations()
+        .iter()
+        .filter(|(_, _, d)| d.parent == Some(me))
+    {
+        let convert = |kf: &RotationKeyform| convert_rotation(&old, &new, kf);
+        commands.extend(rotation_shape_commands(model, child, d, &convert)?);
+    }
+    Ok(batch(commands, format!("deformer_reshape_warp: {name}")))
+}
+
+/// Counts how many child points (mesh vertices and child deformer points) of
+/// warp deformer `name` lie outside its unit `[0, 1] x [0, 1]` domain.
+pub fn children_out_of_bounds(model: &Model, name: &str) -> usize {
+    let Some(id) = model.warps().find(name) else {
+        return 0;
+    };
+    let me = Some(DeformerRef::Warp(id));
+    let outside =
+        |p: &[f32; 2]| p[0] < -1e-4 || p[0] > 1.0 + 1e-4 || p[1] < -1e-4 || p[1] > 1.0 + 1e-4;
+    let mut count = 0usize;
+    for (_, _, m) in model.meshes().iter().filter(|(_, _, m)| m.parent == me) {
+        count += m.positions.iter().filter(|p| outside(p)).count();
+    }
+    for (_, _, w) in model.warps().iter().filter(|(_, _, w)| w.parent == me) {
+        count += w.base_points.iter().filter(|p| outside(p)).count();
+    }
+    for (_, _, r) in model.rotations().iter().filter(|(_, _, r)| r.parent == me) {
+        if outside(&r.base.origin) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Reshapes a warp deformer to a regular grid tightly enclosing all of its
+/// direct children (with 5% margin) while keeping them in place.
+pub fn fit_warp_to_children(model: &Model, name: &str) -> Result<Op, OpError> {
+    let id = model
+        .warps()
+        .find(name)
+        .ok_or_else(|| OpError::Missing(name.to_owned()))?;
+    let warp = model.warps().get(id).expect("found above");
+    if warp.keyforms.is_some() {
+        return Err(OpError::HasKeyforms(name.to_owned()));
+    }
+    let me = DeformerRef::Warp(id);
+    let old = Space::of(model, Some(me))?;
+    let up = Space::of(model, warp.parent)?;
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut include = |p: Point| -> Result<(), OpError> {
+        let w = old.point_to_world(p);
+        let in_up = up.point_from_world(w)?;
+        b[0] = b[0].min(in_up[0]);
+        b[1] = b[1].min(in_up[1]);
+        b[2] = b[2].max(in_up[0]);
+        b[3] = b[3].max(in_up[1]);
+        Ok(())
+    };
+    for (_, _, m) in model
+        .meshes()
+        .iter()
+        .filter(|(_, _, m)| m.parent == Some(me))
+    {
+        for &p in &m.positions {
+            include(p)?;
+        }
+    }
+    for (_, _, w) in model
+        .warps()
+        .iter()
+        .filter(|(_, _, w)| w.parent == Some(me))
+    {
+        for &p in &w.base_points {
+            include(p)?;
+        }
+    }
+    for (_, _, r) in model
+        .rotations()
+        .iter()
+        .filter(|(_, _, r)| r.parent == Some(me))
+    {
+        include(r.base.origin)?;
+    }
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    if !(w > 0.0 && h > 0.0) {
+        return Err(OpError::Flat);
+    }
+    let margin = 0.05;
+    let points = regular_grid(
+        [
+            b[0] - w * margin,
+            b[1] - h * margin,
+            b[2] + w * margin,
+            b[3] + h * margin,
+        ],
+        warp.rows,
+        warp.columns,
+    );
+    reshape_warp_keeping_children(model, name, points)
+}
+
 /// What the scene shows while the commands of a drag are not yet committed:
 /// each shape-setting command as a preview, so the picture is the committed one.
 pub fn previews_of(command: &Command) -> Vec<crate::scene::Preview> {
@@ -624,6 +790,7 @@ pub fn create_warp(
             .collect(),
         rows: rows as usize,
         columns: columns as usize,
+        bezier: false,
     };
     let mut commands = vec![Command::AddWarpDeformer {
         name: name.clone(),

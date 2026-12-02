@@ -307,6 +307,8 @@ pub struct Requests {
     pub move_axis: Option<(String, [f32; 2])>,
     /// The opacity of a deformer's keyform was edited: the deformer and the value.
     pub opacity: Option<(String, f32)>,
+    /// The "Fit to children" button of a warp deformer was pressed.
+    pub fit_warp: Option<String>,
 }
 
 /// [`show`], also telling in `requests` what needs the editor: the reset
@@ -658,11 +660,46 @@ fn show_at_inner(
                     }
                 });
             }
-            // The grid size is fixed; a different one means making a new warp.
-            hint(
-                ui,
-                format!("{}: {} x {}", tr(&ctx, "inspector-grid"), w.rows, w.columns),
-            );
+            form_row(ui, &tr(&ctx, "inspector-grid"), |ui| {
+                let mut rows = w.rows;
+                let mut cols = w.columns;
+                let r = ui
+                    .add(egui::DragValue::new(&mut rows).range(1..=32))
+                    .accessible_name(tr(&ctx, "deformer-warp-rows"));
+                ui.label("\u{d7}");
+                let c = ui
+                    .add(egui::DragValue::new(&mut cols).range(1..=32))
+                    .accessible_name(tr(&ctx, "deformer-warp-columns"));
+                if (r.changed() || c.changed()) && (rows != w.rows || cols != w.columns) {
+                    command = Some(Command::SetWarpGridSize {
+                        name: name.clone(),
+                        rows,
+                        columns: cols,
+                    });
+                }
+            });
+            let oob = crate::deformer_ops::children_out_of_bounds(model, name);
+            if oob > 0 {
+                tsukumoe_ui::badge(
+                    ui,
+                    &tsukumoe_ui::tr_args(
+                        &ctx,
+                        "inspector-warp-oob",
+                        &[("count", tsukumoe_ui::Arg::from(oob))],
+                    ),
+                    tsukumoe_ui::Tone::Warning,
+                );
+            }
+            if w.keyforms.is_none()
+                && tsukumoe_ui::button(
+                    ui,
+                    &tr(&ctx, "inspector-warp-fit"),
+                    tsukumoe_ui::Variant::Secondary,
+                )
+                .clicked()
+            {
+                requests.fit_warp = Some(name.clone());
+            }
             let mut bezier = w.bezier;
             if checkbox(ui, &mut bezier, &tr(&ctx, "inspector-bezier")).changed() {
                 command = Some(Command::SetWarpBezier {
@@ -1095,10 +1132,12 @@ mod tests {
         };
         assert_eq!(name, "R");
         assert!(base.reflect_x && base.angle_degrees == 10.0 && base.origin == [1.0, 2.0]);
-        // The warp shows its size, read only.
+        // The warp shows editable grid division controls and the fit button.
         h.state_mut().1 = Selection::Warp("W".into());
         h.run();
-        h.get_by_label("Grid rows x columns: 1 x 1");
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Warp rows");
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Warp columns");
+        h.get_by_label("Fit to children");
     }
 
     #[test]

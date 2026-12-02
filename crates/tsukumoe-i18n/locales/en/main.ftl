@@ -774,3 +774,5 @@ autosave-recover-title = Recover autosave
 autosave-recover-body = A newer autosave was found for "{ $name }". Recover it?
 autosave-recover = Recover
 autosave-discard = Open original
+inspector-warp-fit = Fit to children
+inspector-warp-oob = { $count } child points outside warp

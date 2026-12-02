@@ -406,6 +406,22 @@ grid points) interpolation.
 {"type":"set_warp_bezier","name":"FaceWarp","bezier":true}
 ```
 
+### `set_warp_grid_size`
+
+Changes the grid divisions of a warp deformer, resampling its base points,
+remembered rest grid, and all keyforms onto the new `(rows + 1) * (columns + 1)` grid.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `columns` | integer | yes |  |
+| `name` | string | yes |  |
+| `rows` | integer | yes |  |
+| `type` | `"set_warp_grid_size"` | no |  |
+
+```json
+{"type":"set_warp_grid_size","name":"FaceWarp","rows":3,"columns":3}
+```
+
 ### `rename_parameter`
 
 Gives a parameter a new name. Expressions of drivers that read it are

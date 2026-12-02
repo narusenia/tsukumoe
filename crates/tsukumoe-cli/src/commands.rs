@@ -322,6 +322,11 @@ pub fn examples() -> Vec<Command> {
             name: "FaceWarp".into(),
             bezier: true,
         },
+        Command::SetWarpGridSize {
+            name: "FaceWarp".into(),
+            rows: 3,
+            columns: 3,
+        },
         Command::SetParameterRepeat {
             name: "ParamAngleX".into(),
             repeat: true,
@@ -743,6 +748,7 @@ pub fn tag(command: &Command) -> &'static str {
         Command::SetWarpBasePoints { .. } => "set_warp_base_points",
         Command::ClearWarpRestPoints { .. } => "clear_warp_rest_points",
         Command::SetWarpBezier { .. } => "set_warp_bezier",
+        Command::SetWarpGridSize { .. } => "set_warp_grid_size",
         Command::RenameParameter { .. } => "rename_parameter",
         Command::SetParameterRepeat { .. } => "set_parameter_repeat",
         Command::SetParameterGroup { .. } => "set_parameter_group",

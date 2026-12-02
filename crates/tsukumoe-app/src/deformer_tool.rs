@@ -63,6 +63,8 @@ pub enum Shape {
         points: Vec<Point>,
         rows: u32,
         columns: u32,
+        /// Whether Catmull-Rom bicubic smoothing is enabled on this warp.
+        bezier: bool,
         /// The parent's child space.
         parent: Space,
     },
@@ -105,6 +107,7 @@ impl Shape {
                 points: crate::keyed::warp_stored(model, name, at)?,
                 rows: w.rows,
                 columns: w.columns,
+                bezier: w.bezier,
                 parent: Space::of_at(model, w.parent, at).ok()?,
             });
         }
@@ -632,8 +635,9 @@ impl DeformerTool {
         }
     }
 
-    /// While the origin of a rotation is dragged and the whole is not moved,
-    /// the commands a release would send (the axis and the corrected children).
+    /// While the origin of a rotation is dragged (without `whole`), or warp
+    /// control points are dragged with `whole` (`Ctrl/Cmd`), returns the
+    /// commands that edit the deformer while keeping its children in place.
     pub fn axis_drag(
         &self,
         name: &str,
@@ -641,28 +645,44 @@ impl DeformerTool {
         m: &Mapper,
         model: &Model,
     ) -> Option<Result<Op, OpError>> {
-        let Some(Gesture::Move {
-            grab: Grab::Handle(Handle::Origin),
-            from,
-            to,
-        }) = self.gesture
-        else {
+        let Some(Gesture::Move { grab, from, to }) = self.gesture else {
             return None;
         };
-        if self.whole || from == to {
+        if from == to {
             return None;
         }
-        let Shape::Rotation { base, .. } = shape.dragged(
-            Grab::Handle(Handle::Origin),
-            &self.points,
-            m.to_model(from),
-            m.to_model(to),
-            None,
-        )?
-        else {
-            return None;
-        };
-        Some(crate::deformer_ops::move_axis(model, name, base.origin))
+        match (grab, shape) {
+            (Grab::Handle(Handle::Origin), Shape::Rotation { .. }) if !self.whole => {
+                let Shape::Rotation { base, .. } = shape.dragged(
+                    Grab::Handle(Handle::Origin),
+                    &self.points,
+                    m.to_model(from),
+                    m.to_model(to),
+                    None,
+                )?
+                else {
+                    return None;
+                };
+                Some(crate::deformer_ops::move_axis(model, name, base.origin))
+            }
+            (Grab::Points, Shape::Warp { .. }) if self.whole => {
+                let weights = self.weights(shape, grab, m);
+                let Shape::Warp { points, .. } = shape.dragged(
+                    Grab::Points,
+                    &self.points,
+                    m.to_model(from),
+                    m.to_model(to),
+                    weights.as_deref(),
+                )?
+                else {
+                    return None;
+                };
+                Some(crate::deformer_ops::reshape_warp_keeping_children(
+                    model, name, points,
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// [`Self::release`] that knows the model: dragging a rotation's origin
@@ -959,6 +979,7 @@ mod tests {
                 points: sent,
                 rows: 2,
                 columns: 2,
+                bezier: false,
                 parent: Space::Drawing
             },
             live

@@ -22,10 +22,48 @@ fn screen(m: &Mapper, p: [f32; 2]) -> Pos2 {
     pos2(s[0], s[1])
 }
 
-/// The lines of a warp grid: every row and every column.
-fn grid_lines(points: &[Pos2], rows: u32, columns: u32) -> Vec<[Pos2; 2]> {
+/// The lines of a warp grid: every row and every column, subdivided along the
+/// Catmull-Rom curve when `bezier` is enabled so curved deformations read clearly.
+fn grid_lines(points: &[Pos2], rows: u32, columns: u32, bezier: bool) -> Vec<[Pos2; 2]> {
     let at = |r: u32, c: u32| points.get((r * (columns + 1) + c) as usize).copied();
     let mut lines = Vec::new();
+    if bezier && rows > 0 && columns > 0 && points.len() >= ((rows + 1) * (columns + 1)) as usize {
+        const STEPS: usize = 6;
+        let grid: Vec<[f64; 2]> = points
+            .iter()
+            .map(|p| [f64::from(p.x), f64::from(p.y)])
+            .collect();
+        let eval = |u: f64, v: f64| {
+            let p = tsukumoe_core::deformer_space::warp_forward_bezier(
+                &grid,
+                rows as usize,
+                columns as usize,
+                [u, v],
+            );
+            pos2(p[0] as f32, p[1] as f32)
+        };
+        for r in 0..=rows {
+            let v = f64::from(r) / f64::from(rows);
+            let total = columns as usize * STEPS;
+            let mut prev = eval(0.0, v);
+            for s in 1..=total {
+                let next = eval(s as f64 / total as f64, v);
+                lines.push([prev, next]);
+                prev = next;
+            }
+        }
+        for c in 0..=columns {
+            let u = f64::from(c) / f64::from(columns);
+            let total = rows as usize * STEPS;
+            let mut prev = eval(u, 0.0);
+            for s in 1..=total {
+                let next = eval(u, s as f64 / total as f64);
+                lines.push([prev, next]);
+                prev = next;
+            }
+        }
+        return lines;
+    }
     for r in 0..=rows {
         for c in 0..columns {
             if let (Some(a), Some(b)) = (at(r, c), at(r, c + 1)) {
@@ -53,10 +91,15 @@ fn paint_related(painter: &Painter, theme: &Theme, m: &Mapper, role: Role, shape
     }
     .gamma_multiply(0.75);
     match shape {
-        Shape::Warp { rows, columns, .. } => {
+        Shape::Warp {
+            rows,
+            columns,
+            bezier,
+            ..
+        } => {
             let points: Vec<Pos2> = shape.world_points().iter().map(|&p| screen(m, p)).collect();
             painter.extend(
-                grid_lines(&points, *rows, *columns)
+                grid_lines(&points, *rows, *columns, *bezier)
                     .into_iter()
                     .map(|l| Draw::line_segment(l, Stroke::new(1.0, color))),
             );
@@ -93,10 +136,15 @@ pub fn paint(
         paint_related(painter, theme, m, *role, other);
     }
     match shape {
-        Shape::Warp { rows, columns, .. } => {
+        Shape::Warp {
+            rows,
+            columns,
+            bezier,
+            ..
+        } => {
             let points: Vec<Pos2> = shape.world_points().iter().map(|&p| screen(m, p)).collect();
             painter.extend(
-                grid_lines(&points, *rows, *columns)
+                grid_lines(&points, *rows, *columns, *bezier)
                     .into_iter()
                     .map(|l| Draw::line_segment(l, Stroke::new(1.5, c.accent))),
             );

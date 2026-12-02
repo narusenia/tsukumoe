@@ -770,3 +770,5 @@ autosave-recover-title = 自動保存の復元
 autosave-recover-body = 「{ $name }」の新しい自動保存が見つかりました。復元しますか？
 autosave-recover = 復元
 autosave-discard = 元のファイルを開く
+inspector-warp-fit = 子要素にフィット
+inspector-warp-oob = ワープ外の子頂点: { $count }
