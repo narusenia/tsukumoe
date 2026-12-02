@@ -755,7 +755,14 @@ fn link_row(
         }
         let theme = tsukumoe_ui::Theme::get(ui.ctx());
         let painter = ui.painter_at(rect);
-        let dotted = egui::Stroke::new(1.0, theme.colors.border);
+        painter.rect(
+            rect,
+            theme.metrics.radius,
+            theme.colors.surface,
+            egui::Stroke::new(1.0, theme.colors.border_strong),
+            egui::StrokeKind::Inside,
+        );
+        let dotted = egui::Stroke::new(1.0, theme.colors.border_strong.gamma_multiply(0.75));
         for &x in &xkeys {
             painter.line_segment([to_screen(x, pb.max), to_screen(x, pb.min)], dotted);
         }

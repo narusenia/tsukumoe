@@ -46,12 +46,14 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, variant: Variant) -
 fn fill_and_text(t: &Theme, variant: Variant, enabled: bool, r: &Response) -> (Color32, Color32) {
     let c = &t.colors;
     if !enabled {
+        // egui already applies `disabled_alpha` (~0.5) over disabled scopes, so
+        // keep a legible base color here instead of double-dimming to black.
         let bg = if variant == Variant::Ghost {
             Color32::TRANSPARENT
         } else {
             c.control
         };
-        return (bg, c.disabled);
+        return (bg, c.text_muted);
     }
     let (hover, down) = (r.hovered(), r.is_pointer_button_down_on());
     let solid = |base: Color32| {
@@ -134,12 +136,17 @@ fn action(
     let painter = ui.painter();
     painter.rect_filled(rect, radius, bg);
     // The resting fill of a secondary button is close to its surface; the
-    // outline is what makes it read as a button.
-    if variant == Variant::Secondary && enabled {
+    // outline is what makes it read as a button (keep a softer outline when disabled).
+    if variant == Variant::Secondary {
+        let stroke_color = if enabled {
+            t.colors.border_strong
+        } else {
+            t.colors.border
+        };
         painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0, t.colors.border_strong),
+            Stroke::new(1.0, stroke_color),
             StrokeKind::Inside,
         );
     }

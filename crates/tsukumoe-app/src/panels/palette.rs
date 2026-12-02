@@ -388,7 +388,8 @@ impl Palette {
             });
         }
         if let Some(e) = &self.error {
-            hint(ui, e.clone());
+            let color = tsukumoe_ui::Theme::get(&ctx).colors.error;
+            ui.label(egui::RichText::new(e).color(color));
         }
         ui.add_space(4.0);
         if button(ui, &tr(&ctx, "palette-run"), Variant::Primary).clicked() {

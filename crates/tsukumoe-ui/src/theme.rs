@@ -173,20 +173,20 @@ impl Theme {
             density: Density::Compact,
             metrics: Metrics::new(Density::Compact),
             colors: Colors {
-                background: rgb(0x0e0e0e),
-                surface: rgb(0x151515),
-                surface_raised: rgb(0x1c1c1c),
-                border: rgb(0x2e2e2e),
-                border_strong: rgb(0x484848),
-                text: rgb(0xe8e8e8),
-                text_muted: rgb(0x9a9a9a),
-                accent: rgb(0x7a88f0),
-                accent_text: rgb(0x0e0e0e),
-                control: rgb(0x2a2a2a),
-                control_hover: rgb(0x353535),
-                control_active: rgb(0x404040),
-                disabled: rgb(0x5e5e5e),
-                error: rgb(0xf0616d),
+                background: rgb(0x0f1013),
+                surface: rgb(0x15171c),
+                surface_raised: rgb(0x191c22),
+                border: rgb(0x323742),
+                border_strong: rgb(0x495060),
+                text: rgb(0xeef1f6),
+                text_muted: rgb(0x9fa7b7),
+                accent: rgb(0x5568f0),
+                accent_text: rgb(0xffffff),
+                control: rgb(0x242831),
+                control_hover: rgb(0x262a33),
+                control_active: rgb(0x282c35),
+                disabled: rgb(0x7c8494),
+                error: rgb(0xf56e79),
                 warning: rgb(0xe5a946),
                 success: rgb(0x4cc38a),
             },
@@ -446,6 +446,17 @@ impl Preferences {
                 set_density(ctx, self.density);
                 set_mode(ctx, self.mode);
             }
+        }
+    }
+
+    /// Re-applies [`Mode::System`] when the OS appearance changes at runtime.
+    pub fn sync_system(&self, ctx: &Context) {
+        if self.theme.is_some() || self.mode != Mode::System {
+            return;
+        }
+        let want_dark = ctx.system_theme() != Some(egui::Theme::Light);
+        if Theme::get(ctx).dark != want_dark {
+            set_mode(ctx, Mode::System);
         }
     }
 }

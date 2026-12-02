@@ -630,22 +630,23 @@ impl Editor {
                     }
                 }
             });
+        let colors = tsukumoe_ui::Theme::get(ctx).colors;
         for (a, b) in self.keymap.conflicts() {
             let name = |id: &str| t(&actions::label_key(id));
-            hint(
-                ui,
-                tr_args(
+            ui.label(
+                egui::RichText::new(tr_args(
                     ctx,
                     "keymap-conflict",
                     &[
                         ("a", Arg::from(name(&a).as_str())),
                         ("b", Arg::from(name(&b).as_str())),
                     ],
-                ),
+                ))
+                .color(colors.warning),
             );
         }
         if let Some(e) = error.as_ref() {
-            hint(ui, e.clone());
+            ui.label(egui::RichText::new(e).color(colors.error));
         }
         if button(ui, &t("keymap-reset"), Variant::Secondary).clicked() {
             self.keymap = actions::cubism_compatible();

@@ -1801,6 +1801,7 @@ impl Editor {
     /// `rs` is the wgpu state for the viewport; without it the viewport says so.
     pub fn ui(&mut self, ui: &mut Ui, rs: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
+        self.prefs.sync_system(&ctx);
         if (self.viewport_stale || self.doc.is_none())
             && let Some(mut vp) = self.viewport.take()
             && let Some(rs) = rs

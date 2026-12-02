@@ -41,10 +41,22 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
         (_, false, true) => c.control_active,
         _ => c.control_hover,
     };
-    let thumb = if enabled { c.accent_text } else { c.disabled };
+    let thumb = match (enabled, *on) {
+        (false, _) => c.text_muted,
+        (true, true) => c.accent_text,
+        (true, false) => c.text,
+    };
     let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
     let painter = ui.painter();
     painter.rect_filled(rect, height / 2.0, track);
+    if !*on {
+        painter.rect_stroke(
+            rect,
+            height / 2.0,
+            Stroke::new(1.0, if enabled { c.border_strong } else { c.border }),
+            StrokeKind::Inside,
+        );
+    }
     let radius = height / 2.0 - 2.0;
     let x = egui::lerp(
         (rect.left() + height / 2.0)..=(rect.right() - height / 2.0),
