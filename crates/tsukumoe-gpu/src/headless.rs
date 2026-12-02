@@ -94,6 +94,14 @@ struct FrameTarget {
     view: wgpu::TextureView,
 }
 
+struct ReadbackTarget {
+    size: (u32, u32),
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    buffer: wgpu::Buffer,
+    row: u32,
+}
+
 /// A renderer that owns its device and reads images back. A software adapter
 /// is preferred, so the output does not depend on the machine's GPU.
 pub struct Headless {
@@ -102,6 +110,7 @@ pub struct Headless {
     renderer: Renderer,
     adapter: String,
     frame: Option<FrameTarget>,
+    readback: Option<ReadbackTarget>,
 }
 
 impl Headless {
@@ -137,6 +146,7 @@ impl Headless {
             renderer,
             adapter: format!("{} ({:?})", info.name, info.backend),
             frame: None,
+            readback: None,
         })
     }
 
@@ -157,6 +167,9 @@ impl Headless {
         width: u32,
         height: u32,
     ) -> Result<(), Error> {
+        if width == 0 || height == 0 {
+            return Err(Error::BadTarget);
+        }
         if self
             .frame
             .as_ref()
@@ -248,26 +261,59 @@ impl Headless {
         height: u32,
         only: Option<u32>,
     ) -> Result<Image, Error> {
-        let target = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: OUTPUT_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        if width == 0 || height == 0 {
+            return Err(Error::BadTarget);
+        }
+        let unpadded_row = width.checked_mul(4).ok_or(Error::BadTarget)?;
+        let row = unpadded_row
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or(Error::BadTarget)?;
+        let total_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(Error::BadTarget)?;
+
+        if self
+            .readback
+            .as_ref()
+            .is_none_or(|r| r.size != (width, height))
+        {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: OUTPUT_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: u64::from(row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.readback = Some(ReadbackTarget {
+                size: (width, height),
+                texture,
+                view,
+                buffer,
+                row,
+            });
+        }
+        let rb = self.readback.as_ref().expect("readback target made above");
         self.renderer.render_to_view_with(
             &self.device,
             &self.queue,
             list,
             view,
-            &target.create_view(&Default::default()),
+            &rb.view,
             (width, height),
             DrawOptions {
                 only,
@@ -275,21 +321,14 @@ impl Headless {
             },
         )?;
 
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
+            rb.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
+                buffer: &rb.buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(row),
+                    bytes_per_row: Some(rb.row),
                     rows_per_image: Some(height),
                 },
             },
@@ -300,18 +339,29 @@ impl Headless {
             },
         );
         self.queue.submit([encoder.finish()]);
-        buffer.map_async(wgpu::MapMode::Read, .., |r| r.expect("map readback buffer"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        rb.buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| Error::Gpu(e.to_string()))?;
-        let mapped = buffer
-            .get_mapped_range(..)
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in 0..height as usize {
-            let start = y * row as usize;
-            rgba.extend_from_slice(&mapped[start..start + width as usize * 4]);
-        }
+        rx.recv()
+            .map_err(|e| Error::Gpu(format!("readback channel closed: {e}")))?
+            .map_err(|e| Error::Gpu(format!("map readback buffer: {e}")))?;
+        let rgba = {
+            let mapped = rb
+                .buffer
+                .get_mapped_range(..)
+                .map_err(|e| Error::Gpu(e.to_string()))?;
+            let mut rgba = Vec::with_capacity(total_bytes);
+            for y in 0..height as usize {
+                let start = y * rb.row as usize;
+                rgba.extend_from_slice(&mapped[start..start + unpadded_row as usize]);
+            }
+            rgba
+        };
+        rb.buffer.unmap();
         Ok(Image {
             width,
             height,

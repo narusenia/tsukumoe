@@ -60,8 +60,14 @@ impl Scratch {
         }
     }
 
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) -> &wgpu::Buffer {
+    fn write(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[u8],
+    ) -> (&wgpu::Buffer, bool) {
         let len = data.len() as u64;
+        let mut reallocated = false;
         if self.buffer.as_ref().is_none_or(|b| b.size() < len) {
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -70,6 +76,7 @@ impl Scratch {
                 mapped_at_creation: false,
             }));
             self.held.as_mut().map(Vec::clear);
+            reallocated = true;
         }
         let buffer = self.buffer.as_ref().expect("buffer made above");
         match &mut self.held {
@@ -79,10 +86,12 @@ impl Scratch {
                     held.clear();
                     held.extend_from_slice(data);
                 }
-                queue.write_buffer(buffer, 0, data);
+                if !data.is_empty() {
+                    queue.write_buffer(buffer, 0, data);
+                }
             }
         }
-        buffer
+        (buffer, reallocated)
     }
 }
 
@@ -131,8 +140,9 @@ impl Default for DrawOptions {
     }
 }
 
-/// Draws a draw list into any `Rgba8Unorm` texture of a device the caller owns.
+/// Draws a draw list into any target texture matching its configured format.
 pub struct Renderer {
+    format: wgpu::TextureFormat,
     pipelines: Pipelines,
     params_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -144,10 +154,20 @@ pub struct Renderer {
     uvs: Scratch,
     indices: Scratch,
     uniforms: Scratch,
+    /// Cached bind group for `self.uniforms`; rebuilt only when the buffer grows.
+    params_bind: Option<wgpu::BindGroup>,
+    /// Reusable CPU staging buffer for per-drawable uniform slots.
+    uniform_staging: Vec<u8>,
 }
 
 impl Renderer {
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::new_with_format(device, OUTPUT_FORMAT)
+    }
+
+    /// Creates a renderer whose main pipelines target `format` (such as
+    /// `Rgba8Unorm` or `Bgra8Unorm`).
+    pub fn new_with_format(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let uniform = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -275,8 +295,7 @@ impl Renderer {
             operation: wgpu::BlendOperation::Max,
         };
         let pipelines = Pipelines {
-            main: blends
-                .map(|b| [false, true].map(|d| make(&main_layout, "fs", OUTPUT_FORMAT, b, d))),
+            main: blends.map(|b| [false, true].map(|d| make(&main_layout, "fs", format, b, d))),
             mask: [false, true].map(|d| {
                 make(
                     &mask_pipeline_layout,
@@ -293,6 +312,7 @@ impl Renderer {
             ..Default::default()
         });
         Self {
+            format,
             pipelines,
             params_layout,
             texture_layout,
@@ -304,7 +324,14 @@ impl Renderer {
             uvs: Scratch::new(wgpu::BufferUsages::VERTEX, true),
             indices: Scratch::new(wgpu::BufferUsages::INDEX, true),
             uniforms: Scratch::new(wgpu::BufferUsages::UNIFORM, false),
+            params_bind: None,
+            uniform_staging: Vec::new(),
         }
+    }
+
+    /// The color attachment format this renderer's main pipelines target.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
     }
 
     /// Replaces the registered textures; a drawable's `texture` indexes this
@@ -317,8 +344,10 @@ impl Renderer {
     ) -> Result<(), Error> {
         let mut bound = Vec::with_capacity(textures.len());
         for t in textures {
-            let len = t.width as usize * t.height as usize * 4;
-            if t.rgba.len() != len || t.width == 0 || t.height == 0 {
+            let expected = (t.width as usize)
+                .checked_mul(t.height as usize)
+                .and_then(|n| n.checked_mul(4));
+            if expected != Some(t.rgba.len()) || t.width == 0 || t.height == 0 {
                 return Err(Error::BadTexture {
                     width: t.width,
                     height: t.height,
@@ -381,7 +410,7 @@ impl Renderer {
         view: [f32; 4],
         target: &wgpu::Texture,
     ) -> Result<(), Error> {
-        if target.format() != OUTPUT_FORMAT
+        if target.format() != self.format
             || !target
                 .usage()
                 .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
@@ -435,48 +464,76 @@ impl Renderer {
         size: (u32, u32),
         options: DrawOptions,
     ) -> Result<(), Error> {
+        if size.0 == 0 || size.1 == 0 {
+            return Err(Error::BadTarget);
+        }
+        let span_x = view[2] - view[0];
+        let span_y = view[3] - view[1];
+        if !view.iter().all(|v| v.is_finite())
+            || !span_x.is_finite()
+            || !span_y.is_finite()
+            || span_x.abs() < f32::MIN_POSITIVE
+            || span_y.abs() < f32::MIN_POSITIVE
+        {
+            return Err(Error::BadTarget);
+        }
         let single;
         let order: &[u32] = match options.only {
             Some(mesh) => {
+                if (mesh as usize) >= list.len() {
+                    return Err(Error::BadTarget);
+                }
                 single = [mesh];
                 &single
             }
             None => list.order(),
         };
-        // Check every texture first so a failure leaves the target alone.
+        let drawn = |mesh: u32| {
+            let d = list.drawable(mesh as usize);
+            d.opacity > 0.0 && !d.indices.is_empty()
+        };
+        // Check every texture (including mask meshes) up front so a failure
+        // leaves the target untouched. Skipped drawables do not require one.
         for &m in order {
+            if !drawn(m) {
+                continue;
+            }
             let d = list.drawable(m as usize);
             if self.textures.get(d.texture as usize).is_none() {
                 return Err(Error::MissingTexture(d.texture));
             }
+            for &mask_mesh in d.masks {
+                let md = list.drawable(mask_mesh as usize);
+                if !md.indices.is_empty() && self.textures.get(md.texture as usize).is_none() {
+                    return Err(Error::MissingTexture(md.texture));
+                }
+            }
         }
         self.ensure_mask(device, size);
 
-        let positions = self
-            .positions
-            .write(device, queue, bytemuck::cast_slice(list.positions()));
-        let uvs = self
+        let (positions, _) =
+            self.positions
+                .write(device, queue, bytemuck::cast_slice(list.positions()));
+        let (uvs, _) = self
             .uvs
             .write(device, queue, bytemuck::cast_slice(list.uvs()));
-        let indices = self
+        let (indices, _) = self
             .indices
             .write(device, queue, bytemuck::cast_slice(list.indices()));
-        let view_params = [
-            view[0],
-            view[1],
-            1.0 / (view[2] - view[0]),
-            1.0 / (view[3] - view[1]),
-        ];
+        let view_params = [view[0], view[1], 1.0 / span_x, 1.0 / span_y];
         // Every drawable's parameters go into one buffer, a slot each at a
         // dynamic offset, rather than a buffer and a bind group each. Slot 0
         // is for the mask passes.
         let slot = |n: usize| (n * UNIFORM_STRIDE) as u32;
-        let mut uniforms = vec![0u8; UNIFORM_STRIDE * (order.len() + 1)];
-        let mut put = |n: usize, p: Params| {
-            uniforms[n * UNIFORM_STRIDE..][..size_of::<Params>()]
+        let uniform_bytes = UNIFORM_STRIDE * (order.len() + 1);
+        self.uniform_staging.clear();
+        self.uniform_staging.resize(uniform_bytes, 0);
+        let put = |staging: &mut [u8], n: usize, p: Params| {
+            staging[n * UNIFORM_STRIDE..][..size_of::<Params>()]
                 .copy_from_slice(bytemuck::bytes_of(&p));
         };
         put(
+            &mut self.uniform_staging,
             0,
             Params {
                 view: view_params,
@@ -493,6 +550,7 @@ impl Renderer {
                 continue;
             }
             put(
+                &mut self.uniform_staging,
                 i + 1,
                 Params {
                     view: view_params,
@@ -513,19 +571,23 @@ impl Renderer {
                 },
             );
         }
-        let uniform_buffer = self.uniforms.write(device, queue, &uniforms);
-        let params = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.params_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: uniform_buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(size_of::<Params>() as u64),
-                }),
-            }],
-        });
+        let (uniform_buffer, uniform_reallocated) =
+            self.uniforms.write(device, queue, &self.uniform_staging);
+        if uniform_reallocated || self.params_bind.is_none() {
+            self.params_bind = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.params_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: uniform_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(size_of::<Params>() as u64),
+                    }),
+                }],
+            }));
+        }
+        let params = self.params_bind.as_ref().expect("params bind group cached");
         let mask = self.mask.as_ref().expect("mask ensured above");
 
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -564,7 +626,7 @@ impl Renderer {
                 pass.set_pipeline(pipeline);
                 bound.pipeline = key(pipeline);
             }
-            pass.set_bind_group(0, Some(&params), &[offset]);
+            pass.set_bind_group(0, Some(params), &[offset]);
             if bound.texture != key(groups[0]) {
                 pass.set_bind_group(1, Some(groups[0]), &[]);
                 bound.texture = key(groups[0]);
@@ -584,52 +646,44 @@ impl Renderer {
             let first = d.index_start as u32;
             pass.draw_indexed(first..first + d.indices.len() as u32, 0, 0..1);
         };
-        let drawn = |mesh: u32| {
-            let d = list.drawable(mesh as usize);
-            d.opacity > 0.0 && !d.indices.is_empty()
-        };
         // Nothing drawn: an empty pass still clears the target.
         if !order.iter().any(|&m| drawn(m)) {
             drop(begin_pass(&mut encoder, target_view, options.clear));
         }
 
-        // Drawables that need no mask share one pass; a masked one ends it,
-        // because its mask is drawn by passes of its own.
+        // Drawables sharing the same mask set reuse the rendered mask texture
+        // without breaking the main pass; a new mask set renders all its mask
+        // meshes in a single clear-and-max render pass.
         let mut clear = options.clear;
         let mut main: Option<(wgpu::RenderPass<'static>, Bound)> = None;
+        let mut last_masks: Option<&[u32]> = None;
         for (position, &mesh) in order.iter().enumerate() {
-            let d = list.drawable(mesh as usize);
             if !drawn(mesh) {
                 continue;
             }
+            let d = list.drawable(mesh as usize);
             let texture = &self.textures[d.texture as usize];
-            let masked = !d.masks.is_empty();
-            if masked {
+            if !d.masks.is_empty() && last_masks != Some(d.masks) {
                 main = None;
-                let mut first = true;
+                let mut mask_pass = begin_pass(&mut encoder, &mask.view, true);
+                let mut mask_bound = Bound::default();
                 for &m in d.masks {
                     let md = list.drawable(m as usize);
-                    let Some(mask_texture) = self.textures.get(md.texture as usize) else {
-                        return Err(Error::MissingTexture(md.texture));
-                    };
                     if md.indices.is_empty() {
                         continue;
                     }
-                    let mut pass = begin_pass(&mut encoder, &mask.view, first);
+                    let mask_texture = &self.textures[md.texture as usize];
                     draw(
-                        &mut pass,
-                        &mut Bound::default(),
+                        &mut mask_pass,
+                        &mut mask_bound,
                         &self.pipelines.mask[usize::from(md.double_sided)],
                         slot(0),
                         &[mask_texture],
                         &md,
                     );
-                    first = false;
                 }
-                if first {
-                    // No mask mesh has triangles: the mask value is 0 everywhere.
-                    drop(begin_pass(&mut encoder, &mask.view, true));
-                }
+                drop(mask_pass);
+                last_masks = Some(d.masks);
             }
             let mode = match d.blend_mode {
                 BlendMode::Normal => 0,
