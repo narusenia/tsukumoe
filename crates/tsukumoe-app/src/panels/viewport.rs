@@ -343,11 +343,7 @@ impl Viewport {
             ui.ctx().request_repaint();
         }
         self.last_frame = now;
-        paint_background(
-            &ui.painter_at(rect),
-            rect,
-            crate::options::tuning().background,
-        );
+        paint_background(&ui.painter_at(rect), rect, view.tuning.background);
         if self.scene.is_some()
             && let Some(texture) = &view.reference
             && let Some(reference) = &view.aids.reference
@@ -670,7 +666,7 @@ impl Viewport {
         }
         let model = doc.dispatcher.model();
         let panel = crate::tree_model::Panel::Parts;
-        let Some(item) = view.selection.clone() else {
+        let Some(item) = view.selection().cloned() else {
             // Nothing to act on: no menu (an empty menu would still pop up).
             response.context_menu(|ui| ui.close());
             return;
@@ -756,8 +752,7 @@ impl Viewport {
         .collect();
         if hits.is_empty() {
             if !modifiers.shift {
-                view.selection = None;
-                view.touch();
+                view.clear_selection();
             }
             return;
         }
@@ -766,7 +761,7 @@ impl Viewport {
             return;
         }
         // Repeated plain clicks over overlapping meshes cycle through the stack front-to-back.
-        let picked = match &view.selection {
+        let picked = match view.selection() {
             Some(Selection::Mesh(cur)) if hits.len() > 1 => {
                 match hits.iter().position(|n| n == cur) {
                     Some(i) => hits[(i + 1) % hits.len()].clone(),

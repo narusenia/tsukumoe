@@ -87,7 +87,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let mut outs = Vec::new();
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
-    let picked = match view.selection.clone() {
+    let picked = match view.selection().cloned() {
         Some(Selection::Bone(n)) if model.bones().find(&n).is_some() => Some(n),
         _ => None,
     };
@@ -305,8 +305,8 @@ mod tests {
         };
         assert_eq!((name.as_str(), parent.as_deref()), ("Bone1", Some("Root")));
         assert_eq!(
-            h.state().view.selection,
-            Some(Selection::Bone("Bone1".into()))
+            h.state().view.selection(),
+            Some(&Selection::Bone("Bone1".into()))
         );
     }
 
@@ -317,8 +317,8 @@ mod tests {
         h.get_by_label("Arm").click();
         h.run();
         assert_eq!(
-            h.state().view.selection,
-            Some(Selection::Bone("Arm".into()))
+            h.state().view.selection(),
+            Some(&Selection::Bone("Arm".into()))
         );
         h.get_by_label("Delete bone").click();
         h.run();

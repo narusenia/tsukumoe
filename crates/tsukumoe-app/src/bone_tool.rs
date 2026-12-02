@@ -27,10 +27,6 @@ use crate::mesh_tool::{Mapper, Op, ToolError};
 
 /// A joint is picked within this many points of the pointer (default).
 pub const PICK_RADIUS: f32 = 10.0;
-
-fn pick_radius() -> f32 {
-    crate::options::tuning().vertex_radius + 2.0
-}
 /// A press that moves less than this many points is a click.
 const DRAG_THRESHOLD: f32 = 3.0;
 /// Most bones that drive one vertex.
@@ -109,6 +105,8 @@ pub struct BoneTool {
     drag: Option<Drag>,
     /// Where the pointer is now while a joint is dragged (screen).
     pointer: Option<[f32; 2]>,
+    /// Explicit hit-test thresholds copied from editor options.
+    pub tuning: crate::options::Tuning,
 }
 
 impl BoneTool {
@@ -206,7 +204,16 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// The joint nearest to `screen` within [`PICK_RADIUS`].
 pub fn pick_joint(joints: &[Joint], mapper: &Mapper, screen: [f32; 2]) -> Option<String> {
-    let radius = pick_radius();
+    pick_joint_with_radius(joints, mapper, screen, PICK_RADIUS)
+}
+
+/// The joint nearest to `screen` within `radius`.
+pub fn pick_joint_with_radius(
+    joints: &[Joint],
+    mapper: &Mapper,
+    screen: [f32; 2],
+    radius: f32,
+) -> Option<String> {
     joints
         .iter()
         .map(|j| (dist(mapper.to_screen(j.at), screen), j))

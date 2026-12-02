@@ -115,15 +115,14 @@ pub const CARD_DELAY: f64 = 0.5;
 
 #[derive(Clone, Debug, Default)]
 pub struct ViewState {
-    /// What is selected; with several, the one chosen last.
-    pub selection: Option<Selection>,
+    /// What is selected; with several, the one chosen last. Encapsulated so
+    /// multi-selection, `anchor`, and `revision` always stay consistent.
+    selection: Option<Selection>,
     /// Only this part, mesh or deformer (and what is under it) is drawn in the
     /// viewport; nothing in the model changes. Not saved.
     pub solo: Option<Selection>,
-    /// The other selected items, and the `selection` they were chosen next
-    /// to: when anything else sets `selection`, they no longer count.
+    /// The other selected items alongside `selection`.
     others: Vec<Selection>,
-    others_of: Option<Selection>,
     /// Where a Shift click range starts.
     pub anchor: Option<Selection>,
     /// What the pointer rests on in the viewport or a tree row, with the UI
@@ -197,6 +196,8 @@ pub struct ViewState {
     pub locked_elements: BTreeSet<Selection>,
     /// Parameters locked against slider/number editing. Not saved.
     pub locked_params: BTreeSet<String>,
+    /// Active viewport/tool thresholds copied from `Editor::options` each frame.
+    pub tuning: crate::options::Tuning,
 }
 
 impl ViewState {
@@ -214,13 +215,23 @@ impl ViewState {
         }
     }
 
+    /// Primary selection (the item chosen last).
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    /// Replaces the selection with `s` (or clears it when `None`), keeping
+    /// `others`, `anchor`, and `revision` in sync.
+    pub fn set_selection(&mut self, s: Option<Selection>) {
+        match s {
+            Some(sel) => self.select_only(sel),
+            None => self.clear_selection(),
+        }
+    }
+
     /// Everything selected, in the order it was chosen; the last is `selection`.
     pub fn selected(&self) -> Vec<Selection> {
-        let mut out: Vec<Selection> = if self.others_of == self.selection {
-            self.others.clone()
-        } else {
-            Vec::new()
-        };
+        let mut out = self.others.clone();
         if let Some(s) = &self.selection {
             out.retain(|o| o != s);
             out.push(s.clone());
@@ -267,8 +278,7 @@ impl ViewState {
 
     /// Whether `s` is selected (any item of a multiple selection counts).
     pub fn is_selected(&self, s: &Selection) -> bool {
-        self.selection.as_ref() == Some(s)
-            || (self.others_of == self.selection && self.others.contains(s))
+        self.selection.as_ref() == Some(s) || self.others.contains(s)
     }
 
     /// Records that the pointer rests on `s` in this pass.
@@ -303,7 +313,6 @@ impl ViewState {
     pub fn select_only(&mut self, s: Selection) {
         self.anchor = Some(s.clone());
         self.others.clear();
-        self.others_of = None;
         self.selection = Some(s);
         self.touch();
     }
@@ -314,9 +323,9 @@ impl ViewState {
             self.clear_selection();
             return;
         };
+        items.retain(|o| o != &last);
         self.selection = Some(last);
         self.others = items;
-        self.others_of = self.selection.clone();
         self.touch();
     }
 
@@ -324,7 +333,6 @@ impl ViewState {
     pub fn clear_selection(&mut self) {
         self.selection = None;
         self.others.clear();
-        self.others_of = None;
         self.touch();
     }
 
@@ -704,7 +712,7 @@ mod tests {
         let mut v = ViewState::default();
         v.select_meshes(vec!["A".into(), "B".into()]);
         assert_eq!(v.selected_meshes(), ["A", "B"]);
-        v.selection = Some(Selection::Part("P".into()));
+        v.set_selection(Some(Selection::Part("P".into())));
         assert!(v.selected_meshes().is_empty());
         assert!(!v.is_selected(&Selection::Mesh("A".into())));
     }

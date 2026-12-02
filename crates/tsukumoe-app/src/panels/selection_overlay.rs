@@ -32,7 +32,7 @@ pub fn selection_bounds(scene: &Scene, model: &Model, view: &ViewState) -> Optio
     let mut b = scene.drawn_bounds(names.iter().map(String::as_str));
     // The grid as the picture shows it at the sliders, not at the defaults.
     let at = crate::keyed::values(model, view);
-    if let Some(Selection::Warp(name)) = &view.selection
+    if let Some(Selection::Warp(name)) = view.selection()
         && let Some(shape) = crate::deformer_tool::Shape::of_at(model, name, 0.0, &at)
     {
         for p in shape.world_points() {
@@ -456,7 +456,7 @@ mod tests {
                 names.extend(more.iter().map(|s| (*s).to_owned()));
                 view.select_meshes(names);
             }
-            other => view.selection = other,
+            other => view.set_selection(other),
         }
         selection_bounds(&scene, model, &view)
     }
@@ -500,7 +500,7 @@ mod tests {
         }
         let mut scene = Scene::new(&m).unwrap();
         let mut view = ViewState::default();
-        view.selection = Some(Selection::Warp("Wp".into()));
+        view.set_selection(Some(Selection::Warp("Wp".into())));
         let x = |scene: &mut Scene, view: &ViewState| {
             scene.apply(view);
             scene.advance(0.0);

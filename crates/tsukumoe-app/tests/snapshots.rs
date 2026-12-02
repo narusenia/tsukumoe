@@ -409,7 +409,7 @@ fn tree_snapshot(mode: Mode, panel: tsukumoe_app::tree_model::Panel, name: &str)
         pick("HairFront"),
     ]);
     view.parts.set_open("p:Arm", false);
-    view.tree_mut(panel).seen = view.selection.clone();
+    view.tree_mut(panel).seen = view.selection().cloned();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(300.0, 330.0))
         .wgpu()
@@ -1465,7 +1465,7 @@ fn panel_snapshot(mode: Mode, name: &str, size: egui::Vec2, panel: &'static str)
                     let _ = dispatcher.undo();
                     tsukumoe_app::panels::history::show(ui, &mut dispatcher);
                 }
-                _ => drop(inspector::show(ui, model, view.selection.as_ref(), None)),
+                _ => drop(inspector::show(ui, model, view.selection(), None)),
             }
         },
         (model, view),

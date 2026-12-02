@@ -230,6 +230,8 @@ pub struct MeshTool {
     pub follow_uv: bool,
     /// The x of the mirror line in the drawing space; the viewport sets it.
     pub center: f32,
+    /// Explicit hit-test/tolerance thresholds copied from editor options.
+    pub tuning: crate::options::Tuning,
 }
 
 /// Whether `p` is inside the polygon `poly` (even-odd rule).
@@ -273,13 +275,24 @@ pub fn edges(indices: &[u32]) -> Vec<(u32, u32)> {
     out
 }
 
-/// The vertex, else the edge, under `at` (screen points).
+/// The vertex, else the edge, under `at` (screen points), using default tuning.
 pub fn hit_test(positions: &[Point], indices: &[u32], m: &Mapper, at: [f32; 2]) -> Hit {
+    hit_test_with_tuning(positions, indices, m, at, crate::options::Tuning::default())
+}
+
+/// The vertex, else the edge, under `at` (screen points) using explicit `tuning`.
+pub fn hit_test_with_tuning(
+    positions: &[Point],
+    indices: &[u32],
+    m: &Mapper,
+    at: [f32; 2],
+    tuning: crate::options::Tuning,
+) -> Hit {
     let screen: Vec<[f32; 2]> = positions.iter().map(|&p| m.to_screen(p)).collect();
     let dist = |i: usize| (screen[i][0] - at[0]).hypot(screen[i][1] - at[1]);
     let vertex = (0..screen.len())
         .map(|i| (i, dist(i)))
-        .filter(|&(_, d)| d <= crate::options::tuning().vertex_radius)
+        .filter(|&(_, d)| d <= tuning.vertex_radius)
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((i, _)) = vertex {
         return Hit::Vertex(i as u32);
@@ -291,7 +304,7 @@ pub fn hit_test(positions: &[Point], indices: &[u32], m: &Mapper, at: [f32; 2]) 
             let d = dist_to_segment(at, screen[e.0 as usize], screen[e.1 as usize]);
             (e, d)
         })
-        .filter(|&(_, d)| d <= crate::options::tuning().edge_radius)
+        .filter(|&(_, d)| d <= tuning.edge_radius)
         .min_by(|a, b| a.1.total_cmp(&b.1));
     edge.map_or(Hit::Nothing, |((a, b), _)| Hit::Edge(a, b))
 }
@@ -471,6 +484,7 @@ impl Default for MeshTool {
             symmetry: false,
             follow_uv: false,
             center: 0.0,
+            tuning: crate::options::Tuning::default(),
         }
     }
 }
@@ -823,7 +837,7 @@ impl MeshTool {
         let (lo, hi) = world
             .iter()
             .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[0]), h.max(p[0])));
-        let tolerance = ((hi - lo) * crate::options::tuning().mirror_tolerance).max(1e-4);
+        let tolerance = ((hi - lo) * self.tuning.mirror_tolerance).max(1e-4);
         let c = self.center;
         let mut done = BTreeSet::new();
         for &(i, _) in moved {
@@ -1214,7 +1228,7 @@ impl MeshTool {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        let tolerance = (hi[0] - lo[0]).hypot(hi[1] - lo[1]) * crate::options::tuning().weld_ratio;
+        let tolerance = (hi[0] - lo[0]).hypot(hi[1] - lo[1]) * self.tuning.weld_ratio;
         let out = mesh_edit::weld_near(g, tolerance)?.ok_or(ToolError::NoChange)?;
         self.clear_selection();
         Ok(geometry_op(name, "mesh_weld_near", out))

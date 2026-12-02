@@ -542,7 +542,7 @@ fn actions_row(
             let id = model.parameters().find(f)?;
             Some((f, model.parameters().get(id)?))
         });
-        let part = match &view.selection {
+        let part = match view.selection() {
             Some(crate::view::Selection::Part(p)) => model
                 .parts()
                 .find(p)

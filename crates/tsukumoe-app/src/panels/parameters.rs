@@ -635,32 +635,41 @@ fn name_label(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs
             }
             // Bind and key work on the selection, as the keys panel's buttons do.
             let selection = view.selected();
-            let mut op =
-                |ui: &mut Ui, icon: Icon, key: &str, result: Result<Op, param_ops::ParamError>| {
-                    if menu_item_icon(ui, icon, &tr(&ctx, key), None, true).clicked() {
-                        outs.push(match result {
-                            Ok(op) => Out::Op(op),
-                            Err(e) => Out::Error(e.key()),
-                        });
-                        ui.close();
-                    }
-                };
+            let mut op = |ui: &mut Ui,
+                          icon: Icon,
+                          key: &str,
+                          confirm: Option<Kind>,
+                          result: Result<Op, param_ops::ParamError>| {
+                if menu_item_icon(ui, icon, &tr(&ctx, key), None, true).clicked() {
+                    outs.push(match result {
+                        Ok(op) => match confirm {
+                            Some(kind) => Out::Confirm(kind, name.to_owned(), op),
+                            None => Out::Op(op),
+                        },
+                        Err(e) => Out::Error(e.key()),
+                    });
+                    ui.close();
+                }
+            };
             op(
                 ui,
                 Icon::Link,
                 "param-bind",
+                None,
                 param_ops::bind(model, name, &selection),
             );
             op(
                 ui,
                 Icon::Unlink,
                 "param-unbind",
+                Some(Kind::Unbind),
                 param_ops::unbind(model, name, &selection),
             );
             op(
                 ui,
                 Icon::Plus,
                 "param-key-add",
+                None,
                 param_ops::add_key(model, name, value, &selection),
             );
             if menu_item_icon(ui, Icon::Copy, &tr(&ctx, "param-duplicate"), None, true).clicked() {
@@ -997,6 +1006,8 @@ pub(super) fn settings_section(
             )));
         }
         disp = p.display_name.clone();
+    } else if !disp_r.has_focus() {
+        disp = p.display_name.clone();
     }
     ui.data_mut(|d| d.insert_temp(disp_id, disp));
     // The group: edited in a buffer like the name; empty takes the parameter out of it.
@@ -1016,6 +1027,9 @@ pub(super) fn settings_section(
                 format!("param_group: {name}"),
             )));
         }
+        group = current;
+    } else if !response.has_focus() {
+        // Keep the unfocused buffer in sync with Undo/Redo model changes.
         group = current;
     }
     ui.data_mut(|d| d.insert_temp(group_id, group));

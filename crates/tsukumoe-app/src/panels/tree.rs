@@ -161,7 +161,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     let mut outs = Vec::new();
     header(ui, model, view, panel, &mut outs);
     // A selection made elsewhere opens the folders above it, then scrolls to it.
-    if let Some(sel) = view.selection.clone()
+    if let Some(sel) = view.selection().cloned()
         && view.tree(panel).seen.as_ref() != Some(&sel)
     {
         view.tree_mut(panel).open_to(model, panel, &sel);
@@ -173,8 +173,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     let stride = row_height + ui.spacing().item_spacing.y;
     let held = ancestors(&rows);
     let primary_ancestors: Vec<usize> = view
-        .selection
-        .as_ref()
+        .selection()
         .and_then(|s| rows.iter().position(|r| r.selection() == *s))
         .map(|i| held[i].clone())
         .unwrap_or_default();
@@ -211,17 +210,15 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     }
 
     let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
-    if let Some(index) = scroll_row(
-        &rows,
-        view.selection.as_ref(),
-        view.tree(panel).seen.as_ref(),
-    ) && let Some(offset) = scroll_offset_for(
-        index,
-        rows.len(),
-        stride,
-        view.tree(panel).scroll.0,
-        view.tree(panel).scroll.1,
-    ) {
+    if let Some(index) = scroll_row(&rows, view.selection(), view.tree(panel).seen.as_ref())
+        && let Some(offset) = scroll_offset_for(
+            index,
+            rows.len(),
+            stride,
+            view.tree(panel).scroll.0,
+            view.tree(panel).scroll.1,
+        )
+    {
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let shown = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
@@ -229,7 +226,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             let row = &rows[index];
             let selection = row.selection();
             let selected = view.is_selected(&selection);
-            let primary = view.selection.as_ref() == Some(&selection);
+            let primary = view.selection() == Some(&selection);
             let (rect, response) = ui
                 .allocate_exact_size(vec2(ui.available_width(), control), Sense::click_and_drag());
             response.widget_info(|| {
@@ -614,7 +611,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
         }
     });
     view.tree_mut(panel).scroll = (shown.state.clamped_offset().y, shown.inner_rect.height());
-    view.tree_mut(panel).seen = view.selection.clone();
+    view.tree_mut(panel).seen = view.selection().cloned();
     outs
 }
 
@@ -643,7 +640,7 @@ pub fn apply_key(rows: &[Row], view: &mut ViewState, panel: Panel, key: PanelKey
         _ => None,
     };
     if let Some(nav) = nav {
-        let from = view.selection.clone();
+        let from = view.selection().cloned();
         if let Some(to) = tree_model::navigate(rows, from.as_ref(), nav, view.tree_mut(panel)) {
             view.select_only(to);
         }
@@ -652,8 +649,7 @@ pub fn apply_key(rows: &[Row], view: &mut ViewState, panel: Panel, key: PanelKey
     match key {
         PanelKey::Rename => {
             let row = view
-                .selection
-                .as_ref()
+                .selection()
                 .and_then(|s| rows.iter().find(|r| r.selection() == *s))?;
             view.tree_mut(panel).renaming = Some(Renaming::new(row.kind, &row.name));
             None
@@ -995,7 +991,7 @@ fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel, outs: 
                 .map(|n| format!("Part{n}"))
                 .find(|candidate| model.parts().find(candidate).is_none())
                 .expect("endless range");
-            let parent = match &view.selection {
+            let parent = match view.selection() {
                 Some(Selection::Part(p)) if model.parts().find(p).is_some() => Some(p.clone()),
                 _ => None,
             };
@@ -1066,7 +1062,7 @@ fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel, outs: 
             Variant::Ghost,
         )
         .clicked()
-            && let Some(sel) = view.selection.clone()
+            && let Some(sel) = view.selection().cloned()
         {
             view.tree_mut(panel).open_to(model, panel, &sel);
         }
@@ -1316,9 +1312,9 @@ mod tests {
         h.run();
         h.get_by_label("Arm").click();
         h.run();
-        assert!(h.state().1.selection.is_some());
+        assert!(h.state().1.selection().is_some());
         h.state_mut().1.clear_selection();
-        assert!(h.state().1.selection.is_none());
+        assert!(h.state().1.selection().is_none());
     }
 
     #[test]
@@ -1383,7 +1379,10 @@ mod tests {
         h.get_by_label("m601").click();
         h.run();
         h.run();
-        assert_eq!(h.state().1.selection, Some(Selection::Mesh("m601".into())));
+        assert_eq!(
+            h.state().1.selection(),
+            Some(&Selection::Mesh("m601".into()))
+        );
         assert!((h.state().1.parts.scroll.0 - offset).abs() < 1e-3);
         // A selection hidden by the filter leaves the panel alone.
         h.state_mut().1.parts.filter = "m1".into();
@@ -1554,12 +1553,12 @@ mod tests {
             apply_key(&rows(&view), &mut view, Panel::Parts, PanelKey::Down),
             None
         );
-        assert_eq!(view.selection, Some(sel("a2")));
+        assert_eq!(view.selection(), Some(&sel("a2")));
         apply_key(&rows(&view), &mut view, Panel::Parts, PanelKey::Up);
-        assert_eq!(view.selection, Some(sel("a1")));
+        assert_eq!(view.selection(), Some(&sel("a1")));
         // Left on a leaf goes to the folder, Left again closes it, Right opens it.
         apply_key(&rows(&view), &mut view, Panel::Parts, PanelKey::Left);
-        assert_eq!(view.selection, Some(Selection::Part("Arm".into())));
+        assert_eq!(view.selection(), Some(&Selection::Part("Arm".into())));
         apply_key(&rows(&view), &mut view, Panel::Parts, PanelKey::Left);
         assert!(!view.parts.is_open("p:Arm"));
         apply_key(&rows(&view), &mut view, Panel::Parts, PanelKey::Right);
@@ -1605,13 +1604,13 @@ mod tests {
         h.run();
         h.key_press(egui::Key::ArrowDown);
         h.run();
-        assert_eq!(h.state().1.selection, Some(Selection::Mesh("a1".into())));
+        assert_eq!(h.state().1.selection(), Some(&Selection::Mesh("a1".into())));
         // A click gives it the keyboard.
         h.get_by_label("a1").click();
         h.run();
         h.key_press(egui::Key::ArrowDown);
         h.run();
-        assert_eq!(h.state().1.selection, Some(Selection::Mesh("a2".into())));
+        assert_eq!(h.state().1.selection(), Some(&Selection::Mesh("a2".into())));
         h.key_press(egui::Key::Delete);
         h.run();
         assert_eq!(
@@ -1661,7 +1660,10 @@ mod tests {
         assert_eq!(h.query_all_by_label_contains("\u{203a}").count(), 1);
         h.get_by_label(chain).click();
         h.run();
-        assert_eq!(h.state().1.selection, Some(Selection::Warp("Inner".into())));
+        assert_eq!(
+            h.state().1.selection(),
+            Some(&Selection::Warp("Inner".into()))
+        );
         // The deformers panel lists deformers, and puts no badge on its rows.
         let mut d = harness(with_deformers(), Panel::Deformers);
         d.run();

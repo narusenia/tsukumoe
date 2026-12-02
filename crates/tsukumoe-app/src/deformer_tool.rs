@@ -31,10 +31,6 @@ pub const MENU_ACTIONS: [&str; 3] = [
 
 /// A control point or a handle is picked within this many points of the pointer (default).
 pub const PICK_RADIUS: f32 = 8.0;
-
-fn pick_radius() -> f32 {
-    crate::options::tuning().vertex_radius
-}
 /// A press that moves less than this many points is a click.
 const DRAG_THRESHOLD: f32 = 3.0;
 
@@ -291,6 +287,8 @@ pub struct DeformerTool {
     pub whole: bool,
     /// Proportional edit for grid points; the viewport copies the editor's options here.
     pub proportional: Proportional,
+    /// Explicit hit-test thresholds copied from editor options.
+    pub tuning: crate::options::Tuning,
 }
 
 impl Default for DeformerTool {
@@ -303,17 +301,22 @@ impl Default for DeformerTool {
             grid_auto: true,
             whole: false,
             proportional: Proportional::default(),
+            tuning: crate::options::Tuning::default(),
         }
     }
 }
 
-/// The control point or handle under `at` (screen points).
+/// The control point or handle under `at` (screen points), using default radius.
 pub fn hit_test(shape: &Shape, m: &Mapper, at: [f32; 2]) -> Hit {
+    hit_test_with_radius(shape, m, at, PICK_RADIUS)
+}
+
+/// The control point or handle under `at` (screen points) within `radius`.
+pub fn hit_test_with_radius(shape: &Shape, m: &Mapper, at: [f32; 2], radius: f32) -> Hit {
     let near = |p: Point| {
         let s = m.to_screen(p);
         (s[0] - at[0]).hypot(s[1] - at[1])
     };
-    let radius = pick_radius();
     // Handles first: they sit apart from the grid, but the origin may sit on a point.
     let handle = shape
         .handles()
@@ -372,6 +375,18 @@ pub fn pick_deformer_at(
     radius_world: f32,
     values: &dyn Fn(ParameterId) -> f32,
 ) -> Option<String> {
+    pick_deformer_at_with_radius(model, m, at, radius_world, PICK_RADIUS, values)
+}
+
+/// [`pick_deformer_at`] with an explicit screen pick radius.
+pub fn pick_deformer_at_with_radius(
+    model: &Model,
+    m: &Mapper,
+    at: [f32; 2],
+    radius_world: f32,
+    pick_radius: f32,
+    values: &dyn Fn(ParameterId) -> f32,
+) -> Option<String> {
     let world = m.to_model(at);
     let origin = model
         .rotations()
@@ -381,7 +396,7 @@ pub fn pick_deformer_at(
             let (_, o) = shape.handles().into_iter().next()?;
             let s = m.to_screen(o);
             let d = (s[0] - at[0]).hypot(s[1] - at[1]);
-            (d <= pick_radius()).then(|| (name.to_owned(), d))
+            (d <= pick_radius).then(|| (name.to_owned(), d))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((name, _)) = origin {
@@ -499,7 +514,7 @@ impl DeformerTool {
     }
 
     pub fn press(&mut self, shape: &Shape, m: &Mapper, at: [f32; 2], shift: bool) {
-        let hit = hit_test(shape, m, at);
+        let hit = hit_test_with_radius(shape, m, at, self.tuning.vertex_radius);
         self.gesture = Some(Gesture::Pending { at, hit, shift });
     }
 
@@ -715,7 +730,7 @@ impl DeformerTool {
 
     /// A click that selects, without a press and release in between.
     pub fn click(&mut self, shape: &Shape, m: &Mapper, at: [f32; 2], shift: bool) {
-        let hit = hit_test(shape, m, at);
+        let hit = hit_test_with_radius(shape, m, at, self.tuning.vertex_radius);
         self.select(hit, shift);
     }
 }
