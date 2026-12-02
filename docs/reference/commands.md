@@ -566,6 +566,22 @@ Removes the key at exactly `value` (and its keyforms) from the axis of
 {"type":"remove_parameter_key","parameter":"ParamAngleX","value":10.0,"element":{"kind":"mesh","name":"Skin"}}
 ```
 
+### `set_parameter_keys`
+
+Replaces the key list of `parameter` on `element` only (resampling its
+keyforms and detaching it from any other elements sharing its binding).
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `element` | ElementRef | yes |  |
+| `keys` | number[] | yes |  |
+| `parameter` | string | yes |  |
+| `type` | `"set_parameter_keys"` | no |  |
+
+```json
+{"type":"set_parameter_keys","parameter":"ParamAngleX","element":{"kind":"mesh","name":"Skin"},"keys":[-30.0,0.0,30.0]}
+```
+
 ### `set_axis_order`
 
 Puts the axes of the element's binding in the order of `parameters`

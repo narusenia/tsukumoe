@@ -521,6 +521,40 @@ impl Model {
                 }
                 self.drop_unused(changes, &[bid]);
             }
+            Command::SetParameterKeys {
+                parameter,
+                element,
+                keys,
+            } => {
+                let pid = self.resolve::<Parameter>(parameter)?;
+                let p = self.parameters.get(pid).cloned().expect("resolved above");
+                let (e, name) = self.element(element)?;
+                let bid = self
+                    .binding_of(e)
+                    .ok_or_else(|| refused(&name, "not-bound"))?;
+                let binding = self.bindings.get(bid).cloned().expect("on a binding");
+                let mut sorted = keys.clone();
+                if sorted.is_empty()
+                    || sorted
+                        .iter()
+                        .any(|&v| !v.is_finite() || v < p.min || v > p.max)
+                {
+                    return Err(refused(&name, "bad-key"));
+                }
+                sorted.sort_by(f32::total_cmp);
+                sorted.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+                let mut axes = binding.axes().to_vec();
+                let Some(axis) = axes.iter_mut().find(|a| a.parameter == pid) else {
+                    return Err(refused(&name, "not-bound"));
+                };
+                axis.keys = sorted;
+                let next = Binding::new(axes).map_err(|_| refused(&name, "bad-key"))?;
+                if next != binding {
+                    let nid = self.intern_binding(changes, next.clone());
+                    self.rebuild_elem(changes, e, Some((nid, &next)), &|_| p.default);
+                    self.drop_unused(changes, &[bid]);
+                }
+            }
             Command::SetAxisOrder {
                 element,
                 parameters,

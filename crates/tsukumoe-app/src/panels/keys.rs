@@ -137,6 +137,73 @@ fn show_inner(
             .collect::<Vec<_>>()
             .join("  ");
         hint(ui, format!("{}{}", if on { "\u{25c6} " } else { "" }, text));
+        if let Some(element) = param_ops::elements(selection).pop() {
+            ui.horizontal(|ui| {
+                let mut set_keys = |list: Vec<f32>| {
+                    outs.push(Out::Op((
+                        Command::SetParameterKeys {
+                            parameter: name.to_owned(),
+                            element: element.clone(),
+                            keys: list,
+                        },
+                        format!("set_parameter_keys: {name}"),
+                    )));
+                };
+                if button(ui, &t("keys-preset-2"), Variant::Ghost).clicked() {
+                    set_keys(vec![p.min, p.max]);
+                }
+                if button(ui, &t("keys-preset-3"), Variant::Ghost).clicked() {
+                    let mut list = vec![p.min, p.default, p.max];
+                    list.sort_by(f32::total_cmp);
+                    list.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+                    set_keys(list);
+                }
+            });
+            // Direct comma-separated key list editor (detaches from shared bindings if changed).
+            let elem_tag = match &element {
+                ElementRef::Mesh { name } => ("m", name.as_str()),
+                ElementRef::Deformer { name } => ("d", name.as_str()),
+                ElementRef::Glue { name } => ("g", name.as_str()),
+                ElementRef::Bone { name } => ("b", name.as_str()),
+            };
+            let draft_id = ui.make_persistent_id(("keys-direct", name, elem_tag));
+            let formatted = keys
+                .iter()
+                .map(|k| format!("{k}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut draft = ui
+                .data(|d| d.get_temp::<String>(draft_id))
+                .unwrap_or_else(|| formatted.clone());
+            let r = text_input(ui, &mut draft, &t("keys-direct-edit"), &formatted);
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            }
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(draft_id));
+                let parsed: Option<Vec<f32>> = draft
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if let Some(parsed) = parsed
+                    && !parsed.is_empty()
+                    && parsed
+                        .iter()
+                        .all(|v| v.is_finite() && *v >= p.min && *v <= p.max)
+                {
+                    outs.push(Out::Op((
+                        Command::SetParameterKeys {
+                            parameter: name.to_owned(),
+                            element: element.clone(),
+                            keys: parsed,
+                        },
+                        format!("set_parameter_keys: {name}"),
+                    )));
+                }
+            }
+        }
     }
     if let Some(element) = param_ops::elements(selection).pop()
         && let Some(binding) = param_ops::binding_of(model, &element)
@@ -300,6 +367,14 @@ fn pad_section(
             view.mirror_source = Some((element.clone(), key.clone()));
             ui.close();
         }
+        if ui.button(t("form-paste")).clicked() {
+            outs.push(paste_direct_at(model, view, element, &key, 1.0));
+            ui.close();
+        }
+        if ui.button(t("form-blend")).clicked() {
+            outs.push(paste_direct_at(model, view, element, &key, 0.5));
+            ui.close();
+        }
         if ui.button(t("mirror-paste")).clicked() {
             outs.push(paste_at(model, view, element, &key));
             ui.close();
@@ -386,6 +461,34 @@ fn pad_section(
         None => String::new(),
     };
     hint(ui, at_label);
+    if rkeys.len() >= 2
+        && ckeys.len() >= 2
+        && button(ui, &t("keys-synthesize-corners"), Variant::Secondary).clicked()
+    {
+        outs.push(
+            match mirror::synthesize_corners(model, element, r, c, &here) {
+                Ok(op) => Out::Op(op),
+                Err(e) => Out::Error(e.key()),
+            },
+        );
+    }
+}
+
+/// A non-mirrored copy or blend onto the keyform `key` of `element`.
+fn paste_direct_at(
+    model: &Model,
+    view: &ViewState,
+    element: &ElementRef,
+    key: &[usize],
+    weight: f32,
+) -> Out {
+    let Some((source, from)) = &view.mirror_source else {
+        return Out::Error("mirror-err-no-source");
+    };
+    match mirror::copy_form(model, source, from, element, key, weight) {
+        Ok(op) => Out::Op(op),
+        Err(e) => Out::Error(e.key()),
+    }
 }
 
 /// A mirror paste onto the keyform `key` of `element` (a cell of the grid).
@@ -412,11 +515,23 @@ fn mirror_row(
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
     tsukumoe_ui::collapsible(ui, "keys-mirror", &t("mirror-title"), false, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if button(ui, &t("mirror-source"), Variant::Secondary).clicked()
                 && let Err(key) = mirror::set_source(model, view, element)
             {
                 outs.push(Out::Error(key));
+            }
+            if button(ui, &t("form-paste"), Variant::Secondary).clicked() {
+                outs.push(match mirror::paste_form(model, view, element, 1.0) {
+                    Ok(op) => Out::Op(op),
+                    Err(key) => Out::Error(key),
+                });
+            }
+            if button(ui, &t("form-blend"), Variant::Secondary).clicked() {
+                outs.push(match mirror::paste_form(model, view, element, 0.5) {
+                    Ok(op) => Out::Op(op),
+                    Err(key) => Out::Error(key),
+                });
             }
             if button(ui, &t("mirror-paste"), Variant::Secondary).clicked() {
                 outs.push(match mirror::paste(model, view, element) {

@@ -368,6 +368,13 @@ pub fn examples() -> Vec<Command> {
                 name: "Skin".into(),
             },
         },
+        Command::SetParameterKeys {
+            parameter: "ParamAngleX".into(),
+            element: ElementRef::Mesh {
+                name: "Skin".into(),
+            },
+            keys: vec![-30.0, 0.0, 30.0],
+        },
         Command::SetAxisOrder {
             element: ElementRef::Mesh {
                 name: "Skin".into(),
@@ -759,6 +766,7 @@ pub fn tag(command: &Command) -> &'static str {
         Command::AddParameterKey { .. } => "add_parameter_key",
         Command::SetAxisOrder { .. } => "set_axis_order",
         Command::RemoveParameterKey { .. } => "remove_parameter_key",
+        Command::SetParameterKeys { .. } => "set_parameter_keys",
         Command::SetMeshKeyform { .. } => "set_mesh_keyform",
         Command::SetMeshKeyformColors { .. } => "set_mesh_keyform_colors",
         Command::SetMeshColors { .. } => "set_mesh_colors",

@@ -514,19 +514,38 @@ fn parent_opacity(parent: ParentRef, warp_opacity: &[f32], rot_opacity: &[f32]) 
     }
 }
 
-/// Key segment containing `value` and the position within it. Values outside
-/// the keys stick to the end key.
-fn locate(keys: &[f32], value: f32) -> (usize, f32) {
+/// Key segment containing `value` and the position within it: `(lo, hi, t)`
+/// where the interpolated value is `(1 - t) * keys[lo] + t * keys[hi]`.
+/// When `repeat` is true and `keys.len() >= 2`, values outside `[keys[0], keys[last]]`
+/// interpolate cyclically across the wrap seam between `last` and `0`.
+fn locate_axis(keys: &[f32], value: f32, repeat: bool, min: f32, max: f32) -> (usize, usize, f32) {
     let last = keys.len() - 1;
-    if last == 0 || value.is_nan() || value <= keys[0] {
-        return (0, 0.0);
+    if last == 0 || value.is_nan() {
+        return (0, 0, 0.0);
+    }
+    if value <= keys[0] {
+        if repeat {
+            let seam = (max - min) - (keys[last] - keys[0]);
+            if seam > 1e-6 {
+                let dist = (max - keys[last]) + (value - min);
+                return (last, 0, (dist / seam).clamp(0.0, 1.0));
+            }
+        }
+        return (0, 0, 0.0);
     }
     if value >= keys[last] {
-        return (last - 1, 1.0);
+        if repeat {
+            let seam = (max - min) - (keys[last] - keys[0]);
+            if seam > 1e-6 {
+                let dist = value - keys[last];
+                return (last, 0, (dist / seam).clamp(0.0, 1.0));
+            }
+        }
+        return (last, last, 0.0);
     }
     let hi = keys.partition_point(|&k| k <= value);
     let lo = hi - 1;
-    (lo, (value - keys[lo]) / (keys[hi] - keys[lo]))
+    (lo, hi, (value - keys[lo]) / (keys[hi] - keys[lo]))
 }
 
 /// Fills `out` with the grid points that weigh in and returns how many.
@@ -541,13 +560,20 @@ fn compute_corners(
     for axis in model.binding_axes(def) {
         let keys = model.axis_keys_of(axis);
         let n = keys.len();
-        let (i, t) = locate(keys, values[axis.parameter as usize]);
+        let param = &model.parameters[axis.parameter as usize];
+        let (lo, hi, t) = locate_axis(
+            keys,
+            values[axis.parameter as usize],
+            param.repeat != 0,
+            param.min,
+            param.max,
+        );
         let existing = count;
         for k in 0..existing {
             let (index, weight) = out[k];
-            out[k] = (index * n + i, weight * (1.0 - t));
-            if t > 0.0 {
-                out[count] = (index * n + i + 1, weight * t);
+            out[k] = (index * n + lo, weight * (1.0 - t));
+            if t > 0.0 && hi != lo {
+                out[count] = (index * n + hi, weight * t);
                 count += 1;
             }
         }
@@ -1562,5 +1588,78 @@ mod tests {
         }
         assert_eq!(ALLOCS.with(Cell::get) - before, 0);
         assert!(frame.positions().iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn repeat_parameter_interpolates_across_the_wrap_seam() {
+        let mut m = Model::new();
+        m.apply(crate::command::Command::AddPart {
+            name: "P".into(),
+            parent: None,
+        })
+        .unwrap();
+        m.apply(crate::command::Command::AddParameter {
+            name: "Angle".into(),
+            min: -180.0,
+            max: 180.0,
+            default: 0.0,
+            repeat: true,
+        })
+        .unwrap();
+        let tri = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        m.apply(crate::command::Command::AddMesh {
+            name: "M".into(),
+            part: "P".into(),
+            positions: tri.clone(),
+            uvs: tri.clone(),
+            indices: vec![0, 1, 2],
+        })
+        .unwrap();
+        m.apply(crate::command::Command::BindParameter {
+            parameter: "Angle".into(),
+            elements: vec![crate::command::ElementRef::Mesh { name: "M".into() }],
+        })
+        .unwrap();
+        m.apply(crate::command::Command::SetParameterKeys {
+            parameter: "Angle".into(),
+            element: crate::command::ElementRef::Mesh { name: "M".into() },
+            keys: vec![-90.0, 0.0, 90.0],
+        })
+        .unwrap();
+        // Key 0 (-90 deg) has vertex 0 at x = -10, key 2 (+90 deg) at x = +10.
+        m.apply(crate::command::Command::SetMeshKeyform {
+            name: "M".into(),
+            key: vec![0],
+            positions: vec![[-10.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            opacity: 1.0,
+            draw_order: 500.0,
+        })
+        .unwrap();
+        m.apply(crate::command::Command::SetMeshKeyform {
+            name: "M".into(),
+            key: vec![2],
+            positions: vec![[10.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            opacity: 1.0,
+            draw_order: 500.0,
+        })
+        .unwrap();
+        let compiled = m.compile().unwrap();
+        let mut frame = Frame::new(&compiled);
+        // At 180 == -180 (halfway across the seam from +90 to -90), x must blend to 0.0!
+        frame.set_parameter(0, -180.0);
+        frame.evaluate(&compiled);
+        let x_seam = frame.draw_list(&compiled).drawable(0).positions[0];
+        assert!(
+            x_seam.abs() < 1e-4,
+            "expected midpoint 0.0 across repeat seam, got {x_seam}"
+        );
+        // At +135 (1/4 of the 180-deg seam past +90), x must be +5.0!
+        frame.set_parameter(0, 135.0);
+        frame.evaluate(&compiled);
+        let x_q = frame.draw_list(&compiled).drawable(0).positions[0];
+        assert!(
+            (x_q - 5.0).abs() < 1e-4,
+            "expected +5.0 at 135 deg, got {x_q}"
+        );
     }
 }

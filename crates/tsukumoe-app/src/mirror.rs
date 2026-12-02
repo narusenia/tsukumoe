@@ -280,6 +280,397 @@ pub fn mirror_copy(
     }
 }
 
+/// Non-mirrored form copy or blend: mixes `source[from]` into `target[to]` by
+/// `weight` (`1.0` = exact copy, `0.5` = 50% blend). Supports Mesh, Warp,
+/// Rotation, Glue, and Bone keyforms.
+pub fn copy_form(
+    model: &Model,
+    source: &ElementRef,
+    from: &[usize],
+    target: &ElementRef,
+    to: &[usize],
+    weight: f32,
+) -> Result<Op, MirrorError> {
+    let w = weight.clamp(0.0, 1.0);
+    let mix = |a: f32, b: f32| a * (1.0 - w) + b * w;
+    let mix_pts = |dst: &[Point], src: &[Point]| -> Vec<Point> {
+        dst.iter()
+            .zip(src)
+            .map(|(a, b)| [mix(a[0], b[0]), mix(a[1], b[1])])
+            .collect()
+    };
+    let label = |a: &str, b: &str| {
+        if (w - 1.0).abs() < 1e-4 {
+            format!("copy_form: {a} -> {b}")
+        } else {
+            format!("blend_form: {a} -> {b}")
+        }
+    };
+    match (source, target) {
+        (ElementRef::Mesh { name: a }, ElementRef::Mesh { name: b }) => {
+            let get = |n: &String| {
+                model
+                    .meshes()
+                    .find(n)
+                    .and_then(|id| model.meshes().get(id))
+                    .ok_or_else(|| MirrorError::Missing(n.clone()))
+            };
+            let (src, dst) = (get(a)?, get(b)?);
+            let si = keyform_of(model, src.keyforms.as_ref(), from, a)?;
+            let di = keyform_of(model, dst.keyforms.as_ref(), to, b)?;
+            let skf = &src.keyforms.as_ref().expect("checked").keyforms[si];
+            let dkf = &dst.keyforms.as_ref().expect("checked").keyforms[di];
+            if skf.positions.len() != dkf.positions.len() {
+                return Err(MirrorError::Shape);
+            }
+            let from_sp = space_of(model, src.parent)?;
+            let to_sp = space_of(model, dst.parent)?;
+            let mapped: Vec<Point> = if src.parent == dst.parent {
+                skf.positions.clone()
+            } else {
+                skf.positions
+                    .iter()
+                    .map(|&p| Ok(to_sp.point_from_world(from_sp.point_to_world(p))?))
+                    .collect::<Result<_, MirrorError>>()?
+            };
+            Ok((
+                Command::SetMeshKeyform {
+                    name: b.clone(),
+                    key: to.to_vec(),
+                    positions: mix_pts(&dkf.positions, &mapped),
+                    opacity: mix(dkf.opacity, skf.opacity),
+                    draw_order: mix(dkf.draw_order, skf.draw_order),
+                },
+                label(a, b),
+            ))
+        }
+        (ElementRef::Deformer { name: a }, ElementRef::Deformer { name: b }) => {
+            match (model.warps().find(a), model.warps().find(b)) {
+                (Some(wa), Some(wb)) => {
+                    let (src, dst) = (
+                        model.warps().get(wa).expect("found"),
+                        model.warps().get(wb).expect("found"),
+                    );
+                    let si = keyform_of(model, src.keyforms.as_ref(), from, a)?;
+                    let di = keyform_of(model, dst.keyforms.as_ref(), to, b)?;
+                    if (src.rows, src.columns) != (dst.rows, dst.columns) {
+                        return Err(MirrorError::Shape);
+                    }
+                    let skf = &src.keyforms.as_ref().expect("checked").keyforms[si];
+                    let dkf = &dst.keyforms.as_ref().expect("checked").keyforms[di];
+                    Ok((
+                        Command::SetWarpKeyform {
+                            name: b.clone(),
+                            key: to.to_vec(),
+                            points: mix_pts(&dkf.points, &skf.points),
+                            opacity: mix(dkf.opacity, skf.opacity),
+                        },
+                        label(a, b),
+                    ))
+                }
+                (None, None) => {
+                    let get = |n: &String| {
+                        model
+                            .rotations()
+                            .find(n)
+                            .and_then(|id| model.rotations().get(id))
+                            .ok_or_else(|| MirrorError::Missing(n.clone()))
+                    };
+                    let (src, dst) = (get(a)?, get(b)?);
+                    let si = keyform_of(model, src.keyforms.as_ref(), from, a)?;
+                    let di = keyform_of(model, dst.keyforms.as_ref(), to, b)?;
+                    let skf = &src.keyforms.as_ref().expect("checked").keyforms[si];
+                    let dkf = &dst.keyforms.as_ref().expect("checked").keyforms[di];
+                    Ok((
+                        Command::SetRotationKeyform {
+                            name: b.clone(),
+                            key: to.to_vec(),
+                            base: RotationBase {
+                                origin: [
+                                    mix(dkf.origin[0], skf.origin[0]),
+                                    mix(dkf.origin[1], skf.origin[1]),
+                                ],
+                                angle_degrees: mix(dkf.angle_degrees, skf.angle_degrees),
+                                scale: mix(dkf.scale, skf.scale),
+                                reflect_x: if w >= 0.5 {
+                                    skf.reflect_x
+                                } else {
+                                    dkf.reflect_x
+                                },
+                                reflect_y: if w >= 0.5 {
+                                    skf.reflect_y
+                                } else {
+                                    dkf.reflect_y
+                                },
+                            },
+                            opacity: mix(dkf.opacity, skf.opacity),
+                        },
+                        label(a, b),
+                    ))
+                }
+                _ => Err(MirrorError::Kind),
+            }
+        }
+        (ElementRef::Bone { name: a }, ElementRef::Bone { name: b }) => {
+            let get = |n: &String| {
+                model
+                    .bones()
+                    .find(n)
+                    .and_then(|id| model.bones().get(id))
+                    .ok_or_else(|| MirrorError::Missing(n.clone()))
+            };
+            let (src, dst) = (get(a)?, get(b)?);
+            let si = keyform_of(model, src.keyforms.as_ref(), from, a)?;
+            let di = keyform_of(model, dst.keyforms.as_ref(), to, b)?;
+            let skf = &src.keyforms.as_ref().expect("checked").keyforms[si];
+            let dkf = &dst.keyforms.as_ref().expect("checked").keyforms[di];
+            Ok((
+                Command::SetBoneKeyform {
+                    name: b.clone(),
+                    key: to.to_vec(),
+                    base: tsukumoe_core::command::BoneBase {
+                        translation: [
+                            mix(dkf.translation[0], skf.translation[0]),
+                            mix(dkf.translation[1], skf.translation[1]),
+                        ],
+                        rotation_degrees: mix(dkf.rotation_degrees, skf.rotation_degrees),
+                        scale: [
+                            mix(dkf.scale[0], skf.scale[0]),
+                            mix(dkf.scale[1], skf.scale[1]),
+                        ],
+                    },
+                },
+                label(a, b),
+            ))
+        }
+        (ElementRef::Glue { name: a }, ElementRef::Glue { name: b }) => {
+            let get = |n: &String| {
+                model
+                    .glues()
+                    .find(n)
+                    .and_then(|id| model.glues().get(id))
+                    .ok_or_else(|| MirrorError::Missing(n.clone()))
+            };
+            let (src, dst) = (get(a)?, get(b)?);
+            let si = keyform_of(model, src.keyforms.as_ref(), from, a)?;
+            let di = keyform_of(model, dst.keyforms.as_ref(), to, b)?;
+            let skf = src.keyforms.as_ref().expect("checked").keyforms[si];
+            let dkf = dst.keyforms.as_ref().expect("checked").keyforms[di];
+            Ok((
+                Command::SetGlueKeyform {
+                    name: b.clone(),
+                    key: to.to_vec(),
+                    intensity: mix(dkf, skf),
+                },
+                label(a, b),
+            ))
+        }
+        _ => Err(MirrorError::Kind),
+    }
+}
+
+/// Pastes (or blends by `weight`) the remembered source keyform onto `element`'s
+/// key under the current sliders without mirroring.
+pub fn paste_form(
+    model: &Model,
+    view: &ViewState,
+    element: &ElementRef,
+    weight: f32,
+) -> Result<Op, &'static str> {
+    let (source, from) = view.mirror_source.as_ref().ok_or("mirror-err-no-source")?;
+    let at = keyed::values(model, view);
+    let to = key_here(model, element, &at).ok_or("mirror-err-off-key")?;
+    copy_form(model, source, from, element, &to, weight).map_err(|e| e.key())
+}
+
+/// Synthesizes the corner keyforms of `element` on the two axes `(row_axis, col_axis)`
+/// (holding any other axes at `base_key`) using the standard bilinear additive rule:
+/// `corner(ri, ci) = key(ri, c_mid) + key(r_mid, ci) - key(r_mid, c_mid)`.
+pub fn synthesize_corners(
+    model: &Model,
+    element: &ElementRef,
+    row_axis: usize,
+    col_axis: usize,
+    base_key: &[usize],
+) -> Result<Op, MirrorError> {
+    let binding = crate::param_ops::binding_of(model, element)
+        .ok_or_else(|| MirrorError::NoKey("element".into()))?;
+    let axes = binding.axes();
+    if row_axis >= axes.len()
+        || col_axis >= axes.len()
+        || row_axis == col_axis
+        || base_key.len() != axes.len()
+    {
+        return Err(MirrorError::Shape);
+    }
+    let center_of = |ax: usize| {
+        let a = &axes[ax];
+        let def = model
+            .parameters()
+            .get(a.parameter)
+            .map_or(0.0, |p| p.default);
+        a.keys
+            .iter()
+            .enumerate()
+            .min_by(|(_, x), (_, y)| (**x - def).abs().total_cmp(&(**y - def).abs()))
+            .map_or(0, |(i, _)| i)
+    };
+    let (r_mid, c_mid) = (center_of(row_axis), center_of(col_axis));
+    let key_at = |ri: usize, ci: usize| {
+        let mut k = base_key.to_vec();
+        k[row_axis] = ri;
+        k[col_axis] = ci;
+        k
+    };
+    let idx = |ri: usize, ci: usize| binding.index(&key_at(ri, ci)).ok_or(MirrorError::Shape);
+    let center_i = idx(r_mid, c_mid)?;
+    let add_pts = |c: &[Point], r: &[Point], col: &[Point]| -> Vec<Point> {
+        c.iter()
+            .zip(r)
+            .zip(col)
+            .map(|((cp, rp), clp)| [rp[0] + clp[0] - cp[0], rp[1] + clp[1] - cp[1]])
+            .collect()
+    };
+    let mut commands = Vec::new();
+    let r_len = axes[row_axis].keys.len();
+    let c_len = axes[col_axis].keys.len();
+    for ri in 0..r_len {
+        if ri == r_mid {
+            continue;
+        }
+        let r_i = idx(ri, c_mid)?;
+        for ci in 0..c_len {
+            if ci == c_mid {
+                continue;
+            }
+            let c_i = idx(r_mid, ci)?;
+            let target_key = key_at(ri, ci);
+            match element {
+                ElementRef::Mesh { name } => {
+                    let m = model
+                        .meshes()
+                        .find(name)
+                        .and_then(|id| model.meshes().get(id))
+                        .ok_or_else(|| MirrorError::Missing(name.clone()))?;
+                    let kfs = &m
+                        .keyforms
+                        .as_ref()
+                        .ok_or_else(|| MirrorError::NoKey(name.clone()))?
+                        .keyforms;
+                    let (kc, kr, kcol) = (&kfs[center_i], &kfs[r_i], &kfs[c_i]);
+                    commands.push(Command::SetMeshKeyform {
+                        name: name.clone(),
+                        key: target_key,
+                        positions: add_pts(&kc.positions, &kr.positions, &kcol.positions),
+                        opacity: (kr.opacity + kcol.opacity - kc.opacity).clamp(0.0, 1.0),
+                        draw_order: kr.draw_order + kcol.draw_order - kc.draw_order,
+                    });
+                }
+                ElementRef::Deformer { name } => {
+                    if let Some(w) = model
+                        .warps()
+                        .find(name)
+                        .and_then(|id| model.warps().get(id))
+                    {
+                        let kfs = &w
+                            .keyforms
+                            .as_ref()
+                            .ok_or_else(|| MirrorError::NoKey(name.clone()))?
+                            .keyforms;
+                        let (kc, kr, kcol) = (&kfs[center_i], &kfs[r_i], &kfs[c_i]);
+                        commands.push(Command::SetWarpKeyform {
+                            name: name.clone(),
+                            key: target_key,
+                            points: add_pts(&kc.points, &kr.points, &kcol.points),
+                            opacity: (kr.opacity + kcol.opacity - kc.opacity).clamp(0.0, 1.0),
+                        });
+                    } else if let Some(rot) = model
+                        .rotations()
+                        .find(name)
+                        .and_then(|id| model.rotations().get(id))
+                    {
+                        let kfs = &rot
+                            .keyforms
+                            .as_ref()
+                            .ok_or_else(|| MirrorError::NoKey(name.clone()))?
+                            .keyforms;
+                        let (kc, kr, kcol) = (&kfs[center_i], &kfs[r_i], &kfs[c_i]);
+                        commands.push(Command::SetRotationKeyform {
+                            name: name.clone(),
+                            key: target_key,
+                            base: RotationBase {
+                                origin: [
+                                    kr.origin[0] + kcol.origin[0] - kc.origin[0],
+                                    kr.origin[1] + kcol.origin[1] - kc.origin[1],
+                                ],
+                                angle_degrees: kr.angle_degrees + kcol.angle_degrees
+                                    - kc.angle_degrees,
+                                scale: (kr.scale + kcol.scale - kc.scale).max(1e-4),
+                                reflect_x: kc.reflect_x,
+                                reflect_y: kc.reflect_y,
+                            },
+                            opacity: (kr.opacity + kcol.opacity - kc.opacity).clamp(0.0, 1.0),
+                        });
+                    } else {
+                        return Err(MirrorError::Missing(name.clone()));
+                    }
+                }
+                ElementRef::Bone { name } => {
+                    let b = model
+                        .bones()
+                        .find(name)
+                        .and_then(|id| model.bones().get(id))
+                        .ok_or_else(|| MirrorError::Missing(name.clone()))?;
+                    let kfs = &b
+                        .keyforms
+                        .as_ref()
+                        .ok_or_else(|| MirrorError::NoKey(name.clone()))?
+                        .keyforms;
+                    let (kc, kr, kcol) = (&kfs[center_i], &kfs[r_i], &kfs[c_i]);
+                    commands.push(Command::SetBoneKeyform {
+                        name: name.clone(),
+                        key: target_key,
+                        base: tsukumoe_core::command::BoneBase {
+                            translation: [
+                                kr.translation[0] + kcol.translation[0] - kc.translation[0],
+                                kr.translation[1] + kcol.translation[1] - kc.translation[1],
+                            ],
+                            rotation_degrees: kr.rotation_degrees + kcol.rotation_degrees
+                                - kc.rotation_degrees,
+                            scale: [
+                                kr.scale[0] + kcol.scale[0] - kc.scale[0],
+                                kr.scale[1] + kcol.scale[1] - kc.scale[1],
+                            ],
+                        },
+                    });
+                }
+                ElementRef::Glue { name } => {
+                    let g = model
+                        .glues()
+                        .find(name)
+                        .and_then(|id| model.glues().get(id))
+                        .ok_or_else(|| MirrorError::Missing(name.clone()))?;
+                    let kfs = &g
+                        .keyforms
+                        .as_ref()
+                        .ok_or_else(|| MirrorError::NoKey(name.clone()))?
+                        .keyforms;
+                    let (kc, kr, kcol) = (kfs[center_i], kfs[r_i], kfs[c_i]);
+                    commands.push(Command::SetGlueKeyform {
+                        name: name.clone(),
+                        key: target_key,
+                        intensity: (kr + kcol - kc).clamp(0.0, 1.0),
+                    });
+                }
+            }
+        }
+    }
+    if commands.is_empty() {
+        return Err(MirrorError::Shape);
+    }
+    Ok((Command::Batch { commands }, "synthesize_corners".to_owned()))
+}
+
 /// For each vertex of `dst` (base shape, in the target's space), the index of
 /// the vertex of `src` whose mirror image is nearest to it. Fails unless the
 /// pairing is one to one and every pair is within the mirror tolerance of the options.

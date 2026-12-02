@@ -323,6 +323,13 @@ pub enum Command {
         value: f32,
         element: ElementRef,
     },
+    /// Replaces the key list of `parameter` on `element` only (resampling its
+    /// keyforms and detaching it from any other elements sharing its binding).
+    SetParameterKeys {
+        parameter: String,
+        element: ElementRef,
+        keys: Vec<f32>,
+    },
     /// Puts the axes of the element's binding in the order of `parameters`
     /// (every axis exactly once), for every element on that binding. The
     /// keyforms follow, so nothing drawn changes; only the order of the grid
@@ -1136,6 +1143,7 @@ impl Model {
             | Command::AddParameterKey { .. }
             | Command::SetAxisOrder { .. }
             | Command::RemoveParameterKey { .. }
+            | Command::SetParameterKeys { .. }
             | Command::SetMeshKeyform { .. }
             | Command::SetMeshKeyformColors { .. }
             | Command::SetWarpKeyform { .. }
@@ -1517,6 +1525,13 @@ mod tests {
                 element: ElementRef::Mesh {
                     name: "Scalp".into(),
                 },
+            },
+            Command::SetParameterKeys {
+                parameter: "ParamAngleX".into(),
+                element: ElementRef::Mesh {
+                    name: "Scalp".into(),
+                },
+                keys: vec![-30.0, 0.0, 30.0],
             },
             Command::SetMeshKeyform {
                 name: "Scalp".into(),
