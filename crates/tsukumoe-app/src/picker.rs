@@ -62,11 +62,11 @@ impl FilePicker for PathInputPicker {
     }
 }
 
-/// The OS file dialogs of macOS and Windows.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// The OS file dialogs of macOS, Windows and Linux.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub struct RfdPicker;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl FilePicker for RfdPicker {
     fn is_native(&self) -> bool {
         true
@@ -105,9 +105,9 @@ impl FilePicker for RfdPicker {
 
 /// The picker the editor starts with on this OS.
 pub fn default_picker() -> Box<dyn FilePicker> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     return Box::new(RfdPicker);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     Box::new(PathInputPicker)
 }
 

@@ -18,11 +18,16 @@ pub fn install_cjk_font(ctx: &Context) -> bool {
             .font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        let list = fonts.families.entry(family).or_default();
-        list.insert(0, "inter".into());
-        list.insert(1, "noto-jp".into());
-    }
+    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+    prop.insert(0, "inter".into());
+    prop.insert(1, "noto-jp".into());
+    // Keep egui's built-in monospace font first so tabular numbers and times
+    // do not jitter; append Noto Sans CJK JP only as fallback.
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .push("noto-jp".into());
     ctx.set_fonts(fonts);
     ctx.data_mut(|d| d.insert_temp(Id::NULL.with("tsukumoe-ui-cjk"), true));
     true

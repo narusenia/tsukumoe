@@ -128,7 +128,7 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
     let strip_w = t.metrics.control + 6.0;
     let mut frame = Frame::default();
     let mut center = whole;
-    let mut overlay: Option<(Side, Rect)> = None;
+    let mut overlays: Vec<(Side, Rect)> = Vec::new();
 
     for side in [Side::Left, Side::Right] {
         let strip = layout.strip(side);
@@ -172,13 +172,13 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
             }
             pinned_panel(ui, layout, host, side, rect, &mut frame);
         } else {
-            overlay = Some((side, rect));
+            overlays.push((side, rect));
         }
     }
 
     draw_node(ui, host, &layout.root, center, &mut Vec::new(), &mut frame);
 
-    if let Some((side, rect)) = overlay {
+    for (side, rect) in overlays {
         let open = layout.strip(side).open.clone().expect("overlay is open");
         floating_panel(&ctx, layout, host, side, rect, &open, &mut frame);
     }
@@ -372,6 +372,16 @@ fn strip_header(
     ui.horizontal(|ui| {
         ui.label(host.title(&ctx, id));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::components::icon_button(
+                ui,
+                Icon::Close,
+                &tr(&ctx, "dialog-close"),
+                crate::Variant::Ghost,
+            )
+            .clicked()
+            {
+                frame.actions.push(Action::Toggle(side, id.to_owned()));
+            }
             let (icon, key) = if pinned {
                 (Icon::Lock, "dock-unpin")
             } else {
@@ -447,6 +457,29 @@ fn floating_panel(
                 strip_header(ui, host, side, id, pinned, frame);
                 host.ui(ui, id);
             });
+            // Inner-edge resize handle so floating overlays can be resized too.
+            let x = match side {
+                Side::Left => rect.right() - GAP,
+                Side::Right => rect.left(),
+            };
+            let handle = Rect::from_min_size(pos2(x, rect.top()), vec2(GAP, rect.height()));
+            let resp = ui.interact(
+                handle,
+                Id::unique(("dock-overlay-width", side as u8)),
+                Sense::drag(),
+            );
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            if resp.dragged()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let w = match side {
+                    Side::Left => p.x - rect.left(),
+                    Side::Right => rect.right() - p.x,
+                };
+                frame.actions.push(Action::Width(side, w));
+            }
         });
     // A press elsewhere (not on this panel, not on a strip button) closes it.
     let strip_w = t.metrics.control + 6.0;
@@ -600,14 +633,20 @@ fn draw_tabs(
             break;
         }
     }
+    let bar_rect = Rect::from_min_size(rect.min, vec2(rect.width(), bar_h));
+    let bar_painter = ui.painter_at(bar_rect);
     let mut x = rect.left();
     for (i, id) in tabs.iter().enumerate() {
         let title = &titles[i];
         let w = sizes[i];
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, bar_h));
         x += w;
+        let visible_r = r.intersect(bar_rect);
+        if visible_r.width() <= 0.0 {
+            continue;
+        }
         let resp = ui.interact(
-            r,
+            visible_r,
             Id::unique(("dock-tab", path.to_vec(), id)),
             Sense::click_and_drag(),
         );
@@ -616,8 +655,11 @@ fn draw_tabs(
         });
         let on = active == i;
         if resp.hovered() && !on {
-            ui.painter()
-                .rect_filled(r.shrink2(vec2(2.0, 3.0)), m.radius, t.colors.control_hover);
+            bar_painter.rect_filled(
+                visible_r.shrink2(vec2(2.0, 3.0)),
+                m.radius,
+                t.colors.control_hover,
+            );
         }
         let color = if on || resp.hovered() {
             t.colors.text
@@ -626,21 +668,23 @@ fn draw_tabs(
         };
         // The icon (or the initial), then the name when it is shown.
         let slot = Rect::from_min_size(r.min, vec2(m.icon + 2.0 * m.pad, bar_h));
-        match host.icon(id) {
-            Some(icon) => icon.image(color, m.icon).paint_at(
-                ui,
-                Rect::from_center_size(slot.center(), vec2(m.icon, m.icon)),
-            ),
-            None => paint_label(
-                ui,
-                slot,
-                &title.chars().take(1).collect::<String>(),
-                color,
-                m.text,
-            ),
+        if slot.right() <= bar_rect.right() + 2.0 {
+            match host.icon(id) {
+                Some(icon) => icon.image(color, m.icon).paint_at(
+                    ui,
+                    Rect::from_center_size(slot.center(), vec2(m.icon, m.icon)),
+                ),
+                None => paint_label(
+                    ui,
+                    slot,
+                    &title.chars().take(1).collect::<String>(),
+                    color,
+                    m.text,
+                ),
+            }
         }
         if shown[i] {
-            ui.painter().text(
+            bar_painter.text(
                 pos2(slot.right() + m.gap - m.pad, r.center().y),
                 Align2::LEFT_CENTER,
                 title,
@@ -650,10 +694,10 @@ fn draw_tabs(
         }
         if on {
             let bar = Rect::from_min_max(
-                pos2(r.left() + m.gap, r.bottom() - 2.0),
-                pos2(r.right() - m.gap, r.bottom()),
+                pos2(visible_r.left() + m.gap, visible_r.bottom() - 2.0),
+                pos2(visible_r.right() - m.gap, visible_r.bottom()),
             );
-            ui.painter().rect_filled(bar, 1.0, t.colors.accent);
+            bar_painter.rect_filled(bar, 1.0, t.colors.accent);
         }
         let resp = resp.on_hover_text(title);
         if resp.clicked() || resp.drag_started() {

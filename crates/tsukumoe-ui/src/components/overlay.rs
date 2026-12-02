@@ -12,8 +12,12 @@ use crate::theme::Theme;
 use super::button::{Variant, icon_button};
 use super::display::Tone;
 
-/// How long a toast stays, in seconds.
+/// How long a standard toast stays, in seconds.
 const TOAST_SECONDS: f64 = 4.0;
+/// Error toasts stay longer so multi-line diagnostics can be read.
+const ERROR_TOAST_SECONDS: f64 = 7.0;
+/// Maximum simultaneous toasts shown on screen.
+const MAX_TOASTS: usize = 4;
 
 struct Toast {
     tone: Tone,
@@ -31,10 +35,22 @@ pub struct Toasts {
 impl Toasts {
     pub fn push(&mut self, ctx: &Context, tone: Tone, text: impl Into<String>) {
         let now = ctx.input(|i| i.time);
+        let duration = if tone == Tone::Error {
+            ERROR_TOAST_SECONDS
+        } else {
+            TOAST_SECONDS
+        };
+        if self.items.len() >= MAX_TOASTS {
+            if let Some(i) = self.items.iter().position(|t| t.tone != Tone::Error) {
+                self.items.remove(i);
+            } else {
+                self.items.remove(0);
+            }
+        }
         self.items.push(Toast {
             tone,
             text: text.into(),
-            until: now + TOAST_SECONDS,
+            until: now + duration,
         });
         ctx.request_repaint();
     }
@@ -49,33 +65,64 @@ impl Toasts {
     }
 
     pub fn show(&mut self, ctx: &Context) {
-        self.expire(ctx.input(|i| i.time));
+        let now = ctx.input(|i| i.time);
+        let dt = f64::from(ctx.input(|i| i.stable_dt));
+        self.expire(now);
         if self.items.is_empty() {
             return;
         }
         let t = Theme::get(ctx);
-        Area::new(Id::unique("tsukumoe-ui-toasts"))
+        let mut dismiss = None;
+        let area = Area::new(Id::unique("tsukumoe-ui-toasts"))
             .order(Order::Tooltip)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-t.metrics.pad, -t.metrics.pad))
-            .interactable(false)
             .show(ctx, |ui| {
+                ui.set_max_width(360.0);
                 ui.spacing_mut().item_spacing.y = t.metrics.gap;
-                for toast in &self.items {
+                for (idx, toast) in self.items.iter().enumerate() {
                     let color = toast.tone.color(&t);
                     Frame::new()
                         .fill(t.colors.surface_raised)
-                        .stroke(Stroke::new(1.0, t.colors.border))
+                        .stroke(Stroke::new(
+                            1.0,
+                            if toast.tone == Tone::Error {
+                                t.colors.error
+                            } else {
+                                t.colors.border
+                            },
+                        ))
                         .corner_radius(t.metrics.radius)
                         .inner_margin(Margin::symmetric(t.metrics.pad as i8, 6))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.add(toast.tone.icon().image(color, t.metrics.icon));
                                 ui.label(RichText::new(&toast.text).color(t.colors.text));
+                                if icon_button(
+                                    ui,
+                                    Icon::Close,
+                                    &tr(ctx, "dialog-close"),
+                                    Variant::Ghost,
+                                )
+                                .clicked()
+                                {
+                                    dismiss = Some(idx);
+                                }
                             });
                         });
                 }
             });
-        ctx.request_repaint_after(Duration::from_millis(250));
+        // Pause expiry while the pointer hovers over the toast stack.
+        if area.response.hovered() {
+            for toast in &mut self.items {
+                toast.until += dt;
+            }
+        }
+        if let Some(i) = dismiss {
+            self.items.remove(i);
+        }
+        if !self.items.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
     }
 }
 

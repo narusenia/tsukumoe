@@ -142,11 +142,44 @@ impl PieMenu {
         PieEvent::Open
     }
 
+    /// Returns from a submenu back to its parent level, if in one.
+    pub fn back(&mut self) -> bool {
+        if let Some(parent) = self.parent.take() {
+            self.items = parent;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Reads the pointer, updates and draws. `released` is whether the
     /// triggering key or button went up this frame.
     pub fn show(&mut self, ctx: &Context, released: bool) -> PieEvent {
+        let screen = ctx.content_rect();
+        if screen.width() > 2.0 * OUTER_RADIUS && screen.height() > 2.0 * OUTER_RADIUS {
+            let pad = OUTER_RADIUS + 8.0;
+            self.center.x = self
+                .center
+                .x
+                .clamp(screen.left() + pad, screen.right() - pad);
+            self.center.y = self
+                .center
+                .y
+                .clamp(screen.top() + pad, screen.bottom() - pad);
+        }
         let pointer = ctx.pointer_latest_pos().unwrap_or(self.center);
-        let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let (cancel, go_back) = ctx.input(|i| {
+            let back = i.key_pressed(egui::Key::Backspace)
+                || (self.parent.is_some()
+                    && i.pointer.primary_clicked()
+                    && pie_hit(self.center, pointer, self.items.len()) == PieHit::Center);
+            (i.key_pressed(egui::Key::Escape), back)
+        });
+        if go_back && self.back() {
+            self.paint(ctx, pointer);
+            ctx.request_repaint();
+            return PieEvent::Open;
+        }
         let event = self.update(pointer, released, cancel);
         if event == PieEvent::Open {
             self.paint(ctx, pointer);
@@ -208,7 +241,21 @@ impl PieMenu {
                         -size.y / 2.0
                     },
                 );
-            let chip = egui::Rect::from_min_size(origin, size).expand2(vec2(7.0, 3.0));
+            let screen = ctx.content_rect().shrink(4.0);
+            let mut chip = egui::Rect::from_min_size(origin, size).expand2(vec2(7.0, 3.0));
+            let mut shift = egui::Vec2::ZERO;
+            if chip.left() < screen.left() {
+                shift.x = screen.left() - chip.left();
+            } else if chip.right() > screen.right() {
+                shift.x = screen.right() - chip.right();
+            }
+            if chip.top() < screen.top() {
+                shift.y = screen.top() - chip.top();
+            } else if chip.bottom() > screen.bottom() {
+                shift.y = screen.bottom() - chip.bottom();
+            }
+            chip = chip.translate(shift);
+            let origin = origin + shift;
             painter.rect_filled(
                 chip,
                 t.metrics.radius + 2.0,

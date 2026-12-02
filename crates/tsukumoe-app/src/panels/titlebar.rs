@@ -189,8 +189,9 @@ pub fn show(
     // Under everything: widgets added later take the click first.
     let bar = ui.interact(rect, ui.scope_id().with("bar"), Sense::click_and_drag());
     let mut op = drag_op(&bar);
+    let fullscreen = ui.input(|i| i.viewport().fullscreen == Some(true));
     let row = |ui: &mut Ui| {
-        if chrome == Chrome::Native {
+        if chrome == Chrome::Native && !fullscreen {
             ui.add_space(TRAFFIC_LIGHTS);
         }
         left(ui);
@@ -233,7 +234,9 @@ pub fn edges(screen: Rect) -> [(ResizeDirection, Rect, CursorIcon); 8] {
         ),
         (
             ResizeDirection::NorthEast,
-            rect(pos2(r - CORNER, t), pos2(r, t + CORNER)),
+            // Keep the NE corner thin (`EDGE`) so it does not swallow clicks
+            // on the close button directly below it.
+            rect(pos2(r - EDGE, t), pos2(r, t + EDGE)),
             CursorIcon::ResizeNorthEast,
         ),
         (

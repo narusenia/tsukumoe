@@ -169,7 +169,7 @@ fn action(
     }
     if let Some(galley) = galley {
         let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(pos, galley, fg);
+        ui.painter_at(rect).galley(pos, galley, fg);
     }
     response
 }

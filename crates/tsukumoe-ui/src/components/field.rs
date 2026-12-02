@@ -47,9 +47,22 @@ pub fn number_or(
     name: &str,
     default: Option<f32>,
 ) -> Response {
+    number_decimals(ui, value, range, speed, name, default, 4)
+}
+
+/// [`number_or`] with an explicit maximum decimal precision (0 for integers).
+pub fn number_decimals(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    speed: f64,
+    name: &str,
+    default: Option<f32>,
+    max_decimals: usize,
+) -> Response {
     let m = Theme::get(ui.ctx()).metrics;
     let fine = ui.input(|i| i.modifiers.shift);
-    let start_id = Id::unique(("number-start", name, ui.next_auto_id()));
+    let start_id = ui.make_persistent_id(("number-start", name));
     let width = if ui
         .data(|d| d.get_temp::<bool>(Id::unique("form-row-fill")))
         .unwrap_or(false)
@@ -63,7 +76,7 @@ pub fn number_or(
         DragValue::new(value)
             .range(range)
             .speed(if fine { speed * 0.1 } else { speed })
-            .fixed_decimals(2),
+            .max_decimals(max_decimals),
     );
     if response.gained_focus() {
         ui.data_mut(|d| d.insert_temp(start_id, *value));
@@ -91,6 +104,47 @@ pub fn number_or(
     response.accessible_name(name)
 }
 
+/// An integer drag field with no decimal places; double-click resets to `default`.
+pub fn number_int(
+    ui: &mut Ui,
+    value: &mut u32,
+    range: RangeInclusive<u32>,
+    name: &str,
+    default: Option<u32>,
+) -> Response {
+    let mut f = *value as f32;
+    let r = number_decimals(
+        ui,
+        &mut f,
+        (*range.start() as f32)..=(*range.end() as f32),
+        1.0,
+        name,
+        default.map(|d| d as f32),
+        0,
+    );
+    *value = f.round().clamp(*range.start() as f32, *range.end() as f32) as u32;
+    r
+}
+
+/// A live numeric field that reports every change immediately as
+/// `Some((Some(new_value), ended))`, and `Some((None, true))` when the drag
+/// or text edit finishes without a final delta.
+pub fn number_live(
+    ui: &mut Ui,
+    original: f32,
+    range: RangeInclusive<f32>,
+    speed: f64,
+    name: &str,
+    default: Option<f32>,
+    max_decimals: usize,
+) -> Option<(Option<f32>, bool)> {
+    let mut value = original;
+    let response = number_decimals(ui, &mut value, range, speed, name, default, max_decimals);
+    let ended = response.drag_stopped() || response.lost_focus();
+    let changed = response.changed() && value != original;
+    (changed || ended).then_some((changed.then_some(value), ended))
+}
+
 /// A [`number`] field for a value the caller keeps elsewhere (a model): while
 /// it is dragged or typed in, it shows the draft, and gives the finished value
 /// once, when the edit ends and the value is not `value`. Escape drops the edit.
@@ -101,7 +155,7 @@ pub fn number_edit(
     speed: f64,
     name: &str,
 ) -> Option<f32> {
-    let draft_id = Id::unique(("number-draft", name, ui.next_auto_id()));
+    let draft_id = ui.make_persistent_id(("number-draft", name));
     let draft = ui.data(|d| d.get_temp::<f32>(draft_id));
     let mut shown = draft.unwrap_or(value);
     let response = number(ui, &mut shown, range, speed, name);

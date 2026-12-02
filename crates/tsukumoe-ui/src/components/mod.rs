@@ -11,7 +11,10 @@ mod toggle;
 pub use button::{Variant, button, button_wide, icon_button, icon_text_button};
 pub use container::{collapsible, list, panel, selectable_row, tabs};
 pub use display::{Tone, badge, form_row, group_rule, hint, label, progress, section_header, tip};
-pub use field::{color_picker, number, number_edit, number_or, select, slider, text_input};
+pub use field::{
+    color_picker, number, number_decimals, number_edit, number_int, number_live, number_or, select,
+    slider, text_input,
+};
 pub use overlay::{
     DIALOG_WIDTH, Toasts, dialog, dialog_sized, menu_item, menu_item_checked, menu_item_icon,
     menu_sub_icon, menu_sub_stay_open,

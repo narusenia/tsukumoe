@@ -56,10 +56,19 @@ pub fn form_row<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R
         );
         ui.spacing_mut().combo_width = ui.available_width().max(48.0);
         // A number field in the row takes the width left, like the other fields.
+        // Restore any outer value so nested `form_row` calls stay isolated.
         let fill = Id::unique("form-row-fill");
+        let prev = ui.data(|d| d.get_temp::<bool>(fill));
         ui.data_mut(|d| d.insert_temp(fill, true));
         let out = add(ui);
-        ui.data_mut(|d| d.remove_temp::<bool>(fill));
+        ui.data_mut(|d| match prev {
+            Some(v) => {
+                d.insert_temp(fill, v);
+            }
+            None => {
+                d.remove_temp::<bool>(fill);
+            }
+        });
         out
     })
     .inner

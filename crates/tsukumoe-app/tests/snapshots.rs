@@ -1258,6 +1258,7 @@ fn bones_snapshot(mode: Mode, name: &str, overlay: bool) {
     let mut harness = Harness::builder().with_size(size).wgpu().build_ui_state(
         move |ui, tool: &mut BoneTool| {
             let ctx = ui.ctx().clone();
+            egui_extras::install_image_loaders(&ctx);
             tsukumoe_ui::install_cjk_font(&ctx);
             set_language(&ctx, Language::En);
             set_mode(&ctx, mode);
@@ -1332,6 +1333,7 @@ fn view_aids_snapshot(mode: Mode, name: &str) {
     let mut harness = Harness::builder().with_size(size).wgpu().build_ui_state(
         move |ui, state: &mut (ViewAids, bool)| {
             let ctx = ui.ctx().clone();
+            egui_extras::install_image_loaders(&ctx);
             tsukumoe_ui::install_cjk_font(&ctx);
             set_language(&ctx, Language::En);
             set_mode(&ctx, mode);

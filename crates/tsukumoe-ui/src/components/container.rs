@@ -119,7 +119,7 @@ pub fn selectable_row(ui: &mut Ui, selected: bool, icon: Option<Icon>, text: &st
     } else {
         c.text_muted
     };
-    ui.painter().galley(pos, galley, color);
+    ui.painter_at(rect).galley(pos, galley, color);
     response
 }
 
@@ -175,7 +175,7 @@ pub fn collapsible<R>(
         vec2(m.icon, m.icon),
     );
     icon.image(t.colors.text_muted, m.icon).paint_at(ui, at);
-    ui.painter().text(
+    ui.painter_at(rect).text(
         egui::pos2(at.right() + m.gap, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
