@@ -332,3 +332,100 @@ fn mutated_and_truncated_input_never_panics() {
         }
     }
 }
+
+#[test]
+fn sixteen_bit_psd_with_preceding_additional_block_finds_lr16() {
+    // Build a 16-bit PSD whose `Lr16` block comes after a 4-byte `Mt16` block.
+    // Because the PSD header is 26 bytes (2 mod 4), aligning absolute offsets
+    // to 4 would jump 2 bytes into `Lr16`'s `"8BIM"` signature and drop all layers.
+    let mut spec = PsdSpec::new(
+        4,
+        4,
+        vec![Node::Layer(LayerSpec::solid(
+            "Layer16",
+            0,
+            0,
+            4,
+            4,
+            [255, 0, 0, 255],
+        ))],
+    );
+    spec.depth16 = true;
+    spec.lr16 = true;
+    let mut psd_bytes = write(&spec);
+    // Locate `8BIMLr16` and insert an empty `8BIMMt16\0\0\0\0` block right before it.
+    let needle = b"8BIMLr16";
+    let pos = psd_bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("Lr16 block present");
+    // Patch the Layer & Mask Info section length (at offset 26 + 4 + 4 = 34).
+    let lm_len_off = 34;
+    let old_lm_len = u32::from_be_bytes(psd_bytes[lm_len_off..lm_len_off + 4].try_into().unwrap());
+    let extra = b"8BIMMt16\0\0\0\0";
+    psd_bytes[lm_len_off..lm_len_off + 4]
+        .copy_from_slice(&(old_lm_len + extra.len() as u32).to_be_bytes());
+    psd_bytes.splice(pos..pos, extra.iter().copied());
+
+    let psd = Psd::read(&mut Cursor::new(&psd_bytes), &Limits::default()).unwrap();
+    assert_eq!(psd.entries.len(), 1);
+    assert_eq!(psd.entries[0].name, "Layer16");
+}
+
+#[test]
+fn group_blend_mode_from_lsct_is_preserved_and_reported() {
+    let group = GroupSpec::new(
+        "Folder",
+        vec![Node::Layer(LayerSpec::solid(
+            "Child",
+            0,
+            0,
+            4,
+            4,
+            [10, 20, 30, 255],
+        ))],
+    );
+    let mut bytes = write(&PsdSpec::new(4, 4, vec![Node::Group(group)]));
+    // Find the group opener `8BIMlsct` block (length 4, type 1) and extend it to
+    // length 12 with `"8BIMmul "` (matching Photoshop's lsct blend mode layout).
+    let needle = b"8BIMlsct\0\0\0\x04\0\0\0\x01";
+    let pos = bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("lsct opener");
+    let lm_len_off = 34;
+    let li_len_off = 38;
+    let inc = |buf: &mut [u8], off: usize, delta: u32| {
+        let v = u32::from_be_bytes(buf[off..off + 4].try_into().unwrap());
+        buf[off..off + 4].copy_from_slice(&(v + delta).to_be_bytes());
+    };
+    inc(&mut bytes, lm_len_off, 8);
+    inc(&mut bytes, li_len_off, 8);
+    let folder_pascal = b"\x06Folder\0";
+    let fp = bytes
+        .windows(folder_pascal.len())
+        .rposition(|w| w == folder_pascal)
+        .expect("pascal name");
+    let extra_len_off = fp - 8 - 4;
+    inc(&mut bytes, extra_len_off, 8);
+    bytes[pos + 8..pos + 12].copy_from_slice(&12u32.to_be_bytes());
+    bytes.splice(pos + 16..pos + 16, b"8BIMmul ".iter().copied());
+
+    let psd = Psd::read(&mut Cursor::new(&bytes), &Limits::default()).unwrap();
+    assert_eq!(psd.entries[0].blend_key_str(), "mul ");
+    let scan = crate::scan::Scan::new(
+        &psd,
+        &mut Cursor::new(&bytes),
+        &Limits::default(),
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(scan.groups[0].blend, "mul ");
+    assert!(
+        scan.notes
+            .iter()
+            .any(|n| n.code == "blend_mode" && n.layer == "Folder"),
+        "expected group blend_mode note, got {:?}",
+        scan.notes
+    );
+}

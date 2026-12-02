@@ -365,6 +365,7 @@ impl Psd {
             visible: bool,
             name: String,
             divider: u32,
+            group_blend: Option<[u8; 4]>,
             mask: bool,
             adjustment: Option<[u8; 4]>,
             effects: bool,
@@ -424,6 +425,7 @@ impl Psd {
                 visible: flags & 2 == 0,
                 name: pascal.iter().map(|&b| char::from(b)).collect(),
                 divider: 0,
+                group_blend: None,
                 mask: mask_len > 0,
                 adjustment: None,
                 effects: false,
@@ -432,6 +434,7 @@ impl Psd {
                 c,
                 &mut raw.name,
                 &mut raw.divider,
+                &mut raw.group_blend,
                 &mut raw.adjustment,
                 &mut raw.effects,
             )?;
@@ -511,7 +514,11 @@ impl Psd {
                 z,
                 rect: raw.rect,
                 opacity: raw.opacity,
-                blend_key: raw.blend_key,
+                blend_key: if is_group {
+                    raw.group_blend.unwrap_or(raw.blend_key)
+                } else {
+                    raw.blend_key
+                },
                 visible: raw.visible,
                 clipping: raw.clipping,
                 channels: raw.channels,
@@ -711,6 +718,9 @@ fn unpack_row(packed: &[u8], out: &mut [u8]) -> Result<(), PsdError> {
     if o == out.len() { Ok(()) } else { Err(bad) }
 }
 
+/// Maximum UTF-16 code units allowed in a `luni` Unicode layer name.
+const MAX_LAYER_NAME_UNITS: u64 = 32_768;
+
 /// Finds the `Lr16` / `Lr32` block that holds the layer info of 16 and 32
 /// bit files. The reader is just past the (empty) layer info.
 fn find_wide_layer_info<R: Read + Seek>(
@@ -727,15 +737,36 @@ fn find_wide_layer_info<R: Read + Seek>(
         let key = c.array::<4>("additional info")?;
         let len = u64::from(c.u32("additional info")?);
         c.need(len, "additional info")?;
+        let start = c.pos;
         if &key == b"Lr16" || &key == b"Lr32" {
-            return Ok(Some((c.pos, c.pos + len)));
+            return Ok(Some((start, start + len)));
         }
-        let next = c.pos + len;
-        c.seek(next, "additional info")?;
-        // Blocks are padded to a multiple of four.
-        let aligned = next.next_multiple_of(4);
-        if aligned > next && aligned <= c.end {
-            c.seek(aligned, "additional info")?;
+        let next = start + len;
+        // Additional layer info blocks are padded by their own length (2 or 4
+        // bytes relative to block start; note the PSD header is 26 bytes so
+        // absolute offsets can be 2 mod 4). Probe candidate starts for the next
+        // `8BIM`/`8B64` signature just like `read_blocks`.
+        let mut found = None;
+        for cand in [
+            next,
+            start + len.next_multiple_of(2),
+            start + len.next_multiple_of(4),
+            next.next_multiple_of(2),
+            next.next_multiple_of(4),
+        ] {
+            if cand < next || cand + 12 > c.end {
+                continue;
+            }
+            c.seek(cand, "additional info")?;
+            let probe = c.array::<4>("additional info")?;
+            c.seek(cand, "additional info")?;
+            if probe == SIG || probe == SIG64 {
+                found = Some(cand);
+                break;
+            }
+        }
+        if found.is_none() {
+            return Ok(None);
         }
     }
     Ok(None)
@@ -746,6 +777,7 @@ fn read_blocks<R: Read + Seek>(
     c: &mut Cur<'_, R>,
     name: &mut String,
     divider: &mut u32,
+    group_blend: &mut Option<[u8; 4]>,
     adjustment: &mut Option<[u8; 4]>,
     effects: &mut bool,
 ) -> Result<(), PsdError> {
@@ -763,6 +795,9 @@ fn read_blocks<R: Read + Seek>(
         match &key {
             b"luni" if len >= 4 => {
                 let n = u64::from(c.u32("unicode name")?);
+                if n > MAX_LAYER_NAME_UNITS {
+                    return Err(PsdError::TooLarge("unicode name"));
+                }
                 if n.checked_mul(2).is_none_or(|b| b > len - 4) {
                     return Err(PsdError::Malformed("unicode name length"));
                 }
@@ -775,7 +810,16 @@ fn read_blocks<R: Read + Seek>(
                     .collect();
                 *name = String::from_utf16_lossy(&units);
             }
-            b"lsct" | b"lsdk" if len >= 4 => *divider = c.u32("section divider")?,
+            b"lsct" | b"lsdk" if len >= 4 => {
+                *divider = c.u32("section divider")?;
+                if len >= 12 {
+                    let bsig = c.array::<4>("section divider blend")?;
+                    let bkey = c.array::<4>("section divider blend")?;
+                    if bsig == SIG || bsig == SIG64 {
+                        *group_blend = Some(bkey);
+                    }
+                }
+            }
             b"lrFX" | b"lfx2" | b"lmfx" => *effects = true,
             k if ADJUSTMENT_KEYS.contains(&k) => *adjustment = Some(*k),
             _ => {}

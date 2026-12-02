@@ -29,7 +29,12 @@ pub struct ScannedGroup {
     /// Index into [`Scan::groups`].
     pub parent: Option<usize>,
     pub opacity: u8,
+    /// The PSD blend key of the group (`pass`, `norm`, `mul `, etc.).
+    pub blend: String,
     pub visible: bool,
+    /// Index of the entry in [`Psd::entries`].
+    #[serde(skip)]
+    pub entry: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -120,7 +125,9 @@ impl Scan {
                         name: e.name.clone(),
                         parent,
                         opacity: e.opacity,
+                        blend: e.blend_key_str(),
                         visible: e.visible,
+                        entry: i,
                     });
                 }
                 EntryKind::Layer => {
@@ -131,15 +138,27 @@ impl Scan {
                     let (rect, image_hash) = match bounds {
                         Some(b) => {
                             let hash = image.hash_rect(b);
-                            (
-                                Some([
-                                    e.rect.left + b.left,
-                                    e.rect.top + b.top,
-                                    e.rect.left + b.right,
-                                    e.rect.top + b.bottom,
-                                ]),
-                                hash,
-                            )
+                            let left = e
+                                .rect
+                                .left
+                                .checked_add(b.left)
+                                .ok_or(PsdError::Malformed("layer rect overflow"))?;
+                            let top = e
+                                .rect
+                                .top
+                                .checked_add(b.top)
+                                .ok_or(PsdError::Malformed("layer rect overflow"))?;
+                            let right = e
+                                .rect
+                                .left
+                                .checked_add(b.right)
+                                .ok_or(PsdError::Malformed("layer rect overflow"))?;
+                            let bottom = e
+                                .rect
+                                .top
+                                .checked_add(b.bottom)
+                                .ok_or(PsdError::Malformed("layer rect overflow"))?;
+                            (Some([left, top, right, bottom]), hash)
                         }
                         None => (None, String::new()),
                     };
@@ -204,6 +223,12 @@ impl Scan {
                 .iter()
                 .find(|l| l.entry == entry)
                 .map(|l| l.key.clone())
+                .or_else(|| {
+                    scan.groups
+                        .iter()
+                        .find(|g| g.entry == entry)
+                        .map(|g| g.key.clone())
+                })
                 .unwrap_or_else(|| psd.entries[entry].name.clone())
         };
         for w in &psd.warnings {
@@ -223,6 +248,15 @@ impl Scan {
             });
         }
         let mut notes = Vec::new();
+        for g in &self.groups {
+            if g.blend != "pass" && g.blend != "norm" {
+                notes.push(Note {
+                    code: "blend_mode",
+                    layer: g.key.clone(),
+                    message: format!("group blend mode '{}' has no counterpart: Normal", g.blend),
+                });
+            }
+        }
         for l in &self.layers {
             if l.rect.is_none() {
                 notes.push(Note {
