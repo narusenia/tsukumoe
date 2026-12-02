@@ -53,18 +53,25 @@ pub fn tools(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
 }
 
 /// The flyout of the active tool, right of the tool bar: boxes stacked down
-/// from the top, left-aligned. The caller draws the boxes (see `boxed`).
+/// from the top, left-aligned, constrained inside `rect` with vertical scroll
+/// so tall tool option panels never clip off the bottom edge.
 pub fn flyout(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
     let bar = ctx
         .data(|d| d.get_temp::<f32>(tools_width_id()))
         .unwrap_or(32.0);
+    let max_h = (rect.height() - 2.0 * MARGIN).max(80.0);
     area(
         "tsukumoe-viewport-flyout",
         rect.left_top() + vec2(2.0 * MARGIN + bar, MARGIN),
         Align2::LEFT_TOP,
     )
     .show(ctx, |ui| {
-        ui.with_layout(Layout::top_down(Align::LEFT), add);
+        egui::ScrollArea::vertical()
+            .id_salt("tsukumoe-viewport-flyout-scroll")
+            .max_height(max_h)
+            .show(ui, |ui| {
+                ui.with_layout(Layout::top_down(Align::LEFT), add);
+            });
     });
 }
 
@@ -241,7 +248,7 @@ fn key_line(ctx: &egui::Context, theme: &Theme, place: &Place) -> (String, Color
         ),
         Place::Off { label } => (
             format!("{}: {label}", tr(ctx, "keyform-off")),
-            theme.colors.text_muted,
+            theme.colors.warning,
         ),
     }
 }

@@ -383,19 +383,9 @@ pub fn paint(painter: &Painter, theme: &Theme, m: &Mapper, bounds: [f32; 4]) {
     painter.rect_stroke(
         rect,
         0.0,
-        Stroke::new(1.0, c.accent.gamma_multiply(0.85)),
+        Stroke::new(1.5, c.accent.gamma_multiply(0.85)),
         StrokeKind::Outside,
     );
-    for corner in [
-        rect.left_top(),
-        rect.right_top(),
-        rect.left_bottom(),
-        rect.right_bottom(),
-    ] {
-        let dot = Rect::from_center_size(corner, vec2(6.0, 6.0));
-        painter.rect_filled(dot, 1.0, c.surface);
-        painter.rect_stroke(dot, 1.0, Stroke::new(1.0, c.accent), StrokeKind::Inside);
-    }
 }
 
 #[cfg(test)]

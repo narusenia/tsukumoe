@@ -401,8 +401,20 @@ impl Viewport {
                 );
             }
         }
+        let overlay_rect = if view.aids.rulers {
+            let r = view_overlay::RULER;
+            Rect::from_min_max(
+                pos2(
+                    (rect.left() + r).min(rect.right()),
+                    (rect.top() + r).min(rect.bottom()),
+                ),
+                rect.max,
+            )
+        } else {
+            rect
+        };
         if self.solo.is_some() {
-            paint_solo_badge(ui, rect, view);
+            paint_solo_badge(ui, overlay_rect, view);
         }
         let (ops, mut actions) = match view.tool {
             Tool::Mesh => {
@@ -419,11 +431,16 @@ impl Viewport {
                 (Vec::new(), actions)
             }
         };
-        if let Some(action) = toolbar::show(ui.ctx(), rect, view.tool, view.proportional.on, keymap)
-        {
+        if let Some(action) = toolbar::show(
+            ui.ctx(),
+            overlay_rect,
+            view.tool,
+            view.proportional.on,
+            keymap,
+        ) {
             actions.push(action);
         }
-        if let Some(op) = overlay::zoom_bar(ui.ctx(), rect, view.camera.zoom) {
+        if let Some(op) = overlay::zoom_bar(ui.ctx(), overlay_rect, view.camera.zoom) {
             match op {
                 overlay::ZoomOp::In => view.camera.zoom_at(1.25, [0.5, 0.5]),
                 overlay::ZoomOp::Out => view.camera.zoom_at(0.8, [0.5, 0.5]),
@@ -464,13 +481,13 @@ impl Viewport {
                     let at = mapper.to_model([p.x, p.y]);
                     lines.push(format!("{:.2}, {:.2}", at[0], at[1]));
                 }
-                overlay::info(ui.ctx(), rect, &lines);
+                overlay::info(ui.ctx(), overlay_rect, &lines);
             }
         }
         let has_reference = view.reference.is_some();
         let mut open = view.aids_open;
         let mut aids = view.aids.clone();
-        overlay::top_right(ui.ctx(), rect, |ui| {
+        overlay::top_right(ui.ctx(), overlay_rect, |ui| {
             actions.extend(view_overlay::options(
                 ui,
                 &mut aids,
@@ -698,6 +715,7 @@ impl Viewport {
                 &scene.frame.draw_list(&scene.model),
                 mapper.to_model([at.x, at.y]),
             ) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 view.set_hover(ui.ctx(), Selection::Mesh(name));
             }
         }
@@ -858,6 +876,14 @@ impl Viewport {
         tool.whole = modifiers.command;
         if let (Some(name), Some(shape)) = (&name, &shape) {
             tool.sanitize(shape.world_points().len());
+            if tool_input
+                && response.hovered()
+                && !response.dragged()
+                && let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
+                && deformer_tool::hit_test(shape, &mapper, hover) != deformer_tool::Hit::Nothing
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            }
             if escape {
                 tool.cancel();
             }
@@ -1025,6 +1051,14 @@ impl Viewport {
         match tool.mode {
             Mode::Bones => {
                 if tool_input
+                    && response.hovered()
+                    && !response.dragged()
+                    && let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
+                    && bone_tool::pick_joint(&joints, &mapper, hover).is_some()
+                {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                }
+                if tool_input
                     && response.drag_started_by(primary)
                     && let Some(at) = pressed
                 {
@@ -1047,7 +1081,7 @@ impl Viewport {
                 if clicked && let Some(p) = now {
                     match picked {
                         Some(name) => view.select_only(Selection::Bone(name)),
-                        None => match BoneTool::add_command(
+                        None if modifiers.shift => match BoneTool::add_command(
                             model,
                             &space,
                             &mapper,
@@ -1061,10 +1095,31 @@ impl Viewport {
                             }
                             Err(e) => ops.push(Err(e)),
                         },
+                        None => {
+                            view.clear_selection();
+                            view.touch();
+                        }
                     }
                 }
             }
             Mode::Weights => {
+                if !ui.ctx().text_edit_focused() {
+                    let (shrink, grow) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::OpenBracket),
+                            i.key_pressed(egui::Key::CloseBracket),
+                        )
+                    });
+                    if shrink {
+                        tool.brush.radius = (tool.brush.radius - 8.0).clamp(8.0, 200.0);
+                    }
+                    if grow {
+                        tool.brush.radius = (tool.brush.radius + 8.0).clamp(8.0, 200.0);
+                    }
+                }
+                if tool_input && response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
                 if clicked && let Some(name) = picked.clone() {
                     view.select_only(Selection::Bone(name));
                 } else if let Some((mesh, bone)) = &target {
@@ -1228,6 +1283,15 @@ impl Viewport {
         if let Some((name, mesh)) = &mesh {
             tool.sanitize(mesh.positions.len());
             tool.center = crate::mirror::center(model, &view.mirror_center);
+            if tool_input && response.hovered() && !response.dragged() {
+                if tool.pen {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                } else if let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
+                    && mesh_tool::hit_test(&shown, &mesh.indices, &mapper, hover) != Hit::Nothing
+                {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                }
+            }
             if escape {
                 tool.cancel();
             }

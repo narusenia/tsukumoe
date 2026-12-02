@@ -183,20 +183,19 @@ fn mask_rows(ui: &mut Ui, ctx: &egui::Context, model: &Model, mesh: &str) -> Opt
     }
     let candidates = crate::draw_style::mask_candidates(model, mesh);
     if !candidates.is_empty() {
-        ui.spacing_mut().combo_width = ui.available_width();
-        egui::ComboBox::from_id_salt(("mask-add", mesh))
-            .selected_text(tr(ctx, "inspector-mask-add"))
-            .show_ui(ui, |ui| {
-                for c in &candidates {
-                    if ui.selectable_label(false, c).clicked() {
-                        let mut all = names.clone();
-                        all.push(c.clone());
-                        out = Some(set(all, m.mask_inverted));
-                    }
-                }
-            })
-            .response
-            .accessible_name(tr(ctx, "inspector-mask-add"));
+        let placeholder = tr(ctx, "inspector-mask-add");
+        let mut options: Vec<(Option<String>, &str)> = vec![(None, placeholder.as_str())];
+        options.extend(candidates.iter().map(|c| (Some(c.clone()), c.as_str())));
+        let mut picked: Option<String> = None;
+        let response =
+            tsukumoe_ui::select(ui, ("mask-add", mesh), &placeholder, &mut picked, &options);
+        if response.changed()
+            && let Some(chosen) = picked
+        {
+            let mut all = names.clone();
+            all.push(chosen);
+            out = Some(set(all, m.mask_inverted));
+        }
     }
     if !names.is_empty() {
         let mut inverted = m.mask_inverted;
@@ -339,6 +338,25 @@ pub fn show_at(
         hint(ui, tr(&ctx, "inspector-none"));
         return None;
     };
+    let mut command = None;
+    egui::ScrollArea::vertical()
+        .id_salt("inspector-scroll")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            command = show_at_inner(ui, ctx.clone(), model, selection, deformer, requests, at);
+        });
+    command
+}
+
+fn show_at_inner(
+    ui: &mut Ui,
+    ctx: egui::Context,
+    model: &Model,
+    selection: &Selection,
+    deformer: Option<&DeformerTool>,
+    requests: &mut Requests,
+    at: &dyn Fn(ParameterId) -> f32,
+) -> Option<Command> {
     let mut command = None;
     match selection {
         Selection::Bone(name) => {

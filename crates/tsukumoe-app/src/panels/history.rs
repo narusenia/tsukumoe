@@ -135,7 +135,16 @@ pub fn show(ui: &mut Ui, dispatcher: &mut Dispatcher) {
                     .label
                     .as_deref()
                     .map_or_else(|| tr(&ctx, "history-initial"), |l| humanize(&ctx, l));
-                let response = selectable_row(ui, row.state == RowState::Current, None, &text);
+                let undone = row.state == RowState::Undone;
+                let response = if undone {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(0.55);
+                        selectable_row(ui, false, None, &text)
+                    })
+                    .inner
+                } else {
+                    selectable_row(ui, row.state == RowState::Current, None, &text)
+                };
                 if response.clicked() {
                     jump = Some(row.position);
                 }

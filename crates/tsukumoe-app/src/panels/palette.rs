@@ -413,14 +413,33 @@ fn paint_tail(ui: &Ui, rect: &Rect, item: &Item) {
     let color = theme.colors.text_muted;
     let mut right = rect.right() - theme.metrics.pad;
     if let Some(shortcut) = &item.shortcut {
-        let r = ui.painter().text(
-            pos2(right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            shortcut,
-            font.clone(),
-            color,
+        let galley = ui.painter().layout_no_wrap(
+            shortcut.clone(),
+            egui::FontId::monospace(theme.metrics.text - 1.5),
+            theme.colors.text,
         );
-        right = r.left() - theme.metrics.pad;
+        let pad_x = 5.0;
+        let pad_y = 2.0;
+        let cap = Rect::from_min_max(
+            pos2(
+                right - galley.size().x - 2.0 * pad_x,
+                rect.center().y - galley.size().y / 2.0 - pad_y,
+            ),
+            pos2(right, rect.center().y + galley.size().y / 2.0 + pad_y),
+        );
+        ui.painter().rect(
+            cap,
+            3.0,
+            theme.colors.control,
+            egui::Stroke::new(1.0, theme.colors.border_strong),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(cap.left() + pad_x, cap.center().y - galley.size().y / 2.0),
+            galley,
+            theme.colors.text,
+        );
+        right = cap.left() - theme.metrics.pad;
     }
     ui.painter().text(
         pos2(right, rect.center().y),

@@ -39,6 +39,26 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let name = name.as_str();
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
+    egui::ScrollArea::vertical()
+        .id_salt("keys-scroll")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            show_inner(ui, model, view, name, p, selection, &mut outs, &t);
+        });
+    outs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_inner(
+    ui: &mut Ui,
+    model: &Model,
+    view: &mut ViewState,
+    name: &str,
+    p: &tsukumoe_core::elements::Parameter,
+    selection: &[crate::view::Selection],
+    outs: &mut Vec<Out>,
+    t: &dyn Fn(&str) -> String,
+) {
     tsukumoe_ui::section_header(ui, name);
     // Rename, range, repeat and delete of the parameter, where its keys are.
     tsukumoe_ui::collapsible(
@@ -47,7 +67,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         &t("param-settings"),
         false,
         |ui| {
-            super::parameters::settings_section(ui, model, name, p, &mut outs);
+            super::parameters::settings_section(ui, model, name, p, outs);
         },
     );
     // The keys of the selected element.
@@ -123,11 +143,10 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     {
         // With several axes: the pad (which also names the combination).
         if binding.axes().len() > 1 {
-            pad_section(ui, model, view, &element, &mut outs);
+            pad_section(ui, model, view, &element, outs);
         }
-        mirror_row(ui, model, view, &element, &mut outs);
+        mirror_row(ui, model, view, &element, outs);
     }
-    outs
 }
 
 /// The pad of an element with two or more axes: the key combinations of two
@@ -149,7 +168,8 @@ fn pad_section(
     let n = binding.axes().len();
     let (mut r, mut c) = view.grid_axes;
     if r >= n || c >= n || r == c {
-        (r, c) = (0, 1);
+        // Axis 0 (e.g. X) is horizontal (column), axis 1 (e.g. Y) is vertical (row).
+        (r, c) = (1, 0);
     }
     let name_of = |i: usize| {
         model
@@ -292,9 +312,33 @@ fn pad_section(
         rect,
         4.0,
         theme.colors.surface,
-        Stroke::new(1.0, theme.colors.border),
+        Stroke::new(1.0, theme.colors.border_strong),
         egui::StrokeKind::Inside,
     );
+    let grid_stroke = Stroke::new(1.0, theme.colors.border_strong.gamma_multiply(0.55));
+    let tick_font = egui::FontId::monospace(9.0);
+    for &vc in ckeys {
+        let x = to_screen(vc, rmin).x;
+        painter.line_segment([pos2(x, inner.top()), pos2(x, inner.bottom())], grid_stroke);
+        painter.text(
+            pos2(x, rect.bottom() - 1.0),
+            egui::Align2::CENTER_BOTTOM,
+            format!("{vc:.0}"),
+            tick_font.clone(),
+            theme.colors.text_muted,
+        );
+    }
+    for &vr in rkeys {
+        let y = to_screen(cmin, vr).y;
+        painter.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], grid_stroke);
+        painter.text(
+            pos2(rect.left() + 2.0, y),
+            egui::Align2::LEFT_CENTER,
+            format!("{vr:.0}"),
+            tick_font.clone(),
+            theme.colors.text_muted,
+        );
+    }
     let source = view
         .mirror_source
         .as_ref()

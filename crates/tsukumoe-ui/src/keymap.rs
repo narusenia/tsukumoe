@@ -254,7 +254,7 @@ fn is_text_edit_shortcut(s: &KeyboardShortcut) -> bool {
 }
 
 /// The text form of a shortcut that [`parse_shortcut`] reads back.
-fn shortcut_keys(s: &KeyboardShortcut) -> String {
+pub fn shortcut_keys(s: &KeyboardShortcut) -> String {
     let m = s.modifiers;
     let mut parts = Vec::new();
     if m.command {

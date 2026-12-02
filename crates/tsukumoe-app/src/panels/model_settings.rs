@@ -231,7 +231,28 @@ fn info_section(
             for (field, current) in fields {
                 let name = t(&format!("model-settings-{field}"));
                 let key = format!("info.{field}");
-                let edited = form_row(ui, &name, |ui| text_field(ui, drafts, &key, current, &name));
+                let edited = if field == "notes" {
+                    form_row(ui, &name, |ui| {
+                        let draft = drafts
+                            .entry(key.clone())
+                            .or_insert_with(|| current.to_owned());
+                        let response = ui
+                            .add_sized(
+                                egui::vec2(ui.available_width(), 54.0),
+                                egui::TextEdit::multiline(draft).desired_rows(3),
+                            )
+                            .accessible_name(&name);
+                        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        let done = response.lost_focus() && !escaped && draft != current;
+                        let out = done.then(|| draft.clone());
+                        if !response.has_focus() {
+                            drafts.remove(&key);
+                        }
+                        out
+                    })
+                } else {
+                    form_row(ui, &name, |ui| text_field(ui, drafts, &key, current, &name))
+                };
                 if let Some(text) = edited {
                     let mut next = info.clone();
                     match field {

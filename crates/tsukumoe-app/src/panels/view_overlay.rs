@@ -312,6 +312,10 @@ pub fn options(
             ) {
                 aids.grid_step = v.max(0.0);
             }
+            if aids.grid_step == 0.0 {
+                let muted = Theme::get(&ctx).colors.text_muted;
+                ui.label(egui::RichText::new("Auto").small().color(muted));
+            }
         });
         ui.add_enabled_ui(
             !aids.guides_x.is_empty() || !aids.guides_y.is_empty(),

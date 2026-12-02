@@ -139,21 +139,15 @@ fn field(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, nam
 }
 
 fn param_combo(ui: &mut Ui, model: &Model, value: &mut String, name: &str) -> bool {
-    let mut changed = false;
-    egui::ComboBox::from_id_salt(("param", name))
-        .selected_text(value.clone())
-        .width(110.0)
-        .show_ui(ui, |ui| {
-            for (_, p, _) in model.parameters().iter() {
-                if ui.selectable_label(value == p, p).clicked() && value != p {
-                    *value = p.to_owned();
-                    changed = true;
-                }
-            }
-        })
-        .response
-        .accessible_name(name);
-    changed
+    let names: Vec<String> = model
+        .parameters()
+        .iter()
+        .map(|(_, p, _)| p.to_owned())
+        .collect();
+    let options: Vec<(String, &str)> = names.iter().map(|p| (p.clone(), p.as_str())).collect();
+    let before = value.clone();
+    let response = tsukumoe_ui::select(ui, ("physics-param", name), name, value, &options);
+    response.changed() && *value != before
 }
 
 fn channel_combo(ui: &mut Ui, ctx: &egui::Context, value: &mut Channel) -> bool {
@@ -382,10 +376,17 @@ fn pendulum(
         (&mut feel.length, "physics-length-knob"),
     ] {
         form_row(ui, &t(key), |ui| {
-            let r = slider(ui, value, 0.0..=1.0, &t(key));
-            any_changed |= r.changed();
-            any_active |= r.dragged() || r.has_focus();
-            any_stopped |= done(&r);
+            ui.horizontal(|ui| {
+                let r = slider(ui, value, 0.0..=1.0, &t(key));
+                any_changed |= r.changed();
+                any_active |= r.dragged() || r.has_focus();
+                any_stopped |= done(&r);
+                ui.label(
+                    egui::RichText::new(format!("{:.0}%", *value * 100.0))
+                        .monospace()
+                        .color(tsukumoe_ui::Theme::get(&ctx).colors.text_muted),
+                );
+            });
         });
     }
     if any_changed {

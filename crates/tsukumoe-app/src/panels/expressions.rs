@@ -179,10 +179,15 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         view.expression = st;
         return outs;
     };
-    fades(ui, &name, &expression, &mut outs);
-    items(ui, model, &name, &expression, &mut outs);
-    ui.add_space(4.0);
-    actions(ui, model, view, &name, &expression, &mut st, &mut outs);
+    egui::ScrollArea::vertical()
+        .id_salt("expressions-scroll")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            fades(ui, &name, &expression, &mut outs);
+            items(ui, model, &name, &expression, &mut outs);
+            ui.add_space(4.0);
+            actions(ui, model, view, &name, &expression, &mut st, &mut outs);
+        });
     if st.previewing() {
         st.apply(model, view, &expression);
     }

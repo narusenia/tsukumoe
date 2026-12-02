@@ -31,6 +31,7 @@ pub fn show(ui: &mut Ui, recent: &[PathBuf]) -> Vec<String> {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 4.0).max(8.0));
         ui.heading(tr(&ctx, "app-title"));
+        hint(ui, format!("v{}", env!("CARGO_PKG_VERSION")));
         ui.add_space(12.0);
         for (key, action, variant) in [
             ("menu-new", "file.new", Variant::Primary),

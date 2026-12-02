@@ -25,7 +25,7 @@ pub use components::{
 };
 pub use font::{has_cjk_font, install_cjk_font};
 pub use icons::{Icon, icon};
-pub use keymap::{Keymap, KeymapFile, parse_shortcut};
+pub use keymap::{Keymap, KeymapFile, parse_shortcut, shortcut_keys};
 pub use lang::{language, set_language, tr, tr_args};
 pub use pie::{DEAD_RADIUS, OUTER_RADIUS, PieEvent, PieHit, PieItem, PieMenu, pie_hit};
 pub use theme::{

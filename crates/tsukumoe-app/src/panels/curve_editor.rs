@@ -194,17 +194,34 @@ pub fn show(
     let x_of = |time: f32| rect.left() + view.timeline.x_of(time);
     let painter = ui.painter_at(outer);
     painter.rect_filled(outer, 0.0, theme.colors.surface);
-    for v in [hi - (hi - lo) * 0.08, lo + (hi - lo) * 0.08] {
+    let y_step = crate::view_aids::nice_step(hi - lo, (rect.height() / 36.0).clamp(2.0, 8.0));
+    for v in crate::view_aids::ticks(lo, hi, y_step, 16) {
         let y = plane.y_of(v);
+        if y < rect.top() + 4.0 || y > rect.bottom() - 4.0 {
+            continue;
+        }
+        let is_zero = v.abs() < y_step * 1e-3;
         painter.line_segment(
             [pos2(rect.left(), y), pos2(rect.right(), y)],
-            Stroke::new(1.0, theme.colors.border),
+            Stroke::new(
+                1.0,
+                if is_zero {
+                    theme.colors.border_strong
+                } else {
+                    theme.colors.border.gamma_multiply(0.6)
+                },
+            ),
         );
+        let label = if (v - v.round()).abs() < 1e-3 {
+            format!("{v:.0}")
+        } else {
+            format!("{v:.2}")
+        };
         painter.text(
             pos2(outer.left() + 8.0, y),
             egui::Align2::LEFT_CENTER,
-            format!("{v:.2}"),
-            egui::FontId::proportional(10.0),
+            label,
+            egui::FontId::monospace(10.0),
             theme.colors.text_muted,
         );
     }

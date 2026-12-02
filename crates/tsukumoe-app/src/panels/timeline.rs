@@ -618,12 +618,16 @@ fn body(
                 }
                 tick += step;
             }
-            // The motion's length.
+            // The motion's length and shaded region past the end.
             let end_x = track.left() + view.timeline.x_of(motion.duration);
+            if end_x < track.right() {
+                let past = Rect::from_min_max(pos2(end_x.max(track.left()), rect.top()), rect.max);
+                painter.rect_filled(past, 0.0, theme.colors.background.gamma_multiply(0.45));
+            }
             if end_x >= track.left() && end_x <= track.right() {
                 painter.line_segment(
                     [pos2(end_x, rect.top()), pos2(end_x, rect.bottom())],
-                    Stroke::new(1.0, theme.colors.border_strong),
+                    Stroke::new(1.5, theme.colors.border_strong),
                 );
             }
             // Lanes.
@@ -642,7 +646,7 @@ fn body(
                 if on {
                     painter.rect_filled(lane.union(label), 0.0, theme.colors.control);
                 }
-                painter.text(
+                ui.painter_at(label.shrink2(vec2(4.0, 0.0))).text(
                     pos2(label.left() + 8.0, label.center().y),
                     egui::Align2::LEFT_CENTER,
                     target_name(model, curve.target),

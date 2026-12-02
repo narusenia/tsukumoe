@@ -141,11 +141,13 @@ pub fn options(ui: &mut egui::Ui, tool: &mut BoneTool) {
             ui.label(t("bone-brush-radius"));
             ui.add(egui::Slider::new(&mut tool.brush.radius, 8.0..=200.0).show_value(false))
                 .accessible_name(t("bone-brush-radius"));
+            ui.label(format!("{:.0}px", tool.brush.radius));
         });
         ui.horizontal(|ui| {
             ui.label(t("bone-brush-strength"));
             ui.add(egui::Slider::new(&mut tool.brush.strength, 0.05..=1.0).show_value(false))
                 .accessible_name(t("bone-brush-strength"));
+            ui.label(format!("{:.0}%", tool.brush.strength * 100.0));
         });
     });
 }

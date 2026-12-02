@@ -47,10 +47,10 @@ impl SettingsTab {
     }
 }
 
-/// What the open dialog holds: the tab, and the shortcut fields being typed in.
+/// What the open dialog holds: the tab, and the shortcut row being recorded.
 pub struct SettingsState {
     pub tab: SettingsTab,
-    texts: Vec<String>,
+    recording: Option<usize>,
     error: Option<String>,
     /// The words the shortcut list is narrowed by.
     filter: String,
@@ -66,17 +66,9 @@ const BODY_MAX: f32 = 900.0;
 impl Editor {
     /// Opens the settings dialog on `tab`.
     pub(super) fn open_settings(&mut self, tab: SettingsTab) {
-        let texts = ACTIONS
-            .iter()
-            .map(|a| {
-                self.keymap
-                    .keys_text(a, actions::context_of(a))
-                    .unwrap_or_default()
-            })
-            .collect();
         self.dialog = Some(Dialog::Settings(Box::new(SettingsState {
             tab,
-            texts,
+            recording: None,
             error: None,
             filter: String::new(),
             pie_mode: 0,
@@ -136,7 +128,7 @@ impl Editor {
                                     self.keymap_contents(
                                         ctx,
                                         ui,
-                                        &mut state.texts,
+                                        &mut state.recording,
                                         &mut state.error,
                                         &mut state.filter,
                                     );
@@ -579,7 +571,7 @@ impl Editor {
         &mut self,
         ctx: &Context,
         ui: &mut Ui,
-        texts: &mut [String],
+        recording: &mut Option<usize>,
         error: &mut Option<String>,
         filter: &mut String,
     ) {
@@ -588,14 +580,61 @@ impl Editor {
         let name = t("filter-name");
         text_input(ui, filter, &name, &name);
         ui.add_space(4.0);
+        // Capture a pressed key chord when a row is actively recording.
+        if let Some(idx) = *recording
+            && let Some(action) = ACTIONS.get(idx)
+        {
+            let captured = ctx.input(|i| {
+                i.events.iter().find_map(|e| match *e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((key, modifiers)),
+                    _ => None,
+                })
+            });
+            if let Some((key, modifiers)) = captured {
+                let context = actions::context_of(action);
+                if key == egui::Key::Escape && modifiers.is_none() {
+                    *recording = None;
+                } else if matches!(key, egui::Key::Backspace | egui::Key::Delete)
+                    && modifiers.is_none()
+                {
+                    changed |= self.keymap.unbind(action, context);
+                    *error = None;
+                    *recording = None;
+                } else {
+                    let mut m = egui::Modifiers::NONE;
+                    if modifiers.command {
+                        m.command = true;
+                    } else {
+                        m.ctrl = modifiers.ctrl;
+                        m.mac_cmd = modifiers.mac_cmd;
+                    }
+                    m.alt = modifiers.alt;
+                    m.shift = modifiers.shift;
+                    let keys = tsukumoe_ui::shortcut_keys(&egui::KeyboardShortcut::new(m, key));
+                    match self.keymap.bind(action, context, &keys) {
+                        Ok(()) => {
+                            changed = true;
+                            *error = None;
+                        }
+                        Err(_) => *error = Some(t("keymap-bad")),
+                    }
+                    *recording = None;
+                }
+            }
+        }
         let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
         // Two columns so every field starts at the same place, with room between the
-        // name and the field, and a field only as wide as a key chord needs.
+        // name and the shortcut recorder button.
         egui::Grid::new("tsukumoe-keymap")
             .num_columns(2)
             .spacing([20.0, 6.0])
             .show(ui, |ui| {
-                for (action, text) in ACTIONS.iter().zip(texts.iter_mut()) {
+                for (idx, action) in ACTIONS.iter().enumerate() {
                     let label = t(&actions::label_key(action));
                     let haystack = format!("{label} {action}").to_lowercase();
                     if !words.iter().all(|w| haystack.contains(w)) {
@@ -605,29 +644,45 @@ impl Editor {
                         ui.set_min_width(300.0);
                         ui.label(label);
                     });
-                    let r = ui
-                        .scope(|ui| {
-                            ui.set_width(180.0);
-                            text_input(ui, text, action, "")
-                        })
-                        .inner;
-                    ui.end_row();
-                    if r.lost_focus() {
-                        let context = actions::context_of(action);
-                        let text = text.trim();
-                        if text.is_empty() {
-                            changed |= self.keymap.unbind(action, context);
-                            *error = None;
+                    let context = actions::context_of(action);
+                    let current = self
+                        .keymap
+                        .keys_text(action, context)
+                        .and_then(|s| tsukumoe_ui::parse_shortcut(&s).ok())
+                        .map(|s| ctx.format_shortcut(&s));
+                    let is_recording = *recording == Some(idx);
+                    ui.horizontal(|ui| {
+                        let caption = if is_recording {
+                            "...".to_owned()
                         } else {
-                            match self.keymap.bind(action, context, text) {
-                                Ok(()) => {
-                                    changed = true;
-                                    *error = None;
-                                }
-                                Err(_) => *error = Some(t("keymap-bad")),
+                            current.clone().unwrap_or_else(|| "\u{2014}".to_owned())
+                        };
+                        let variant = if is_recording {
+                            Variant::Primary
+                        } else {
+                            Variant::Secondary
+                        };
+                        let r = ui
+                            .scope(|ui| {
+                                ui.set_min_width(140.0);
+                                button(ui, &caption, variant)
+                            })
+                            .inner;
+                        if r.clicked() {
+                            *recording = if is_recording { None } else { Some(idx) };
+                            *error = None;
+                        }
+                        if current.is_some()
+                            && tsukumoe_ui::icon_button(ui, Icon::Close, action, Variant::Ghost)
+                                .clicked()
+                        {
+                            changed |= self.keymap.unbind(action, context);
+                            if is_recording {
+                                *recording = None;
                             }
                         }
-                    }
+                    });
+                    ui.end_row();
                 }
             });
         let colors = tsukumoe_ui::Theme::get(ctx).colors;
@@ -650,12 +705,8 @@ impl Editor {
         }
         if button(ui, &t("keymap-reset"), Variant::Secondary).clicked() {
             self.keymap = actions::cubism_compatible();
-            for (action, text) in ACTIONS.iter().zip(texts.iter_mut()) {
-                *text = self
-                    .keymap
-                    .keys_text(action, actions::context_of(action))
-                    .unwrap_or_default();
-            }
+            *recording = None;
+            *error = None;
             changed = true;
         }
         if changed {

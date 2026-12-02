@@ -216,6 +216,8 @@ fn row(
     let mut changed = false;
     let bg = ui.painter().add(egui::Shape::Noop);
     let narrow = ui.available_width() < TWO_LINE_BELOW;
+    let focused = view.param_focus.as_deref() == Some(name);
+    let has_selection = !param_ops::elements(selection).is_empty();
     let row = ui.scope(|ui| {
         if narrow {
             // Name and buttons above, slider and number below, each as wide as the panel allows.
@@ -267,68 +269,155 @@ fn row(
                 )
                 .changed();
             });
-            return;
-        }
-        ui.horizontal(|ui| {
-            grip(ui, name);
-            link_button(ui, model, view, name, outs);
-            // What follows the slider: the number, the reset button and the gaps before them.
-            let after = NUMBER_WIDTH + RESET_WIDTH + 2.0 * ui.spacing().item_spacing.x;
-            // The name gives way in a narrow panel, so the slider keeps its least width
-            // and the number stays inside.
-            let label =
-                (ui.available_width() - after - MIN_SLIDER_WIDTH - ui.spacing().item_spacing.x)
-                    .clamp(MIN_LABEL_WIDTH, LABEL_WIDTH);
-            ui.allocate_ui_with_layout(
-                Vec2::new(label, m.control),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    // The slider starts at the same x on every row, whatever the name.
-                    ui.set_min_width(label);
-                    name_label(ui, model, view, name, outs);
-                },
-            );
-            let width = (ui.available_width() - after).max(MIN_SLIDER_WIDTH);
-            let slider_rect = ui
-                .allocate_ui(Vec2::new(width, m.control), |ui| {
-                    let r = slider(ui, &mut value, p.min..=p.max, name);
-                    changed |= r.changed();
-                    r.rect
-                })
-                .inner;
-            if let Some(keys) = &keys {
-                if changed && !shift {
-                    let threshold = (p.max - p.min) * SNAP_POINTS / slider_rect.width().max(1.0);
-                    value = param_ops::snap(keys, value, threshold);
+        } else {
+            ui.horizontal(|ui| {
+                grip(ui, name);
+                link_button(ui, model, view, name, outs);
+                // What follows the slider: the number, the reset button and the gaps before them.
+                let after = NUMBER_WIDTH + RESET_WIDTH + 2.0 * ui.spacing().item_spacing.x;
+                // The name gives way in a narrow panel, so the slider keeps its least width
+                // and the number stays inside.
+                let label =
+                    (ui.available_width() - after - MIN_SLIDER_WIDTH - ui.spacing().item_spacing.x)
+                        .clamp(MIN_LABEL_WIDTH, LABEL_WIDTH);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(label, m.control),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        // The slider starts at the same x on every row, whatever the name.
+                        ui.set_min_width(label);
+                        name_label(ui, model, view, name, outs);
+                    },
+                );
+                let width = (ui.available_width() - after).max(MIN_SLIDER_WIDTH);
+                let slider_rect = ui
+                    .allocate_ui(Vec2::new(width, m.control), |ui| {
+                        let r = slider(ui, &mut value, p.min..=p.max, name);
+                        changed |= r.changed();
+                        r.rect
+                    })
+                    .inner;
+                if let Some(keys) = &keys {
+                    if changed && !shift {
+                        let threshold =
+                            (p.max - p.min) * SNAP_POINTS / slider_rect.width().max(1.0);
+                        value = param_ops::snap(keys, value, threshold);
+                    }
+                    paint_keys(ui, slider_rect, keys, p.min, p.max, value);
                 }
-                paint_keys(ui, slider_rect, keys, p.min, p.max, value);
-            }
-            let speed = f64::from((p.max - p.min).abs()) / 200.0;
-            changed |= number_or(
+                let speed = f64::from((p.max - p.min).abs()) / 200.0;
+                changed |= number_or(
+                    ui,
+                    &mut value,
+                    p.min..=p.max,
+                    speed.max(1e-4),
+                    name,
+                    Some(p.default),
+                )
+                .changed();
+                if reset_button(ui, value == p.default) {
+                    value = p.default;
+                    changed = true;
+                }
+            });
+        }
+        if focused && has_selection {
+            inline_key_bar(
                 ui,
-                &mut value,
-                p.min..=p.max,
-                speed.max(1e-4),
+                model,
                 name,
-                Some(p.default),
-            )
-            .changed();
-            if reset_button(ui, value == p.default) {
-                value = p.default;
-                changed = true;
-            }
-        });
+                p,
+                &mut value,
+                &mut changed,
+                keys.as_deref(),
+                selection,
+                outs,
+            );
+        }
     });
-    highlight(
-        ui,
-        bg,
-        row.response.rect,
-        view.param_focus.as_deref() == Some(name),
-    );
+    highlight(ui, bg, row.response.rect, focused);
     if changed {
         view.set_param(name, p, value);
     }
     Some(row.response.rect)
+}
+
+/// Inline keyframe controls shown under the focused parameter row so the user
+/// can bind, step between keys, or add/remove keys without leaving Parameters.
+#[allow(clippy::too_many_arguments)]
+fn inline_key_bar(
+    ui: &mut Ui,
+    model: &Model,
+    name: &str,
+    p: &Parameter,
+    value: &mut f32,
+    changed: &mut bool,
+    keys: Option<&[f32]>,
+    selection: &[Selection],
+    outs: &mut Vec<Out>,
+) {
+    let ctx = ui.ctx().clone();
+    let t = |k: &str| tr(&ctx, k);
+    let range = p.max - p.min;
+    let on_key = keys.is_some_and(|k| param_ops::on_key(k, *value, range).is_some());
+    ui.horizontal(|ui| {
+        ui.add_space(GRIP_WIDTH + ui.spacing().item_spacing.x);
+        match keys {
+            None => {
+                if icon_button(ui, Icon::Link, &t("param-bind"), Variant::Secondary).clicked() {
+                    outs.push(match param_ops::bind(model, name, selection) {
+                        Ok(op) => Out::Op(op),
+                        Err(e) => Out::Error(e.key()),
+                    });
+                }
+            }
+            Some(keys) => {
+                if icon_button(ui, Icon::ChevronLeft, &t("param-key-prev"), Variant::Ghost)
+                    .clicked()
+                    && let Some(k) = param_ops::neighbour(keys, *value, range, -1)
+                {
+                    *value = k;
+                    *changed = true;
+                }
+                if icon_button(ui, Icon::ChevronRight, &t("param-key-next"), Variant::Ghost)
+                    .clicked()
+                    && let Some(k) = param_ops::neighbour(keys, *value, range, 1)
+                {
+                    *value = k;
+                    *changed = true;
+                }
+                ui.add_enabled_ui(!on_key, |ui| {
+                    if icon_button(ui, Icon::Plus, &t("param-key-add"), Variant::Secondary)
+                        .clicked()
+                    {
+                        outs.push(match param_ops::add_key(model, name, *value, selection) {
+                            Ok(op) => Out::Op(op),
+                            Err(e) => Out::Error(e.key()),
+                        });
+                    }
+                });
+                ui.add_enabled_ui(on_key, |ui| {
+                    if icon_button(ui, Icon::Minus, &t("param-key-remove"), Variant::Ghost)
+                        .clicked()
+                    {
+                        outs.push(
+                            match param_ops::remove_key(model, name, *value, selection) {
+                                Ok(op) => Out::Confirm(Kind::Key, name.to_owned(), op),
+                                Err(e) => Out::Error(e.key()),
+                            },
+                        );
+                    }
+                });
+                let theme = tsukumoe_ui::Theme::get(&ctx);
+                let (glyph, color) = if on_key {
+                    ("\u{25c6}", theme.colors.warning)
+                } else {
+                    ("\u{25c7}", theme.colors.text_muted)
+                };
+                ui.label(egui::RichText::new(glyph).small().color(color));
+            }
+        }
+    });
 }
 
 /// The handle at the start of a row: dragging it carries the parameter's name.

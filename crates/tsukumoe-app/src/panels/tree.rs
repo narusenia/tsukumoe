@@ -147,7 +147,8 @@ fn kind_icon(kind: Kind) -> Icon {
     match kind {
         Kind::Part => Icon::Folder,
         Kind::Mesh => Icon::Image,
-        Kind::Warp | Kind::Rotation => Icon::Settings,
+        Kind::Warp => Icon::Grid,
+        Kind::Rotation => Icon::Rotate,
         Kind::Glue => Icon::Link,
     }
 }
@@ -361,8 +362,9 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             } else {
                 rect.right() - 4.0
             };
-            // The parent deformer of a mesh in the parts panel: a gear and its name,
-            // left of the "..." button, never taking the whole row.
+            // The parent deformer of a mesh in the parts panel: its icon and name,
+            // aligned to a fixed right edge left of the Solo and "..." columns so
+            // badges never overlap buttons and line up cleanly across rows.
             let mut name_right = right;
             if panel == Panel::Parts
                 && row.kind == Kind::Mesh
@@ -370,16 +372,17 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 && !row.chain.is_empty()
             {
                 let font = FontId::proportional(theme.metrics.text - 1.0);
-                let color = theme.colors.text_muted.gamma_multiply(0.8);
+                let color = theme.colors.text_muted;
                 let galley = ui
                     .painter()
                     .layout_no_wrap(parent.clone(), font.clone(), color);
-                let room = (more_rect.left() - 2.0) - (cols.name_x + 48.0);
+                let badge_right = solo_rect.left() - 2.0;
+                let room = badge_right - (cols.name_x + 48.0);
                 let width = (icon_size + 6.0 + galley.size().x + 6.0).min(room);
                 if width > icon_size + 14.0 {
                     let badge = Rect::from_min_max(
-                        pos2(more_rect.left() - 2.0 - width, rect.top() + 3.0),
-                        pos2(more_rect.left() - 2.0, rect.bottom() - 3.0),
+                        pos2(badge_right - width, rect.top() + 3.0),
+                        pos2(badge_right, rect.bottom() - 3.0),
                     );
                     let click = ui.interact(badge, response.id.with("badge"), Sense::click());
                     let tip = row.chain.join(" \u{203a} ");
@@ -390,13 +393,16 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                         ui.painter()
                             .rect_filled(badge, 3.0, theme.colors.control_hover);
                     }
+                    let badge_icon = if model.warps().find(parent).is_some() {
+                        Icon::Grid
+                    } else {
+                        Icon::Rotate
+                    };
                     let gear = Rect::from_center_size(
                         pos2(badge.left() + 3.0 + icon_size / 2.0, badge.center().y),
                         vec2(icon_size - 2.0, icon_size - 2.0),
                     );
-                    Icon::Settings
-                        .image(color, icon_size - 2.0)
-                        .paint_at(ui, gear);
+                    badge_icon.image(color, icon_size - 2.0).paint_at(ui, gear);
                     ui.painter_at(badge.shrink2(vec2(2.0, 0.0))).galley(
                         pos2(gear.right() + 3.0, badge.center().y - galley.size().y / 2.0),
                         galley,
