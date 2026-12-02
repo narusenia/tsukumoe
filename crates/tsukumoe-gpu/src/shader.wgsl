@@ -31,7 +31,9 @@ fn vs(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    let t = textureSample(tex, samp, in.uv);
+    let raw = textureSample(tex, samp, in.uv);
+    let inside = all(in.uv >= vec2<f32>(0.0)) && all(in.uv <= vec2<f32>(1.0));
+    let t = select(vec4<f32>(0.0), raw, inside);
     var c = t.rgb * params.multiply.rgb;
     c = c + params.screen.rgb * t.a - c * params.screen.rgb;
     var k = 1.0;
@@ -45,6 +47,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 // Mask generation: the texture alpha, combined by maximum blending.
 @fragment
 fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
-    let a = textureSample(tex, samp, in.uv).a;
+    let raw_a = textureSample(tex, samp, in.uv).a;
+    let inside = all(in.uv >= vec2<f32>(0.0)) && all(in.uv <= vec2<f32>(1.0));
+    let a = select(0.0, raw_a, inside);
     return vec4<f32>(a, a, a, a);
 }

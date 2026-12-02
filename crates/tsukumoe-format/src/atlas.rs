@@ -14,13 +14,15 @@
 
 use std::collections::BTreeMap;
 
-use tsukumoe_core::atlas::{Placement, pack};
+use tsukumoe_core::atlas::pack;
 use tsukumoe_core::compiled::CompiledModel;
 
 use crate::Error;
 
-/// UVs may stray this far outside 0 to 1 (rounding) and still count as inside.
-const UV_SLACK: f32 = 1e-3;
+/// Maximum UV overhang outside `0.0..=1.0` that will be expanded with a
+/// transparent margin so contour-offset and outside-texture meshes still pack
+/// into an atlas page. Larger ranges (e.g. tiled textures) stay unpacked.
+const MAX_OUTSIDE_UV: f32 = 0.5;
 
 /// How the pages are made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,14 +153,73 @@ fn blit(page: &mut [u8], page_width: u32, image: &Decoded, x: u32, y: u32, paddi
 
 /// Where each old texture ended up.
 enum Home {
-    /// A rectangle of a page of the new list.
+    /// A rectangle of a page of the new list. `origin` is where the original
+    /// image's `(0, 0)` pixel sits on the page (shifted by any transparent
+    /// outside-UV margin), and `size` is the original image's width & height.
     Packed {
         page: usize,
-        at: Placement,
+        origin: (u32, u32),
         size: (u32, u32),
     },
     /// Its own place in the new list.
     Alone(usize),
+}
+
+/// Expands `img` with transparent pixels on any side where mesh UVs extend
+/// outside `0..=1`, returning the padded image and its `(left, top)` offset.
+/// Returns `None` if the padded image would exceed `max_size` or `MAX_DECODED_BYTES`.
+fn pad_transparent(
+    img: Decoded,
+    uv_bounds: [f32; 4],
+    max_size: u32,
+) -> Option<(Decoded, (u32, u32))> {
+    let [u_min, v_min, u_max, v_max] = uv_bounds;
+    if u_min >= 0.0 && v_min >= 0.0 && u_max <= 1.0 && v_max <= 1.0 {
+        return Some((img, (0, 0)));
+    }
+    let margin = |over: f32, dim: u32| -> u32 {
+        if over <= 0.0 {
+            0
+        } else {
+            // +1 px transparent guard ring so bilinear filtering at the outer
+            // vertex never picks up a neighbour tile or opaque edge pixel.
+            (over * dim as f32).ceil() as u32 + 1
+        }
+    };
+    let ml = margin(-u_min, img.width);
+    let mr = margin(u_max - 1.0, img.width);
+    let mt = margin(-v_min, img.height);
+    let mb = margin(v_max - 1.0, img.height);
+    let ew = img.width.checked_add(ml)?.checked_add(mr)?;
+    let eh = img.height.checked_add(mt)?.checked_add(mb)?;
+    if ew > max_size || eh > max_size {
+        return None;
+    }
+    let bytes = (ew as usize).checked_mul(eh as usize)?.checked_mul(4)?;
+    if bytes > MAX_DECODED_BYTES {
+        return None;
+    }
+    let mut rgba = vec![0u8; bytes];
+    let row_bytes = img.width as usize * 4;
+    for y in 0..img.height as usize {
+        let src = y * row_bytes;
+        let dst = ((y + mt as usize) * ew as usize + ml as usize) * 4;
+        rgba[dst..dst + row_bytes].copy_from_slice(&img.rgba[src..src + row_bytes]);
+    }
+    Some((
+        Decoded {
+            width: ew,
+            height: eh,
+            rgba,
+        },
+        (ml, mt),
+    ))
+}
+
+struct Prepared {
+    img: Decoded,
+    offset: (u32, u32),
+    orig_size: (u32, u32),
 }
 
 /// Packs the textures `compiled` uses, and moves its meshes' texture numbers
@@ -169,9 +230,10 @@ pub fn build(
     textures: &[&[u8]],
     options: &AtlasOptions,
 ) -> Result<(Vec<Vec<u8>>, AtlasReport), Error> {
-    // Which textures meshes use, and whether every mesh's UVs stay inside.
+    // Which textures meshes use, and each texture's UV bounding box.
     let mut used = vec![false; textures.len()];
-    let mut inside = vec![true; textures.len()];
+    let mut uv_bounds = vec![[0.0f32, 0.0, 1.0, 1.0]; textures.len()];
+    let mut packable = vec![true; textures.len()];
     for def in compiled.meshes.iter() {
         let t = def.texture as usize;
         if t >= textures.len() {
@@ -180,21 +242,41 @@ pub fn build(
         used[t] = true;
         let start = def.vertex_start as usize * 2;
         let uvs = &compiled.mesh_uvs[start..start + def.vertex_count as usize * 2];
-        if uvs
-            .iter()
-            .any(|&c| !(-UV_SLACK..=1.0 + UV_SLACK).contains(&c))
-        {
-            inside[t] = false;
+        for uv in uvs.as_chunks::<2>().0 {
+            if !(-MAX_OUTSIDE_UV..=1.0 + MAX_OUTSIDE_UV).contains(&uv[0])
+                || !(-MAX_OUTSIDE_UV..=1.0 + MAX_OUTSIDE_UV).contains(&uv[1])
+            {
+                packable[t] = false;
+                break;
+            }
+            uv_bounds[t][0] = uv_bounds[t][0].min(uv[0]);
+            uv_bounds[t][1] = uv_bounds[t][1].min(uv[1]);
+            uv_bounds[t][2] = uv_bounds[t][2].max(uv[0]);
+            uv_bounds[t][3] = uv_bounds[t][3].max(uv[1]);
         }
     }
-    let decoded: BTreeMap<usize, Decoded> = (0..textures.len())
-        .filter(|&t| used[t] && inside[t])
-        .map(|t| decode(t, textures[t]).map(|d| (t, d)))
-        .collect::<Result<_, _>>()?;
+    let mut decoded: BTreeMap<usize, Prepared> = BTreeMap::new();
+    for (t, &bytes) in textures.iter().enumerate() {
+        if !used[t] || !packable[t] {
+            continue;
+        }
+        let img = decode(t, bytes)?;
+        let orig_size = (img.width, img.height);
+        if let Some((padded, offset)) = pad_transparent(img, uv_bounds[t], options.max_size) {
+            decoded.insert(
+                t,
+                Prepared {
+                    img: padded,
+                    offset,
+                    orig_size,
+                },
+            );
+        }
+    }
     let candidates: Vec<usize> = decoded.keys().copied().collect();
     let sizes: Vec<(u32, u32)> = candidates
         .iter()
-        .map(|t| (decoded[t].width, decoded[t].height))
+        .map(|t| (decoded[t].img.width, decoded[t].img.height))
         .collect();
     let packing = pack(&sizes, options.max_size, options.padding);
     let placed = packing.slots.iter().flatten().count();
@@ -217,13 +299,14 @@ pub fn build(
                 continue;
             };
             let t = candidates[i];
-            blit(&mut page, pw, &decoded[&t], at.x, at.y, options.padding);
+            let p = &decoded[&t];
+            blit(&mut page, pw, &p.img, at.x, at.y, options.padding);
             homes.insert(
                 t,
                 Home::Packed {
                     page: n,
-                    at,
-                    size: (decoded[&t].width, decoded[&t].height),
+                    origin: (at.x + p.offset.0, at.y + p.offset.1),
+                    size: p.orig_size,
                 },
             );
         }
@@ -243,7 +326,7 @@ pub fn build(
         };
         match home {
             Home::Alone(n) => def.texture = *n as u32,
-            Home::Packed { page, at, size } => {
+            Home::Packed { page, origin, size } => {
                 let (pw, ph) = sizes_of_pages[*page];
                 let start = def.vertex_start as usize * 2;
                 let end = start + def.vertex_count as usize * 2;
@@ -251,8 +334,8 @@ pub fn build(
                     .as_chunks_mut::<2>()
                     .0
                 {
-                    uv[0] = (at.x as f32 + uv[0] * size.0 as f32) / pw as f32;
-                    uv[1] = (at.y as f32 + uv[1] * size.1 as f32) / ph as f32;
+                    uv[0] = (origin.0 as f32 + uv[0] * size.0 as f32) / pw as f32;
+                    uv[1] = (origin.1 as f32 + uv[1] * size.1 as f32) / ph as f32;
                 }
                 def.texture = *page as u32;
             }

@@ -208,3 +208,53 @@ fn the_padding_around_an_image_repeats_its_edge() {
     assert!(filled > 2 * 8 * 8, "{filled}");
     assert!(w >= 8);
 }
+
+#[test]
+fn contour_offset_outside_uvs_pack_with_transparent_margin() {
+    let mut m = Model::new();
+    m.apply(Command::AddPart {
+        name: "P".into(),
+        parent: None,
+    })
+    .unwrap();
+    let mut project = Project::new(Manifest::new(None));
+    for (i, &color) in COLORS.iter().enumerate().take(2) {
+        // Mesh with outside-texture UVs (-0.1..=1.1, like contour_mesh offset).
+        m.apply(Command::AddMesh {
+            name: format!("M{i}"),
+            part: "P".into(),
+            positions: vec![[-0.1, -0.1], [1.1, -0.1], [-0.1, 1.1], [1.1, 1.1]],
+            uvs: vec![[-0.1, -0.1], [1.1, -0.1], [-0.1, 1.1], [1.1, 1.1]],
+            indices: vec![0, 1, 2, 2, 1, 3],
+        })
+        .unwrap();
+        m.apply(Command::SetMeshTexture {
+            name: format!("M{i}"),
+            texture: i as u32,
+        })
+        .unwrap();
+        project
+            .files
+            .insert(format!("textures/t{i:03}.png"), png(20, 20, color));
+    }
+    write_model(&m, &mut project).unwrap();
+    let (bytes, report) = runtime_bytes_with(&project, Some(&AtlasOptions::default())).unwrap();
+    // Both outside-UV textures should pack onto a single atlas page.
+    assert_eq!((report.before, report.after), (2, 1));
+    assert_eq!(colour_of(&bytes, 0), COLORS[0]);
+    assert_eq!(colour_of(&bytes, 1), COLORS[1]);
+    // Sampling at the outer vertex UV (-0.1, -0.1) on the atlas page must hit
+    // transparent pixels rather than smeared opaque edge pixels.
+    let buf = AlignedBuf::from_bytes(&bytes);
+    let tmod = Tmod::parse(&buf).unwrap();
+    let def = tmod.model.meshes[0];
+    let u0 = tmod.model.mesh_uvs[def.vertex_start as usize * 2];
+    let v0 = tmod.model.mesh_uvs[def.vertex_start as usize * 2 + 1];
+    let (w, h, rgba) = decode(tmod.texture(def.texture as usize).unwrap());
+    let (x, y) = ((u0 * w as f32) as u32, (v0 * h as f32) as u32);
+    let at = (y * w + x) as usize * 4;
+    assert_eq!(
+        [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]],
+        [0, 0, 0, 0]
+    );
+}

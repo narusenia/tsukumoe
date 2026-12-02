@@ -1225,10 +1225,14 @@ mod tests {
         // Escape ends the chain.
         t.cancel();
         assert_eq!(t.pen_from(), None);
-        // A refused edge says why and leaves the start where it was.
+        // Extending outside the texture works just like inside.
         assert!(matches!(pen(&mut t, &g, [0.0, 0.0]), Ok(None)));
-        let far = pen(&mut t, &g, [-9.0, -9.0]);
-        assert!(far.is_err());
+        assert!(pen(&mut t, &g, [-9.0, -9.0]).unwrap().is_some());
+        // A refused edge leaves the start where it was.
+        t.cancel();
+        assert!(matches!(pen(&mut t, &g, [0.0, 0.0]), Ok(None)));
+        let bad = pen(&mut t, &g, [f32::NAN, 0.0]);
+        assert!(bad.is_err());
         assert_eq!(t.pen_from(), Some(0));
     }
 
@@ -1616,12 +1620,15 @@ mod tests {
             panic!();
         };
         assert_eq!(indices.len(), 12);
-        // Outside would extend the outline, but this mesh covers the whole
-        // texture; on a vertex is refused.
-        assert_eq!(
-            t.add_at("Skin", &g, &m, [150.0, 30.0]),
-            Err(ToolError::Edit(EditError::OutsideTexture))
-        );
+        // Outside the mesh extends the outline even beyond the 0..=1 texture;
+        // clicking on an existing vertex is still refused.
+        let (command, label) = t.add_at("Skin", &g, &m, [150.0, 30.0]).unwrap();
+        assert_eq!(label, "mesh_extend_outline: Skin");
+        let Command::SetMeshGeometry { positions, uvs, .. } = command else {
+            panic!("extend_outline sends SetMeshGeometry");
+        };
+        assert_eq!(positions.len(), 5);
+        assert!(uvs.last().unwrap()[0] > 1.0);
         assert_eq!(
             t.add_at("Skin", &g, &m, [1.0, 99.0]),
             Err(ToolError::Edit(EditError::TooClose))

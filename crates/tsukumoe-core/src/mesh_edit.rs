@@ -203,7 +203,8 @@ fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
 /// that sees it, with one new triangle, so the outline grows. A candidate edge
 /// must have the point on its outer side, no vertex inside the new triangle
 /// and no edge crossing the new sides. The UV extends the triangle behind the
-/// edge; a point whose UV leaves the texture (0 to 1) is refused.
+/// edge and may lie outside 0..=1 (the renderer treats out-of-range UVs as
+/// transparent, matching Live2D's outside-texture vertices).
 pub fn extend_outline(g: &Geometry, at: Point) -> Result<Geometry, EditError> {
     let p = [f64::from(at[0]), f64::from(at[1])];
     let triangles = g.indices.len() / 3;
@@ -219,7 +220,6 @@ pub fn extend_outline(g: &Geometry, at: Point) -> Result<Geometry, EditError> {
         .filter(|&(a, b)| a < b || !map.contains_key(&(b, a)))
         .collect();
     let mut best: Option<(f64, u32, u32, Point)> = None;
-    let mut seen = false;
     for (&(u, v), &t) in &map {
         if map.contains_key(&(v, u)) {
             continue;
@@ -245,7 +245,6 @@ pub fn extend_outline(g: &Geometry, at: Point) -> Result<Geometry, EditError> {
         if blocked {
             continue;
         }
-        seen = true;
         let Some(weights) = bary(g, t, p) else {
             continue;
         };
@@ -254,20 +253,16 @@ pub fn extend_outline(g: &Geometry, at: Point) -> Result<Geometry, EditError> {
                 .map(|k| weights[k] * f64::from(g.uvs[w[k] as usize][axis]))
                 .sum::<f64>()
         };
-        let uv = [uv(0), uv(1)];
-        if uv.iter().any(|c| !(-ON_EDGE..=1.0 + ON_EDGE).contains(c)) {
+        let uv = [uv(0) as f32, uv(1) as f32];
+        if !uv[0].is_finite() || !uv[1].is_finite() {
             continue;
         }
         let d = segment_distance(p, pu, pv);
         if best.is_none_or(|(m, ..)| d < m) {
-            best = Some((d, u, v, [uv[0] as f32, uv[1] as f32]));
+            best = Some((d, u, v, uv));
         }
     }
-    let (_, u, v, uv) = best.ok_or(if seen {
-        EditError::OutsideTexture
-    } else {
-        EditError::CannotExtend
-    })?;
+    let (_, u, v, uv) = best.ok_or(EditError::CannotExtend)?;
     let mut out = g.clone();
     let n = g.positions.len() as u32;
     out.positions.push(at);
@@ -985,21 +980,21 @@ mod tests {
     }
 
     #[test]
-    fn extending_refuses_a_point_inside_outside_the_texture_or_out_of_sight() {
+    fn extending_allows_points_outside_texture_and_refuses_inside() {
         let mut seed = 6;
         let g = small_in_texture(2, 2, false, &mut seed);
         assert_eq!(extend_outline(&g, [1.0, 1.0]), Err(EditError::InsideMesh));
-        assert_eq!(
-            extend_outline(&g, [1.0, -9.0]),
-            Err(EditError::OutsideTexture)
-        );
+        // A point far outside the texture still extends cleanly with extrapolated UV.
+        let far = extend_outline(&g, [1.0, -9.0]).unwrap();
+        assert_sound(&far, 1.0);
+        assert!(far.uvs.last().unwrap()[1] < 0.0);
+        // Even a mesh that covers the full 0..=1 texture can be extended outside it.
+        let full = grid(2, 2, false, &mut seed);
+        let extended = extend_outline(&full, [1.0, -0.4]).unwrap();
+        assert_sound(&extended, 1.0);
+        assert!(extended.uvs.last().unwrap()[1] < 0.0);
         // A notch: the point behind the notch is hidden from the far edges but
         // an edge that sees it takes it, and nothing overlaps.
-        let full = grid(2, 2, false, &mut seed);
-        assert_eq!(
-            extend_outline(&full, [1.0, -0.4]),
-            Err(EditError::OutsideTexture)
-        );
         let mut notched = remove_edge(&g, 0, 1).unwrap();
         assert_sound(&notched, 1.0);
         notched = extend_outline(&notched, [1.0, -0.4]).unwrap();
