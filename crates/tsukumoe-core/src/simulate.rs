@@ -55,13 +55,17 @@ pub(crate) fn advance(model: &CompiledModel, state: &mut State, values: &mut [f3
     }
 
     for (g, def) in model.physics.iter().enumerate() {
+        let started = state.started[g];
+        if steps == 0 && started {
+            continue;
+        }
         let (t, a) = inputs(model, def, values);
         state.target[g] = [t[0], t[1], a];
+        state.started[g] = true;
         let (pstart, pcount) = (def.particle_start as usize, def.particle_count as usize);
         let range = pstart * 2..(pstart + pcount) * 2;
         let ps = &model.physics_particles[pstart..pstart + pcount];
         let (pos, vel) = (&mut state.pos[range.clone()], &mut state.vel[range]);
-        let started = std::mem::replace(&mut state.started[g], true);
         match def.kind() {
             PhysicsKind::Pendulum { .. } => pendulum(ps, pos, vel, t, a, started, steps),
             PhysicsKind::Chain { gravity, wind } => {
@@ -185,7 +189,7 @@ fn inputs(model: &CompiledModel, def: &PhysicsDef, values: &[f32]) -> (Point, f3
 
 fn unit(v: Point, fallback: Point) -> Point {
     let len = v[0].hypot(v[1]);
-    if len > 1e-6 {
+    if len.is_finite() && len > 1e-6 {
         [v[0] / len, v[1] / len]
     } else {
         fallback
@@ -208,18 +212,25 @@ fn pendulum(
     steps: u32,
 ) {
     let Some(root) = ps.first() else { return };
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let g = [sin, -cos];
     if !started {
-        for (i, p) in ps.iter().enumerate() {
-            pos[2 * i] = p.rest[0] + t[0];
-            pos[2 * i + 1] = p.rest[1] + t[1];
+        let origin = [root.rest[0] + t[0], root.rest[1] + t[1]];
+        pos[0] = origin[0];
+        pos[1] = origin[1];
+        for (i, p) in ps.iter().enumerate().skip(1) {
+            let dx = p.rest[0] - root.rest[0];
+            let dy = p.rest[1] - root.rest[1];
+            pos[2 * i] = origin[0] + dx * cos - dy * sin;
+            pos[2 * i + 1] = origin[1] + dx * sin + dy * cos;
         }
         vel.fill(0.0);
+    }
+    if steps == 0 {
         return;
     }
     pos[0] = root.rest[0] + t[0];
     pos[1] = root.rest[1] + t[1];
-    let (sin, cos) = angle.to_radians().sin_cos();
-    let g = [sin, -cos];
     for _ in 0..steps {
         for (i, q) in ps.iter().enumerate().skip(1) {
             let parent = [pos[2 * i - 2], pos[2 * i - 1]];
@@ -268,6 +279,8 @@ fn chain(
             pos[2 * i + 1] = at[1];
         }
         vel.fill(0.0);
+    }
+    if steps == 0 {
         return;
     }
     let accel = [gravity[0] + wind[0], gravity[1] + wind[1]];
@@ -456,13 +469,38 @@ mod tests {
         let c = sample_model(0.95).compile().unwrap();
         let mut f = Frame::new(&c);
         f.evaluate(&c);
+        let before = (
+            read(&c, &mut f, "OutX"),
+            read(&c, &mut f, "OutY"),
+            read(&c, &mut f, "OutAngle"),
+        );
         set(&c, &mut f, "In", 1.0);
+        set(&c, &mut f, "Tilt", 1.0);
         f.evaluate(&c);
         f.evaluate(&c);
-        // The root moved but nothing stepped: the particle still hangs from where it was.
-        let held = read(&c, &mut f, "OutAngle");
+        // `evaluate` is dt = 0: physics state and outputs must remain unchanged.
+        assert_eq!(read(&c, &mut f, "OutX"), before.0);
+        assert_eq!(read(&c, &mut f, "OutY"), before.1);
+        assert_eq!(read(&c, &mut f, "OutAngle"), before.2);
         f.advance(&c, STEP);
-        assert_ne!(held, read(&c, &mut f, "OutAngle"));
+        assert_ne!(before.2, read(&c, &mut f, "OutAngle"));
+    }
+
+    #[test]
+    fn first_frame_advance_steps_instead_of_dropping_dt() {
+        let c = chain_model(0.0, [5.0, 0.0]).compile().unwrap();
+        let mut f = Frame::new(&c);
+        f.advance(&c, STEP);
+        assert!(
+            read(&c, &mut f, "Out").abs() > 0.0,
+            "first advance(STEP) must run 1 physics step"
+        );
+    }
+
+    #[test]
+    fn unit_falls_back_on_non_finite_vectors() {
+        assert_eq!(unit([f32::INFINITY, 0.0], [0.0, -1.0]), [0.0, -1.0]);
+        assert_eq!(unit([f32::NAN, 1.0], [0.0, -1.0]), [0.0, -1.0]);
     }
 
     fn chain_model(stiffness: f32, wind: Point) -> crate::model::Model {
