@@ -285,9 +285,9 @@ pub fn retarget(
             uvs,
             indices,
         } => {
-            if mesh_place(model, &name, at).is_some() {
-                return Err(Refusal::ShapeChange(name));
-            }
+            // Core `SetMeshGeometry` automatically remaps keyforms, bone weights,
+            // and blend shapes via barycentric coordinates, so topology edits work
+            // even on keyframed meshes.
             Ok(Command::SetMeshGeometry {
                 name,
                 positions,
@@ -663,10 +663,7 @@ mod tests {
             uvs: vec![[0.0, 0.0]; 4],
             indices: vec![0, 1, 2],
         };
-        assert_eq!(
-            retarget(&m, &at(&m, 1.0), geometry),
-            Err(Refusal::ShapeChange("Skin".into()))
-        );
+        assert_eq!(retarget(&m, &at(&m, 1.0), geometry.clone()), Ok(geometry));
     }
 
     #[test]

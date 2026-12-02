@@ -1336,7 +1336,8 @@ impl Viewport {
                     tool.drag(at);
                 }
                 if response.drag_stopped_by(primary)
-                    && let Some(op) = tool.release_in(name, &stored, &shown, &mapper, &space)
+                    && let Some(op) =
+                        tool.release_in_mesh(name, mesh, &stored, &shown, &mapper, &space)
                 {
                     ops.push(Ok(op));
                 }

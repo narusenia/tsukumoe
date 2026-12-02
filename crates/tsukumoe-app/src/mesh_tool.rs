@@ -225,6 +225,9 @@ pub struct MeshTool {
     pub lasso: bool,
     /// Moving a vertex moves its mirror image about `center` too; kept across meshes.
     pub symmetry: bool,
+    /// When true, dragging vertices updates UVs to match their new positions
+    /// across the artwork (topology edit without distorting the image).
+    pub follow_uv: bool,
     /// The x of the mirror line in the drawing space; the viewport sets it.
     pub center: f32,
 }
@@ -456,6 +459,7 @@ impl Default for MeshTool {
             snapshot: None,
             lasso: false,
             symmetry: false,
+            follow_uv: false,
             center: 0.0,
         }
     }
@@ -959,6 +963,42 @@ impl MeshTool {
                 ))
             }
         }
+    }
+
+    /// Like [`Self::release_in`], but when `self.follow_uv` is enabled emits
+    /// `Command::SetMeshGeometry` with UVs sampled from `mesh` so vertices slide
+    /// across the artwork without distorting it.
+    pub fn release_in_mesh(
+        &mut self,
+        name: &str,
+        mesh: &tsukumoe_core::rig::ArtMesh,
+        stored: &[Point],
+        shown: &[Point],
+        m: &Mapper,
+        space: &Space,
+    ) -> Option<Op> {
+        let op = self.release_in(name, stored, shown, m, space)?;
+        if !self.follow_uv {
+            return Some(op);
+        }
+        let (Command::SetMeshPositions { positions, .. }, _) = op else {
+            return Some(op);
+        };
+        let uvs = tsukumoe_core::mesh_edit::sample_uvs(
+            &mesh.positions,
+            &mesh.uvs,
+            &mesh.indices,
+            &positions,
+        );
+        Some((
+            Command::SetMeshGeometry {
+                name: name.to_owned(),
+                positions,
+                uvs,
+                indices: mesh.indices.clone(),
+            },
+            format!("mesh_reposition_uv: {name}"),
+        ))
     }
 
     /// A click that selects, without a press and release in between.

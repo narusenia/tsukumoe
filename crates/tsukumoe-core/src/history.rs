@@ -70,6 +70,7 @@ pub(crate) enum Change {
     Rotation(Edit<RotationDeformer>),
     Glue(Edit<Glue>),
     Bone(Edit<Bone>),
+    BlendShape(Box<Edit<crate::rig::BlendShape>>),
     Motion(Box<Edit<Motion>>),
     Expression(Edit<Expression>),
     /// The whole physics rig, before and after.
@@ -96,6 +97,7 @@ impl Change {
             Change::Rotation(e) => e.set(&mut model.rotations, &e.before),
             Change::Glue(e) => e.set(&mut model.glues, &e.before),
             Change::Bone(e) => e.set(&mut model.bones, &e.before),
+            Change::BlendShape(e) => e.set(&mut model.blend_shapes, &e.before),
             Change::Motion(e) => e.set(&mut model.motions, &e.before),
             Change::Expression(e) => e.set(&mut model.expressions, &e.before),
             Change::Physics(e) => model.physics = e.0.clone(),
@@ -117,6 +119,7 @@ impl Change {
             Change::Rotation(e) => e.set(&mut model.rotations, &e.after),
             Change::Glue(e) => e.set(&mut model.glues, &e.after),
             Change::Bone(e) => e.set(&mut model.bones, &e.after),
+            Change::BlendShape(e) => e.set(&mut model.blend_shapes, &e.after),
             Change::Motion(e) => e.set(&mut model.motions, &e.after),
             Change::Expression(e) => e.set(&mut model.expressions, &e.after),
             Change::Physics(e) => model.physics = e.1.clone(),
@@ -147,6 +150,19 @@ impl Editable for Parameter {
     }
     fn change(edit: Edit<Self>) -> Change {
         Change::Parameter(edit)
+    }
+}
+
+impl Editable for crate::rig::BlendShape {
+    const KIND: &'static str = "blend shape";
+    fn table(model: &Model) -> &Table<Self> {
+        &model.blend_shapes
+    }
+    fn table_mut(model: &mut Model) -> &mut Table<Self> {
+        &mut model.blend_shapes
+    }
+    fn change(edit: Edit<Self>) -> Change {
+        Change::BlendShape(Box::new(edit))
     }
 }
 

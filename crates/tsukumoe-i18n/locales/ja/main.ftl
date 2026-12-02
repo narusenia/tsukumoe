@@ -778,3 +778,7 @@ keys-direct-edit = キー値（カンマ区切り）
 keys-synthesize-corners = 四隅を自動生成
 form-paste = 形状を貼り付け
 form-blend = 形状を50%ブレンド
+mesh-edit-follow-uv = UV追従（トポロジ編集）
+mesh-edit-preset-light = 軽
+mesh-edit-preset-standard = 標準
+mesh-edit-preset-heavy = 重

@@ -199,9 +199,24 @@ pub fn grid_options(ui: &mut egui::Ui, tool: &mut MeshTool) -> Option<&'static s
                 tool.grid_auto = true;
             }
         });
+        tsukumoe_ui::checkbox(ui, &mut tool.follow_uv, &t("mesh-edit-follow-uv"));
         ui.separator();
         ui.label(t("mesh-edit-contour"));
         let c = &mut tool.contour;
+        // Quick density presets (Light / Standard / Heavy) matching Live2D auto-mesh.
+        ui.horizontal(|ui| {
+            for (key, simplify, spacing, offset) in [
+                ("mesh-edit-preset-light", 6.0f32, 64.0f32, 4.0f32),
+                ("mesh-edit-preset-standard", 2.5, 28.0, 3.0),
+                ("mesh-edit-preset-heavy", 1.0, 12.0, 2.0),
+            ] {
+                if tsukumoe_ui::button(ui, &t(key), Variant::Ghost).clicked() {
+                    c.simplify = simplify;
+                    c.spacing = spacing;
+                    c.offset = offset;
+                }
+            }
+        });
         // What the shape is: an area (outline and lattice) or lines (a strip along each).
         ui.horizontal(|ui| {
             for (mode, key) in [

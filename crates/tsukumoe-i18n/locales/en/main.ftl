@@ -782,3 +782,7 @@ keys-direct-edit = Keys (comma-separated)
 keys-synthesize-corners = Synthesize corners
 form-paste = Paste form
 form-blend = Blend 50%
+mesh-edit-follow-uv = Follow UV (topology edit)
+mesh-edit-preset-light = Light
+mesh-edit-preset-standard = Standard
+mesh-edit-preset-heavy = Heavy

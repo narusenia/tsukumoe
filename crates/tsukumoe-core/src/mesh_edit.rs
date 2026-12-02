@@ -194,6 +194,105 @@ fn bary(g: &Geometry, t: usize, p: [f64; 2]) -> Option<[f64; 3]> {
     })
 }
 
+/// Maps each point in `new_positions` to a source triangle `(v0, v1, v2)` and
+/// barycentric weights `(w0, w1, w2)` in `(old_positions, old_indices)`.
+/// Points inside a triangle use that triangle; points outside extrapolate
+/// affinely from the non-degenerate triangle with the nearest centroid.
+pub fn barycentric_map(
+    old_positions: &[Point],
+    old_indices: &[u32],
+    new_positions: &[Point],
+) -> Vec<([usize; 3], [f32; 3])> {
+    let tris: Vec<[usize; 3]> = old_indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|t| {
+            let v = [t[0] as usize, t[1] as usize, t[2] as usize];
+            (v[0] < old_positions.len() && v[1] < old_positions.len() && v[2] < old_positions.len())
+                .then_some(v)
+        })
+        .collect();
+    new_positions
+        .iter()
+        .map(|&np| {
+            let p = [f64::from(np[0]), f64::from(np[1])];
+            let mut inside: Option<([usize; 3], [f64; 3], f64)> = None;
+            let mut nearest: Option<([usize; 3], [f64; 3], f64)> = None;
+            for &v in &tris {
+                let a = [
+                    f64::from(old_positions[v[0]][0]),
+                    f64::from(old_positions[v[0]][1]),
+                ];
+                let b = [
+                    f64::from(old_positions[v[1]][0]),
+                    f64::from(old_positions[v[1]][1]),
+                ];
+                let c = [
+                    f64::from(old_positions[v[2]][0]),
+                    f64::from(old_positions[v[2]][1]),
+                ];
+                let area = cross(a, b, c);
+                if area.abs() <= 1e-12 {
+                    continue;
+                }
+                let w = [
+                    cross(p, b, c) / area,
+                    cross(a, p, c) / area,
+                    cross(a, b, p) / area,
+                ];
+                let least = w[0].min(w[1]).min(w[2]);
+                if least >= -1e-5 && inside.is_none_or(|(_, _, m)| least > m) {
+                    inside = Some((v, w, least));
+                }
+                let cx = (a[0] + b[0] + c[0]) / 3.0;
+                let cy = (a[1] + b[1] + c[1]) / 3.0;
+                let dist2 = (p[0] - cx).powi(2) + (p[1] - cy).powi(2);
+                if nearest.is_none_or(|(_, _, d)| dist2 < d) {
+                    nearest = Some((v, w, dist2));
+                }
+            }
+            if let Some((v, w, _)) = inside.or(nearest) {
+                (v, [w[0] as f32, w[1] as f32, w[2] as f32])
+            } else {
+                // Fallback when there are no valid triangles: nearest single vertex.
+                let i = old_positions
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        let da = (a[0] - np[0]).hypot(a[1] - np[1]);
+                        let db = (b[0] - np[0]).hypot(b[1] - np[1]);
+                        da.total_cmp(&db)
+                    })
+                    .map_or(0, |(i, _)| i);
+                ([i, i, i], [1.0, 0.0, 0.0])
+            }
+        })
+        .collect()
+}
+
+/// Evaluates UV coordinates for `new_positions` by barycentric interpolation /
+/// affine extrapolation on `(old_positions, old_uvs, old_indices)`.
+pub fn sample_uvs(
+    old_positions: &[Point],
+    old_uvs: &[Point],
+    old_indices: &[u32],
+    new_positions: &[Point],
+) -> Vec<Point> {
+    if old_uvs.len() != old_positions.len() || old_positions.is_empty() {
+        return vec![[0.0, 0.0]; new_positions.len()];
+    }
+    barycentric_map(old_positions, old_indices, new_positions)
+        .into_iter()
+        .map(|(v, w)| {
+            [
+                w[0] * old_uvs[v[0]][0] + w[1] * old_uvs[v[1]][0] + w[2] * old_uvs[v[2]][0],
+                w[0] * old_uvs[v[0]][1] + w[1] * old_uvs[v[1]][1] + w[2] * old_uvs[v[2]][1],
+            ]
+        })
+        .collect()
+}
+
 /// Whether the open segments `a b` and `c d` cross each other.
 fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     cross(a, b, c) * cross(a, b, d) < 0.0 && cross(c, d, a) * cross(c, d, b) < 0.0

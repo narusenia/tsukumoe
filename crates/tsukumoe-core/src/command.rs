@@ -826,12 +826,18 @@ impl Model {
                 indices,
             } => {
                 let id = self.resolve::<ArtMesh>(name)?;
-                let count_changes = self
-                    .meshes
-                    .get(id)
-                    .is_some_and(|m| m.positions.len() != positions.len());
-                // Keyforms, influences and blend shapes are caught by validation;
-                // glue nodes stay in range after a removal but would point at the wrong vertices.
+                let (old_positions, old_indices, has_keyforms, has_influences) = {
+                    let m = self.meshes.get(id).expect("resolved above");
+                    (
+                        m.positions.clone(),
+                        m.indices.clone(),
+                        m.keyforms.is_some(),
+                        !m.influences.is_empty(),
+                    )
+                };
+                let count_changes = old_positions.len() != positions.len();
+                let positions_change = count_changes || old_positions != *positions;
+                // Glue nodes stay in range after a removal but would point at the wrong vertices.
                 if count_changes {
                     let glued: Vec<_> = self
                         .glues
@@ -848,11 +854,110 @@ impl Model {
                         return Err(CommandError::Invalid(glued));
                     }
                 }
+                let remap_bs: Vec<_> = if positions_change {
+                    self.blend_shapes
+                        .iter()
+                        .filter(|(_, _, bs)| bs.target == crate::rig::BlendTarget::Mesh(id))
+                        .map(|(bid, _, _)| bid)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let needs_remap =
+                    positions_change && (has_keyforms || has_influences || !remap_bs.is_empty());
+                let mapping = needs_remap.then(|| {
+                    crate::mesh_edit::barycentric_map(&old_positions, &old_indices, positions)
+                });
                 self.modify(changes, id, |m| {
                     m.positions = positions.clone();
                     m.uvs = uvs.clone();
                     m.indices = indices.clone();
+                    if let Some(map) = &mapping {
+                        if let Some(grid) = m.keyforms.as_mut() {
+                            for kf in &mut grid.keyforms {
+                                if kf.positions.len() == old_positions.len() {
+                                    kf.positions = map
+                                        .iter()
+                                        .map(|&(v, w)| {
+                                            [
+                                                w[0] * kf.positions[v[0]][0]
+                                                    + w[1] * kf.positions[v[1]][0]
+                                                    + w[2] * kf.positions[v[2]][0],
+                                                w[0] * kf.positions[v[0]][1]
+                                                    + w[1] * kf.positions[v[1]][1]
+                                                    + w[2] * kf.positions[v[2]][1],
+                                            ]
+                                        })
+                                        .collect();
+                                }
+                            }
+                        }
+                        if !m.influences.is_empty() && m.influences.len() == old_positions.len() {
+                            let old_inf = m.influences.clone();
+                            m.influences = map
+                                .iter()
+                                .map(|&(v, w)| {
+                                    let mut acc: Vec<(crate::rig::BoneId, f32)> = Vec::new();
+                                    for k in 0..3 {
+                                        let wk = w[k].max(0.0);
+                                        if wk == 0.0 {
+                                            continue;
+                                        }
+                                        let inf = old_inf[v[k]];
+                                        for s in 0..4 {
+                                            let Some(bone) = inf.bones[s] else { continue };
+                                            let bw = inf.weights[s];
+                                            if bw <= 0.0 {
+                                                continue;
+                                            }
+                                            if let Some(slot) =
+                                                acc.iter_mut().find(|(b, _)| *b == bone)
+                                            {
+                                                slot.1 += wk * bw;
+                                            } else {
+                                                acc.push((bone, wk * bw));
+                                            }
+                                        }
+                                    }
+                                    acc.retain(|(_, wt)| *wt > 1e-6);
+                                    acc.sort_by(|a, b| b.1.total_cmp(&a.1));
+                                    acc.truncate(4);
+                                    let sum: f32 = acc.iter().map(|(_, wt)| *wt).sum();
+                                    let mut out = crate::rig::VertexInfluences::default();
+                                    if sum > 0.0 {
+                                        for (slot, (bone, wt)) in acc.into_iter().enumerate() {
+                                            out.bones[slot] = Some(bone);
+                                            out.weights[slot] = wt / sum;
+                                        }
+                                    }
+                                    out
+                                })
+                                .collect();
+                        }
+                    }
                 });
+                if let Some(map) = &mapping {
+                    for bid in remap_bs {
+                        self.modify(changes, bid, |bs| {
+                            if bs.deltas.len() == old_positions.len() {
+                                let old_deltas = bs.deltas.clone();
+                                bs.deltas = map
+                                    .iter()
+                                    .map(|&(v, w)| {
+                                        [
+                                            w[0] * old_deltas[v[0]][0]
+                                                + w[1] * old_deltas[v[1]][0]
+                                                + w[2] * old_deltas[v[2]][0],
+                                            w[0] * old_deltas[v[0]][1]
+                                                + w[1] * old_deltas[v[1]][1]
+                                                + w[2] * old_deltas[v[2]][1],
+                                        ]
+                                    })
+                                    .collect();
+                            }
+                        });
+                    }
+                }
             }
             Command::AddWarpDeformer {
                 name,
@@ -2327,7 +2432,7 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_vertex_count_is_rejected_for_a_mesh_with_keyforms() {
+    fn changing_the_vertex_count_remaps_keyforms_via_barycentric_coordinates_and_undoes() {
         use crate::keyform::{Axis, Binding, KeyformGrid};
         use crate::rig::MeshKeyform;
         let mut model = built(vec![
@@ -2343,8 +2448,16 @@ mod tests {
             }])
             .unwrap(),
         );
-        let keyform = MeshKeyform {
+        let kf0 = MeshKeyform {
             positions: tri().0,
+            opacity: 1.0,
+            draw_order: 500.0,
+            multiply_color: [1.0; 3],
+            screen_color: [0.0; 3],
+        };
+        let kf1 = MeshKeyform {
+            // Shifted right by +10 across the whole triangle.
+            positions: vec![[10.0, 0.0], [11.0, 0.0], [10.0, 1.0]],
             opacity: 1.0,
             draw_order: 500.0,
             multiply_color: [1.0; 3],
@@ -2352,17 +2465,39 @@ mod tests {
         };
         let id = model.meshes().find("A").unwrap();
         model.meshes.get_mut(id).unwrap().keyforms =
-            Some(KeyformGrid::new(binding, vec![keyform; 2]));
-        let steps = model.history().commands().count();
+            Some(KeyformGrid::new(binding, vec![kf0, kf1]));
         let grow = Command::SetMeshGeometry {
             name: "A".into(),
-            positions: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
-            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
-            indices: vec![0, 1, 2, 2, 1, 3],
+            positions: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.25, 0.25]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.25, 0.25]],
+            indices: vec![0, 1, 3, 1, 2, 3, 2, 0, 3],
         };
-        assert!(matches!(model.apply(grow), Err(CommandError::Invalid(_))));
-        assert_eq!(model.history().commands().count(), steps);
+        model.apply(grow).unwrap();
+        let mesh = model.meshes().get(id).unwrap();
+        assert_eq!(mesh.positions.len(), 4);
+        let kfs = &mesh.keyforms.as_ref().unwrap().keyforms;
+        assert_eq!(kfs[1].positions.len(), 4);
+        assert!(
+            (kfs[1].positions[3][0] - 10.25).abs() < 1e-4
+                && (kfs[1].positions[3][1] - 0.25).abs() < 1e-4,
+            "expected barycentric remap [10.25, 0.25], got {:?}",
+            kfs[1].positions[3]
+        );
+        model.undo();
         assert_eq!(model.meshes().get(id).unwrap().positions.len(), 3);
+        assert_eq!(
+            model
+                .meshes()
+                .get(id)
+                .unwrap()
+                .keyforms
+                .as_ref()
+                .unwrap()
+                .keyforms[1]
+                .positions
+                .len(),
+            3
+        );
     }
 
     fn deformer_scene() -> Model {
