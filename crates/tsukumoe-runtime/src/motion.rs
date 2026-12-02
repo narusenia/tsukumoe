@@ -45,6 +45,9 @@ struct Layer {
 #[derive(Default)]
 pub struct MotionPlayer {
     layers: Vec<Layer>,
+    /// Reusable per-layer `(weighted_value_sum, used_weight)` scratch buffers.
+    param_acc: Vec<(f32, f32)>,
+    part_acc: Vec<(f32, f32)>,
 }
 
 /// 0 to 1 over `span` seconds; 1 when there is no span.
@@ -91,32 +94,41 @@ impl Playing {
     }
 
     /// The weight of one curve: its fade in, the fade out at the end of a
-    /// motion that does not loop, and the fade out after a stop.
+    /// motion that does not loop, and the fade out after a stop. When both a
+    /// natural fade-out and a manual stop overlap, the lower of the two is used
+    /// rather than multiplying them (which would double-attenuate).
     fn weight(&self, m: &MotionDef, c: &CurveDef) -> f64 {
-        let mut w = ramp(self.elapsed, fade_in_of(m, c));
-        let fade_out = fade_out_of(m, c);
+        let fade_in = ramp(self.elapsed, fade_in_of(m, c));
+        let fade_out_span = fade_out_of(m, c);
+        let mut fade_out = 1.0f64;
         if m.looped == 0 {
-            w *= ramp(f64::from(m.duration) - self.elapsed, fade_out);
+            fade_out = fade_out.min(ramp(f64::from(m.duration) - self.elapsed, fade_out_span));
         }
         if let Some(s) = self.stopped_at {
-            w *= if fade_out > 0.0 {
-                (1.0 - (self.elapsed - s) / f64::from(fade_out)).clamp(0.0, 1.0)
+            let stop_w = if fade_out_span > 0.0 {
+                (1.0 - (self.elapsed - s) / f64::from(fade_out_span)).clamp(0.0, 1.0)
             } else {
                 0.0
             };
+            fade_out = fade_out.min(stop_w);
         }
-        w
+        fade_in * fade_out
     }
 
-    fn apply(&self, pb: &PlaybackData, work: &mut [f32], parts: &mut [f32], driven: &mut [bool]) {
-        let m = &pb.motions[self.motion];
-        let time = if m.looped == 0 {
+    fn sample_time(&self, m: &MotionDef) -> f32 {
+        let t = if m.looped == 0 {
             self.elapsed
         } else if m.duration > 0.0 {
             self.elapsed % f64::from(m.duration)
         } else {
             0.0
-        } as f32;
+        };
+        t as f32
+    }
+
+    fn apply(&self, pb: &PlaybackData, work: &mut [f32], parts: &mut [f32], driven: &mut [bool]) {
+        let m = &pb.motions[self.motion];
+        let time = self.sample_time(m);
         for c in pb.motion_curves(m) {
             let w = self.weight(m, c);
             let value = curve::sample([c.start_time, c.start_value], pb.curve_segments(c), time);
@@ -127,6 +139,32 @@ impl Playing {
                 &mut work[c.target as usize]
             };
             *slot += (value - *slot) * w as f32;
+        }
+    }
+
+    fn accumulate(
+        &self,
+        pb: &PlaybackData,
+        param_acc: &mut [(f32, f32)],
+        part_acc: &mut [(f32, f32)],
+    ) {
+        let m = &pb.motions[self.motion];
+        let time = self.sample_time(m);
+        for c in pb.motion_curves(m) {
+            let w = self.weight(m, c) as f32;
+            if w <= 0.0 {
+                continue;
+            }
+            let value = curve::sample([c.start_time, c.start_value], pb.curve_segments(c), time);
+            let slot = if c.target_kind == TARGET_PART_OPACITY {
+                &mut part_acc[c.target as usize]
+            } else {
+                &mut param_acc[c.target as usize]
+            };
+            let rem = (1.0 - slot.1).max(0.0);
+            let take = w.min(rem);
+            slot.0 += value * take;
+            slot.1 += take;
         }
     }
 }
@@ -156,12 +194,17 @@ impl MotionPlayer {
             self.layers.resize_with(layer + 1, Layer::default);
         }
         let l = &mut self.layers[layer];
+        // Drop already-finished fading entries so repeated `play()` calls
+        // without an intervening `update()` cannot grow `fading` unboundedly.
+        l.fading.retain(|p| !p.finished(pb, &pb.motions[p.motion]));
         if priority == Priority::Force {
             l.current = None;
             l.fading.clear();
         } else if let Some(mut old) = l.current.take() {
             old.stopped_at.get_or_insert(old.elapsed);
-            l.fading.push(old);
+            if !old.finished(pb, &pb.motions[old.motion]) {
+                l.fading.push(old);
+            }
         }
         l.current = Some(Playing {
             motion,
@@ -206,9 +249,43 @@ impl MotionPlayer {
         }
         for priority in PRIORITIES {
             for l in &self.layers {
-                for p in l.fading.iter().chain(l.current.iter()) {
-                    if p.priority == priority {
+                let Some(layer_priority) = l
+                    .current
+                    .as_ref()
+                    .map(|p| p.priority)
+                    .or_else(|| l.fading.last().map(|p| p.priority))
+                else {
+                    continue;
+                };
+                if layer_priority != priority {
+                    continue;
+                }
+                if l.fading.is_empty() {
+                    if let Some(p) = &l.current {
                         p.apply(pb, work, parts, driven);
+                    }
+                    continue;
+                }
+                // Crossfade within one layer: allocate weight budget newest-to-oldest
+                // so complementary fade-in + fade-out sum to 1 without dipping toward default.
+                self.param_acc.clear();
+                self.param_acc.resize(work.len(), (0.0, 0.0));
+                self.part_acc.clear();
+                self.part_acc.resize(parts.len(), (0.0, 0.0));
+                for p in l.current.iter().chain(l.fading.iter().rev()) {
+                    p.accumulate(pb, &mut self.param_acc, &mut self.part_acc);
+                }
+                for (slot, &(acc, used)) in work.iter_mut().zip(&self.param_acc) {
+                    if used > 0.0 {
+                        *slot = *slot * (1.0 - used) + acc;
+                    }
+                }
+                for ((slot, d), &(acc, used)) in
+                    parts.iter_mut().zip(driven.iter_mut()).zip(&self.part_acc)
+                {
+                    if used > 0.0 {
+                        *slot = *slot * (1.0 - used) + acc;
+                        *d = true;
                     }
                 }
             }

@@ -94,6 +94,15 @@ impl Blink {
 
     fn openness(&mut self, time: f64) -> f32 {
         let total = self.close + self.closed + self.open;
+        let min_cycle = total + self.interval * 0.5;
+        // Guard against huge time jumps with tiny intervals spinning thousands of times.
+        if min_cycle > 0.0 && time - self.start > min_cycle * 64.0 {
+            let avg_cycle = total + self.interval;
+            let skip = ((time - self.start) / avg_cycle).floor() - 1.0;
+            if skip > 0.0 {
+                self.start += skip * avg_cycle;
+            }
+        }
         while time >= self.start + total {
             self.start += total + self.gap();
         }
@@ -104,10 +113,12 @@ impl Blink {
             1.0 - u / self.close
         } else if u < self.close + self.closed {
             0.0
-        } else {
+        } else if self.open > 0.0 {
             (u - self.close - self.closed) / self.open
+        } else {
+            1.0
         };
-        open as f32
+        open.clamp(0.0, 1.0) as f32
     }
 }
 

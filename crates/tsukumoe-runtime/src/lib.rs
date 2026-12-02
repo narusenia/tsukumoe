@@ -111,19 +111,30 @@ impl<'a> Runtime<'a> {
     }
 
     /// Builds a runtime from a model and its playback data, which are checked.
+    /// Evaluates the initial rest pose immediately so `draw_list().order()`
+    /// and `hit_test()` are valid even before the first `update()`.
     pub fn new(model: CompiledModel<'a>, playback: PlaybackData<'a>) -> Result<Self, Error> {
         model.check()?;
         playback.check(model.parameters.len(), model.part_opacity.len())?;
+        let mut frame = Frame::new(&model);
+        let mut pose = pose::PosePlayer::new(&playback, &model.part_opacity);
+        let mut parts = model.part_opacity.to_vec();
+        let driven = vec![false; model.part_opacity.len()];
+        pose.update(&playback, 0.0, &mut parts, &driven);
+        for (i, &o) in parts.iter().enumerate() {
+            frame.set_part_opacity(i, o);
+        }
+        frame.evaluate(&model);
         Ok(Self {
-            frame: Frame::new(&model),
+            frame,
             motions: motion::MotionPlayer::default(),
             expressions: expression::ExpressionPlayer::default(),
-            pose: pose::PosePlayer::new(&playback),
+            pose,
             auto: auto::Auto::default(),
             user: vec![None; model.parameters.len()],
             work: model.parameters.iter().map(|p| p.default).collect(),
-            parts: model.part_opacity.to_vec(),
-            driven: vec![false; model.part_opacity.len()],
+            parts,
+            driven,
             model,
             playback,
         })

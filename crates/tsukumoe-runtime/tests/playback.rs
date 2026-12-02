@@ -215,15 +215,34 @@ fn a_crossfade_ends_with_the_new_motion_at_full_weight() {
     run(&mut rt, 2.0, 0.5);
     near(value(&rt, "Q"), 1.0);
     rt.play_motion("b", 0, Priority::Normal).unwrap();
-    // Halfway: a at weight 1/2 over the default 0 gives 1/2, then b at 1/2 over that.
+    // Halfway: normalized crossfade blends a (1.0) and b (-1.0) equally to 0.0
+    // without dipping toward the default.
     rt.update(0.5);
-    near(value(&rt, "Q"), -0.25);
+    near(value(&rt, "Q"), 0.0);
     rt.update(0.5);
     near(value(&rt, "Q"), -1.0);
     // a is gone: b alone from here on.
     rt.update(0.5);
     near(value(&rt, "Q"), -1.0);
     assert!(rt.is_playing(0));
+}
+
+#[test]
+fn a_crossfade_between_identical_values_does_not_dip() {
+    let m = model(|id| Content {
+        motions: vec![
+            ("a", hold(CurveTarget::Parameter(id.q), 1.0, 4.0, 1.0)),
+            ("b", hold(CurveTarget::Parameter(id.q), 1.0, 4.0, 1.0)),
+        ],
+        ..Content::default()
+    });
+    let mut rt = runtime(&m);
+    rt.play_motion("a", 0, Priority::Normal).unwrap();
+    run(&mut rt, 2.0, 0.5);
+    near(value(&rt, "Q"), 1.0);
+    rt.play_motion("b", 0, Priority::Normal).unwrap();
+    rt.update(0.5);
+    near(value(&rt, "Q"), 1.0);
 }
 
 #[test]
@@ -318,9 +337,50 @@ fn a_forced_motion_cuts_its_layer_where_a_normal_one_crossfades() {
         rt.update(0.5);
         value(&rt, "Q")
     };
-    near(make(Priority::Normal), -0.25);
+    near(make(Priority::Normal), 0.0);
     // Cut: only b, at half weight over the default.
     near(make(Priority::Force), -0.5);
+}
+
+#[test]
+fn initial_state_before_update_excludes_hidden_meshes_and_evaluates_hit_areas() {
+    use tsukumoe_core::command::Command;
+    let mut m = Model::new();
+    m.apply(Command::AddPart {
+        name: "P".into(),
+        parent: None,
+    })
+    .unwrap();
+    m.apply(Command::AddMesh {
+        name: "Hidden".into(),
+        part: "P".into(),
+        positions: vec![[10.0, 10.0], [11.0, 10.0], [10.0, 11.0]],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        indices: vec![0, 1, 2],
+    })
+    .unwrap();
+    m.apply(Command::SetMeshVisible {
+        name: "Hidden".into(),
+        visible: false,
+    })
+    .unwrap();
+    m.apply(Command::AddMesh {
+        name: "Shown".into(),
+        part: "P".into(),
+        positions: vec![[10.0, 10.0], [12.0, 10.0], [10.0, 12.0]],
+        uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        indices: vec![0, 1, 2],
+    })
+    .unwrap();
+    m.apply(Command::AddHitArea {
+        name: "Target".into(),
+        mesh: "Shown".into(),
+    })
+    .unwrap();
+    let rt = runtime(&m);
+    assert_eq!(rt.draw_list().order().len(), 1);
+    assert!(rt.hit_test(0.0, 0.0).is_empty());
+    assert_eq!(rt.hit_test(10.5, 10.5), vec!["Target"]);
 }
 
 #[test]
@@ -534,12 +594,17 @@ fn the_pose_shows_one_part_of_a_group_and_fades_the_other() {
         (opacity(&rt, "MA"), opacity(&rt, "MB"))
     };
     let (a, b) = at(0.25, 0.25);
-    near(a, 0.5);
     near(b, 0.5);
+    // Complementary fade keeps source-over compositing nearly opaque (>= 0.95).
+    assert!(
+        a > 0.85 && a < 1.0,
+        "expected complementary outgoing opacity, got {a}"
+    );
+    assert!(b + a * (1.0 - b) >= 0.95);
     for dt in [0.05, 0.125, 0.25] {
-        let (a, b) = at(dt, 0.25);
-        near(a, 0.5);
-        near(b, 0.5);
+        let (a_step, b_step) = at(dt, 0.25);
+        near(a_step, a);
+        near(b_step, b);
     }
     let (a, b) = at(0.5, 0.5);
     near(a, 0.0);
