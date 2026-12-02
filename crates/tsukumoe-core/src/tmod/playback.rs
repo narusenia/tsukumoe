@@ -202,27 +202,33 @@ impl PlaybackData<'_> {
     }
 
     pub fn motion_curves(&self, m: &MotionDef) -> &[CurveDef] {
-        &self.curves[m.curve_start as usize..(m.curve_start + m.curve_count) as usize]
+        let start = m.curve_start as usize;
+        &self.curves[start..start + m.curve_count as usize]
     }
 
     pub fn curve_segments(&self, c: &CurveDef) -> &[SegmentDef] {
-        &self.segments[c.segment_start as usize..(c.segment_start + c.segment_count) as usize]
+        let start = c.segment_start as usize;
+        &self.segments[start..start + c.segment_count as usize]
     }
 
     pub fn expression_params_of(&self, e: &ExpressionDef) -> &[ExpressionParamDef] {
-        &self.expression_params[e.param_start as usize..(e.param_start + e.param_count) as usize]
+        let start = e.param_start as usize;
+        &self.expression_params[start..start + e.param_count as usize]
     }
 
     pub fn pose_groups_of(&self, p: &PoseDef) -> &[PoseGroupDef] {
-        &self.pose_groups[p.group_start as usize..(p.group_start + p.group_count) as usize]
+        let start = p.group_start as usize;
+        &self.pose_groups[start..start + p.group_count as usize]
     }
 
     pub fn group_entries(&self, g: &PoseGroupDef) -> &[PoseEntryDef] {
-        &self.pose_entries[g.entry_start as usize..(g.entry_start + g.entry_count) as usize]
+        let start = g.entry_start as usize;
+        &self.pose_entries[start..start + g.entry_count as usize]
     }
 
     pub fn entry_links(&self, e: &PoseEntryDef) -> &[u32] {
-        &self.pose_links[e.link_start as usize..(e.link_start + e.link_count) as usize]
+        let start = e.link_start as usize;
+        &self.pose_links[start..start + e.link_count as usize]
     }
 
     /// Everything the player relies on: ranges, indices into `parameters`
@@ -230,19 +236,28 @@ impl PlaybackData<'_> {
     /// that never run backwards (a Bezier's control times stay between its
     /// ends, so its time axis is monotonic).
     pub fn check(&self, parameters: usize, parts: usize) -> Check {
+        macro_rules! small {
+            ($($f:ident => $name:literal),* $(,)?) => {$(
+                ensure(self.$f.len() < NONE as usize, $name, 0, "too many elements")?;
+            )*};
+        }
+        small!(
+            strings => "playback_strings",
+            motions => "motions",
+            curves => "curves",
+            segments => "segments",
+            expressions => "expressions",
+            expression_params => "expression_params",
+            pose => "pose",
+            pose_groups => "pose_groups",
+            pose_entries => "pose_entries",
+            pose_links => "pose_links",
+        );
         let name_ok = |r: &StrRef| {
+            let start = r.offset as usize;
             within(r.offset, r.len, self.strings.len())
-                && std::str::from_utf8(
-                    &self.strings[r.offset as usize..(r.offset + r.len) as usize],
-                )
-                .is_ok()
+                && std::str::from_utf8(&self.strings[start..start + r.len as usize]).is_ok()
         };
-        ensure(
-            self.strings.len() < NONE as usize,
-            "playback_strings",
-            0,
-            "too many bytes",
-        )?;
         ensure(self.pose.len() <= 1, "pose", 0, "at most one pose")?;
         for (i, m) in self.motions.iter().enumerate() {
             ensure(name_ok(&m.name), "motions", i, "bad name")?;

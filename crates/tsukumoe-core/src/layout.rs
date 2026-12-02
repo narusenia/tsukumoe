@@ -54,7 +54,10 @@ fn ensure(ok: bool, array: &'static str, index: usize, reason: &'static str) -> 
 
 /// `start + count <= len`, without overflow.
 fn within(start: u32, count: u64, len: usize) -> bool {
-    start != NONE && u64::from(start) + count <= len as u64
+    start != NONE
+        && u64::from(start)
+            .checked_add(count)
+            .is_some_and(|end| end <= len as u64)
 }
 
 fn finite(values: &[f32]) -> bool {
@@ -114,8 +117,12 @@ impl CompiledModel<'_> {
             warps,
             warp_base_points,
             warp_kf_points,
+            warp_kf_opacity,
             rotations,
+            rotation_kf,
+            deformer_order,
             bones,
+            bone_kf,
             influences,
             physics,
             physics_inputs,
@@ -123,10 +130,15 @@ impl CompiledModel<'_> {
             physics_particles,
             glues,
             glue_nodes,
+            glue_kf_intensity,
             blends,
             blend_keys,
             blend_deltas,
-            blend_refs
+            blend_refs,
+            mesh_hidden,
+            warp_bezier,
+            hit_areas,
+            standard_params
         );
         ensure(
             self.parameter_names.len() == self.parameters.len(),
@@ -231,10 +243,12 @@ impl CompiledModel<'_> {
             "not finite",
         )?;
         ensure(
-            self.glue_nodes.iter().all(|n| n.weight.is_finite()),
+            self.glue_nodes
+                .iter()
+                .all(|n| n.weight.is_finite() && (0.0..=1.0).contains(&n.weight)),
             "glue_nodes",
             0,
-            "not finite",
+            "weight not finite or outside 0..=1",
         )?;
         ensure(
             self.influences.iter().all(|i| finite(&i.weights)),
@@ -371,10 +385,13 @@ impl CompiledModel<'_> {
     fn check_parameters(&self) -> Check {
         for (i, p) in self.parameters.iter().enumerate() {
             ensure(
-                finite(&[p.min, p.max, p.default]) && p.min <= p.max,
+                finite(&[p.min, p.max, p.default])
+                    && p.min <= p.max
+                    && p.min <= p.default
+                    && p.default <= p.max,
                 "parameters",
                 i,
-                "range is not finite or min > max",
+                "range is not finite, min > max, or default outside range",
             )?;
             ensure(flag(p.repeat), "parameters", i, "bad flag")?;
             ensure(
@@ -391,14 +408,16 @@ impl CompiledModel<'_> {
         let mut corners = 0u64;
         for (i, b) in self.bindings.iter().enumerate() {
             ensure(
-                b.axis_count <= MAX_AXES
+                b.axis_count >= 1
+                    && b.axis_count <= MAX_AXES
                     && within(b.axis_start, u64::from(b.axis_count), self.axes.len()),
                 "bindings",
                 i,
-                "axes outside the array or over the limit",
+                "axes empty, outside the array or over the limit",
             )?;
+            let axes = self.binding_axes(b);
             let (mut keyforms, mut max_corners) = (1u64, 1u64);
-            for a in self.binding_axes(b) {
+            for (j, a) in axes.iter().enumerate() {
                 ensure(
                     (a.parameter as usize) < self.parameters.len()
                         && a.key_count >= 1
@@ -408,13 +427,26 @@ impl CompiledModel<'_> {
                     "parameter or keys out of range",
                 )?;
                 ensure(
+                    axes[..j].iter().all(|prev| prev.parameter != a.parameter),
+                    "axes",
+                    i,
+                    "duplicate parameter in binding",
+                )?;
+                ensure(
                     ascending(self.axis_keys_of(a)),
                     "axes",
                     i,
                     "keys are not strictly ascending numbers",
                 )?;
-                keyforms *= u64::from(a.key_count);
-                max_corners *= u64::from(a.key_count.min(2));
+                let Some(next_keyforms) = keyforms.checked_mul(u64::from(a.key_count)) else {
+                    return ensure(false, "bindings", i, "keyform count overflow");
+                };
+                keyforms = next_keyforms;
+                let Some(next_corners) = max_corners.checked_mul(u64::from(a.key_count.min(2)))
+                else {
+                    return ensure(false, "bindings", i, "corner count overflow");
+                };
+                max_corners = next_corners;
             }
             ensure(
                 keyforms == u64::from(b.keyform_count) && max_corners == u64::from(b.max_corners),
@@ -428,7 +460,10 @@ impl CompiledModel<'_> {
                 i,
                 "corner scratch is not consecutive",
             )?;
-            corners += max_corners;
+            let Some(next_total) = corners.checked_add(max_corners) else {
+                return ensure(false, "corner_capacity", 0, "corner count overflow");
+            };
+            corners = next_total;
         }
         ensure(
             corners == u64::from(self.corner_capacity) && corners <= u64::from(MAX_CORNERS),
@@ -439,6 +474,7 @@ impl CompiledModel<'_> {
     }
 
     fn check_drivers(&self) -> Check {
+        let mut writer: Vec<Option<usize>> = vec![None; self.parameters.len()];
         for (i, d) in self.drivers.iter().enumerate() {
             ensure(
                 (d.output as usize) < self.parameters.len()
@@ -447,19 +483,38 @@ impl CompiledModel<'_> {
                 i,
                 "output or instructions out of range",
             )?;
+            ensure(
+                writer[d.output as usize].is_none(),
+                "drivers",
+                i,
+                "duplicate driver output",
+            )?;
+            writer[d.output as usize] = Some(i);
+        }
+        for (i, d) in self.drivers.iter().enumerate() {
             let mut sp = 0i32;
-            for raw in &self.ops[d.start as usize..(d.start + d.len) as usize] {
+            let start = d.start as usize;
+            let end = start + d.len as usize;
+            for raw in &self.ops[start..end] {
                 let Some(op) = Op::from_raw(*raw) else {
                     return ensure(false, "ops", i, "unknown instruction");
                 };
                 match op {
                     Op::Const(c) => ensure(c.is_finite(), "ops", i, "constant is not finite")?,
-                    Op::Param(p) => ensure(
-                        p < self.parameters.len(),
-                        "ops",
-                        i,
-                        "parameter out of range",
-                    )?,
+                    Op::Param(p) => {
+                        ensure(
+                            p < self.parameters.len(),
+                            "ops",
+                            i,
+                            "parameter out of range",
+                        )?;
+                        ensure(
+                            writer[p].is_none_or(|w| w < i),
+                            "ops",
+                            i,
+                            "driver reads a parameter written by itself or a later driver",
+                        )?;
+                    }
                     _ => {}
                 }
                 ensure(sp >= op.pops(), "ops", i, "stack underflow")?;
@@ -566,8 +621,9 @@ impl CompiledModel<'_> {
             if let Some(kfs) =
                 self.check_keyforms("meshes", i, m.keyforms, self.mesh_kf_attrs.len())?
             {
+                let total = kfs.checked_mul(n).and_then(|v| v.checked_mul(2));
                 ensure(
-                    within(m.kf_positions, kfs * n * 2, self.mesh_kf_positions.len()),
+                    total.is_some_and(|t| within(m.kf_positions, t, self.mesh_kf_positions.len())),
                     "meshes",
                     i,
                     "keyform positions outside the array",
@@ -581,17 +637,19 @@ impl CompiledModel<'_> {
                 BlendTargetRef::Mesh(i),
             )?;
             ensure(
-                within(
-                    m.index_start,
-                    u64::from(m.index_count),
-                    self.mesh_indices.len(),
-                ) && self.mesh_indices
-                    [m.index_start as usize..(m.index_start + m.index_count) as usize]
-                    .iter()
-                    .all(|&v| u64::from(v) < n),
+                m.index_count.is_multiple_of(3)
+                    && within(
+                        m.index_start,
+                        u64::from(m.index_count),
+                        self.mesh_indices.len(),
+                    )
+                    && self.mesh_indices
+                        [m.index_start as usize..(m.index_start as usize + m.index_count as usize)]
+                        .iter()
+                        .all(|&v| u64::from(v) < n),
                 "meshes",
                 i,
-                "indices outside the array or past the vertices",
+                "indices outside the array, not triangles, or past the vertices",
             )?;
             ensure(
                 BlendMode::from_u32(m.blend_mode).is_some()
@@ -633,14 +691,19 @@ impl CompiledModel<'_> {
 
     fn check_warps(&self) -> Check {
         for (i, w) in self.warps.iter().enumerate() {
-            let points = (u64::from(w.rows) + 1) * (u64::from(w.columns) + 1);
+            let points = (u64::from(w.rows) + 1).checked_mul(u64::from(w.columns) + 1);
+            let Some(points) = points else {
+                return ensure(false, "warps", i, "grid size overflow");
+            };
             ensure(
                 w.rows >= 1 && w.columns >= 1 && u64::from(w.point_count) == points,
                 "warps",
                 i,
                 "grid size does not match the point count",
             )?;
-            let n = points * 2;
+            let Some(n) = points.checked_mul(2) else {
+                return ensure(false, "warps", i, "point count overflow");
+            };
             ensure(
                 within(w.point_start, n, self.warp_base_points.len()),
                 "warps",
@@ -652,8 +715,9 @@ impl CompiledModel<'_> {
             if let Some(kfs) =
                 self.check_keyforms("warps", i, w.keyforms, self.warp_kf_opacity.len())?
             {
+                let total = kfs.checked_mul(n);
                 ensure(
-                    within(w.kf_points, kfs * n, self.warp_kf_points.len()),
+                    total.is_some_and(|t| within(w.kf_points, t, self.warp_kf_points.len())),
                     "warps",
                     i,
                     "keyform points outside the array",
@@ -751,6 +815,15 @@ impl CompiledModel<'_> {
                 i,
                 "unknown kind or not finite",
             )?;
+            if g.kind == PHYSICS_PENDULUM {
+                let [p_min, p_max, p_def, a_min, a_max, a_def] = g.values;
+                ensure(
+                    p_min <= p_def && p_def <= p_max && a_min <= a_def && a_def <= a_max,
+                    "physics",
+                    i,
+                    "invalid pendulum range",
+                )?;
+            }
             ensure(
                 within(
                     g.input_start,
@@ -770,7 +843,7 @@ impl CompiledModel<'_> {
                 "inputs, outputs or particles outside the array",
             )?;
             let inputs = &self.physics_inputs
-                [g.input_start as usize..(g.input_start + g.input_count) as usize];
+                [g.input_start as usize..(g.input_start as usize + g.input_count as usize)];
             ensure(
                 inputs.iter().all(|x| {
                     (x.parameter as usize) < self.parameters.len()
@@ -783,7 +856,7 @@ impl CompiledModel<'_> {
                 "bad input",
             )?;
             let outputs = &self.physics_outputs
-                [g.output_start as usize..(g.output_start + g.output_count) as usize];
+                [g.output_start as usize..(g.output_start as usize + g.output_count as usize)];
             ensure(
                 outputs.iter().all(|x| {
                     (x.parameter as usize) < self.parameters.len()
@@ -791,6 +864,7 @@ impl CompiledModel<'_> {
                         && flag(x.reflect)
                         && x.particle < g.particle_count
                         && finite(&[x.scale, x.weight])
+                        && self.drivers.iter().all(|d| d.output != x.parameter)
                 }),
                 "physics",
                 i,
@@ -851,7 +925,8 @@ impl CompiledModel<'_> {
                 None => 0,
             };
             ensure(
-                within(b.delta_start, n * 2, self.blend_deltas.len()),
+                n.checked_mul(2)
+                    .is_some_and(|t| within(b.delta_start, t, self.blend_deltas.len())),
                 "blends",
                 i,
                 "deltas outside the array",

@@ -1095,3 +1095,139 @@ fn partial_or_inconsistent_settings_are_rejected() {
         Err(Error::Layout(_))
     ));
 }
+
+#[test]
+fn tmod_sections_stay_strictly_ascending_with_hidden_bezier_and_settings() {
+    let mut m = playback_model();
+    // Mark one mesh hidden and one warp bezier alongside settings (0x9C..=0x9F).
+    let mesh_id = m.meshes.find("A").unwrap();
+    m.meshes.get_mut(mesh_id).unwrap().visible = false;
+    let warp_id = m.warps.find("W").unwrap();
+    m.warps.get_mut(warp_id).unwrap().bezier = true;
+
+    let c = m.compile().unwrap();
+    assert!(!c.mesh_hidden.is_empty());
+    assert!(!c.warp_bezier.is_empty());
+    assert!(!c.model_info.is_empty());
+
+    let playback = PlaybackData::from_model(&m).unwrap();
+    let bytes = write_with(&c, &playback, &[]).unwrap();
+    let buf = AlignedBuf::from_bytes(&bytes);
+    let t = Tmod::parse(&buf).unwrap();
+
+    assert!(
+        t.sections.windows(2).all(|w| w[0].id < w[1].id),
+        "sections not strictly ascending: {:?}",
+        t.sections.iter().map(|s| s.id).collect::<Vec<_>>()
+    );
+    let pos = |sec_id: u32| t.sections.iter().position(|s| s.id == sec_id).unwrap();
+    assert!(pos(id::MESH_HIDDEN) < pos(id::WARP_BEZIER));
+    assert!(pos(id::WARP_BEZIER) < pos(id::SETTINGS_STRINGS));
+    assert_eq!(t.model.mesh_hidden.as_ref(), c.mesh_hidden.as_ref());
+    assert_eq!(t.model.warp_bezier.as_ref(), c.warp_bezier.as_ref());
+}
+
+#[test]
+fn layout_check_rejects_overflows_and_spec_violations() {
+    use crate::compiled::{AxisDef, BindingDef, DriverDef, ParamDef, WarpDef};
+
+    // Warp (u32::MAX + 1) * (u32::MAX + 1) overflow
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.warps.to_mut()[0] = WarpDef {
+        rows: u32::MAX,
+        columns: u32::MAX,
+        point_count: 0,
+        ..c.warps[0]
+    };
+    assert!(c.check().is_err());
+
+    // Mesh index_count not divisible by 3
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.meshes.to_mut()[0].index_count = 2;
+    assert!(c.check().is_err());
+
+    // Mesh kf_positions overflow (kfs * n * 2 wraps u64)
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.bindings.to_mut()[1].keyform_count = u32::MAX;
+    c.meshes.to_mut()[0].vertex_count = u32::MAX;
+    assert!(c.check().is_err());
+
+    // Parameter default outside [min, max]
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.parameters.to_mut()[0] = ParamDef {
+        min: 0.0,
+        max: 1.0,
+        default: 2.0,
+        repeat: 0,
+    };
+    assert!(c.check().is_err());
+
+    // Binding with 0 axes
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.bindings.to_mut().push(BindingDef {
+        axis_start: 0,
+        axis_count: 0,
+        keyform_count: 1,
+        corner_start: c.corner_capacity,
+        max_corners: 1,
+    });
+    c.corner_capacity += 1;
+    assert!(c.check().is_err());
+
+    // Binding with duplicate parameter
+    let mut c = rich_model().compile().unwrap().into_owned();
+    let p0 = c.axes[0].parameter;
+    let dup_axis = AxisDef {
+        parameter: p0,
+        key_start: c.axes[0].key_start,
+        key_count: c.axes[0].key_count,
+    };
+    let start = c.axes.len() as u32;
+    c.axes.to_mut().push(dup_axis);
+    c.axes.to_mut().push(dup_axis);
+    c.bindings.to_mut().push(BindingDef {
+        axis_start: start,
+        axis_count: 2,
+        keyform_count: dup_axis.key_count * dup_axis.key_count,
+        corner_start: c.corner_capacity,
+        max_corners: dup_axis.key_count.min(2) * dup_axis.key_count.min(2),
+    });
+    c.corner_capacity += dup_axis.key_count.min(2) * dup_axis.key_count.min(2);
+    assert!(c.check().is_err());
+
+    // Glue weight outside 0..=1
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.glue_nodes.to_mut()[0].weight = 1.5;
+    assert!(c.check().is_err());
+
+    // Duplicate driver output
+    let mut c = rich_model().compile().unwrap().into_owned();
+    let d0 = c.drivers[0];
+    c.drivers.to_mut().push(d0);
+    assert!(c.check().is_err());
+
+    // Driver reading its own output (violates topological order)
+    let mut c = rich_model().compile().unwrap().into_owned();
+    let d0 = c.drivers[0];
+    let op_start = c.ops.len() as u32;
+    c.ops
+        .to_mut()
+        .push(OpRaw::from(crate::expr::Op::Param(d0.output as usize)));
+    c.drivers.to_mut()[0] = DriverDef {
+        output: d0.output,
+        start: op_start,
+        len: 1,
+    };
+    assert!(c.check().is_err());
+
+    // Physics output conflicting with driver output
+    let mut c = rich_model().compile().unwrap().into_owned();
+    let driven_param = c.drivers[0].output;
+    c.physics_outputs.to_mut()[0].parameter = driven_param;
+    assert!(c.check().is_err());
+
+    // Pendulum with invalid range (default outside [min, max])
+    let mut c = rich_model().compile().unwrap().into_owned();
+    c.physics.to_mut()[0].values = [0.0, 1.0, 5.0, -1.0, 1.0, 0.0];
+    assert!(c.check().is_err());
+}

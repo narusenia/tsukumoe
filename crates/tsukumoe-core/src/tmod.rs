@@ -472,9 +472,34 @@ pub fn write_with(
         )?;
     }
 
+    if !model.mesh_hidden.is_empty() {
+        s.push(Section {
+            id: id::MESH_HIDDEN,
+            flags: 0,
+            count: u32::try_from(model.mesh_hidden.len()).map_err(|_| Error::Section {
+                id: id::MESH_HIDDEN,
+                reason: "too many elements",
+            })?,
+            data: Cow::Borrowed(bytemuck::cast_slice(&model.mesh_hidden)),
+        });
+    }
+
+    if !model.warp_bezier.is_empty() {
+        s.push(Section {
+            id: id::WARP_BEZIER,
+            flags: 0,
+            count: u32::try_from(model.warp_bezier.len()).map_err(|_| Error::Section {
+                id: id::WARP_BEZIER,
+                reason: "too many elements",
+            })?,
+            data: Cow::Borrowed(bytemuck::cast_slice(&model.warp_bezier)),
+        });
+    }
+
     if !model.model_info.is_empty() {
         // Optional, and written together: a reader that predates settings
-        // skips them.
+        // skips them. Written after `warp_bezier` (0x9B) so section IDs are
+        // strictly ascending (`file-formats.md` §2.3).
         let mut optional = |id, count: usize, data: &[u8]| -> Result<(), Error> {
             s.push(Section {
                 id,
@@ -509,27 +534,10 @@ pub fn write_with(
         )?;
     }
 
-    if !model.mesh_hidden.is_empty() {
-        s.push(Section {
-            id: id::MESH_HIDDEN,
-            flags: 0,
-            count: u32::try_from(model.mesh_hidden.len()).map_err(|_| Error::Section {
-                id: id::MESH_HIDDEN,
-                reason: "too many elements",
-            })?,
-            data: Cow::Borrowed(bytemuck::cast_slice(&model.mesh_hidden)),
-        });
-    }
-
-    if !model.warp_bezier.is_empty() {
-        s.push(Section {
-            id: id::WARP_BEZIER,
-            flags: 0,
-            count: u32::try_from(model.warp_bezier.len()).map_err(|_| Error::Section {
-                id: id::WARP_BEZIER,
-                reason: "too many elements",
-            })?,
-            data: Cow::Borrowed(bytemuck::cast_slice(&model.warp_bezier)),
+    if !s.windows(2).all(|w| w[0].id < w[1].id) {
+        return Err(Error::Section {
+            id: 0,
+            reason: "sections are not in ascending id order",
         });
     }
 
