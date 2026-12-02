@@ -23,7 +23,7 @@ pub use guard::{TsukumoeStatus, tsukumoe_last_error_message};
 
 /// Incompatible changes raise the major version, additions the minor one.
 pub const TSUKUMOE_ABI_MAJOR: u32 = 1;
-pub const TSUKUMOE_ABI_MINOR: u32 = 0;
+pub const TSUKUMOE_ABI_MINOR: u32 = 1;
 
 /// `(major << 16) | minor` of the ABI the library implements.
 #[unsafe(no_mangle)]
@@ -151,12 +151,12 @@ fn cstrings<'a>(names: impl Iterator<Item = &'a str>) -> Vec<CString> {
 
 impl TsukumoeRuntime {
     fn load(bytes: &[u8]) -> Result<Self, Failure> {
-        let rt = Runtime::from_bytes(bytes)?;
         let buf = AlignedBuf::from_bytes(bytes);
         let tmod = Tmod::parse(&buf)?;
         let textures = (0..tmod.texture_count())
             .filter_map(|i| tmod.texture(i).map(<[u8]>::to_vec))
             .collect();
+        let rt = Runtime::new(tmod.model.into_owned(), tmod.playback.into_owned())?;
         let (model, pb) = (rt.model(), rt.playback());
         Ok(Self {
             textures,
@@ -489,6 +489,11 @@ pub unsafe extern "C" fn tsukumoe_runtime_stop_expression(
     })
 }
 
+/// Frozen minimum size of `TsukumoeAutoConfig` from ABI 1.0 so future minor
+/// additions remain backwards-compatible with 1.0 callers.
+const V1_0_AUTO_CONFIG_SIZE: usize = std::mem::size_of::<TsukumoeAutoConfig>();
+const KNOWN_AUTO_FLAGS: u32 = TSUKUMOE_AUTO_BLINK | TSUKUMOE_AUTO_BREATH;
+
 /// Replaces the automatic motion; its clock starts again. On an error nothing changes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tsukumoe_runtime_set_auto(
@@ -497,12 +502,23 @@ pub unsafe extern "C" fn tsukumoe_runtime_set_auto(
 ) -> TsukumoeStatus {
     guard(|| {
         let r = unsafe { handle_mut(runtime)? };
-        let c = unsafe { config.as_ref() }
-            .ok_or_else(|| fail(TsukumoeStatus::NullArgument, "config is NULL"))?;
-        if (c.size as usize) < std::mem::size_of::<TsukumoeAutoConfig>() {
+        if config.is_null() {
+            return Err(fail(TsukumoeStatus::NullArgument, "config is NULL"));
+        }
+        // Read `size` first via raw pointer so we never materialize a reference
+        // to the full struct before verifying the caller's buffer is large enough.
+        let size = unsafe { std::ptr::read(config.cast::<u32>()) } as usize;
+        if size < V1_0_AUTO_CONFIG_SIZE {
             return Err(fail(
                 TsukumoeStatus::OutOfRange,
-                "config.size is smaller than sizeof(TsukumoeAutoConfig)",
+                "config.size is smaller than ABI 1.0 TsukumoeAutoConfig",
+            ));
+        }
+        let c = unsafe { std::ptr::read(config) };
+        if c.flags & !KNOWN_AUTO_FLAGS != 0 {
+            return Err(fail(
+                TsukumoeStatus::OutOfRange,
+                "config.flags contains unknown bits",
             ));
         }
         let mut auto = AutoConfig::default();
@@ -569,6 +585,41 @@ pub unsafe extern "C" fn tsukumoe_runtime_draw_buffers(
     })
 }
 
+fn fill_drawable(
+    r: &TsukumoeRuntime,
+    list: &tsukumoe_core::draw::DrawList<'_>,
+    mesh: usize,
+) -> TsukumoeDrawable {
+    let d = list.drawable(mesh);
+    TsukumoeDrawable {
+        mesh: count(mesh),
+        name: r.mesh_names[mesh].as_ptr(),
+        texture: d.texture,
+        blend_mode: match d.blend_mode {
+            tsukumoe_core::rig::BlendMode::Normal => TsukumoeBlendMode::Normal,
+            tsukumoe_core::rig::BlendMode::Additive => TsukumoeBlendMode::Additive,
+            tsukumoe_core::rig::BlendMode::Multiply => TsukumoeBlendMode::Multiply,
+        },
+        double_sided: d.double_sided,
+        positions: d.positions.as_ptr(),
+        uvs: d.uvs.as_ptr(),
+        vertex_count: count(d.positions.len() / 2),
+        indices: d.indices.as_ptr(),
+        index_count: count(d.indices.len()),
+        vertex_start: count(d.vertex_start),
+        index_start: count(d.index_start),
+        masks: d.masks.as_ptr(),
+        mask_count: count(d.masks.len()),
+        mask_inverted: d.mask_inverted,
+        opacity: d.opacity,
+        draw_order: d.draw_order,
+        multiply_color: d.multiply_color,
+        screen_color: d.screen_color,
+        geometry_changed: d.geometry_changed,
+        style_changed: d.style_changed,
+    }
+}
+
 /// The drawable at `position` in the drawing order (0 is the back).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tsukumoe_runtime_drawable(
@@ -581,34 +632,40 @@ pub unsafe extern "C" fn tsukumoe_runtime_drawable(
         let out = unsafe { outp(out, "out")? };
         let list = r.rt.draw_list();
         let mesh = list.order()[index(position, list.order().len(), "drawable")?] as usize;
-        let d = list.drawable(mesh);
-        *out = TsukumoeDrawable {
-            mesh: count(mesh),
-            name: r.mesh_names[mesh].as_ptr(),
-            texture: d.texture,
-            blend_mode: match d.blend_mode {
-                tsukumoe_core::rig::BlendMode::Normal => TsukumoeBlendMode::Normal,
-                tsukumoe_core::rig::BlendMode::Additive => TsukumoeBlendMode::Additive,
-                tsukumoe_core::rig::BlendMode::Multiply => TsukumoeBlendMode::Multiply,
-            },
-            double_sided: d.double_sided,
-            positions: d.positions.as_ptr(),
-            uvs: d.uvs.as_ptr(),
-            vertex_count: count(d.positions.len() / 2),
-            indices: d.indices.as_ptr(),
-            index_count: count(d.indices.len()),
-            vertex_start: count(d.vertex_start),
-            index_start: count(d.index_start),
-            masks: d.masks.as_ptr(),
-            mask_count: count(d.masks.len()),
-            mask_inverted: d.mask_inverted,
-            opacity: d.opacity,
-            draw_order: d.draw_order,
-            multiply_color: d.multiply_color,
-            screen_color: d.screen_color,
-            geometry_changed: d.geometry_changed,
-            style_changed: d.style_changed,
-        };
+        *out = fill_drawable(r, &list, mesh);
+        Ok(())
+    })
+}
+
+/// Total number of meshes in the model, including hidden meshes (such as
+/// clipping-mask-only meshes referenced by `TsukumoeDrawable::masks`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_mesh_count(
+    runtime: *const TsukumoeRuntime,
+    out: *mut u32,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        *unsafe { outp(out, "out")? } = count(r.rt.draw_list().len());
+        Ok(())
+    })
+}
+
+/// The mesh at mesh index `mesh` (0..`tsukumoe_runtime_mesh_count`), whether
+/// visible or hidden. Use this to resolve mesh indices from
+/// `TsukumoeDrawable::masks` or `TsukumoeDrawBuffers::order`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tsukumoe_runtime_mesh(
+    runtime: *const TsukumoeRuntime,
+    mesh: u32,
+    out: *mut TsukumoeDrawable,
+) -> TsukumoeStatus {
+    guard(|| {
+        let r = unsafe { handle(runtime)? };
+        let out = unsafe { outp(out, "out")? };
+        let list = r.rt.draw_list();
+        let i = index(mesh, list.len(), "mesh")?;
+        *out = fill_drawable(r, &list, i);
         Ok(())
     })
 }

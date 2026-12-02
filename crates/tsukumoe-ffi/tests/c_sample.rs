@@ -105,7 +105,7 @@ fn the_c_sample_builds_runs_and_prints_the_runtime_positions() {
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<_> = stdout.lines().collect();
-    assert_eq!(lines[0], "abi 1.0");
+    assert_eq!(lines[0], "abi 1.1");
     assert!(
         lines[4].starts_with("texture 0: ") && lines[4].ends_with(" bytes, PNG"),
         "{stdout}"

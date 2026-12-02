@@ -594,6 +594,101 @@ fn what_the_runtime_returns_follows_the_lifetime_rules() {
 }
 
 #[test]
-fn the_version_is_one_zero() {
-    assert_eq!(tsukumoe_abi_version(), 1 << 16);
+fn the_version_is_one_one() {
+    assert_eq!(tsukumoe_abi_version(), (1 << 16) | 1);
+}
+
+#[test]
+fn mesh_by_index_exposes_hidden_masks_and_set_auto_rejects_bad_size_or_flags() {
+    use tsukumoe_core::command::Command;
+    let mut m = Model::new();
+    m.apply(Command::AddPart {
+        name: "Part".into(),
+        parent: None,
+    })
+    .unwrap();
+    let tri = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    m.apply(Command::AddMesh {
+        name: "MaskOnly".into(),
+        part: "Part".into(),
+        positions: tri.clone(),
+        uvs: tri.clone(),
+        indices: vec![0, 1, 2],
+    })
+    .unwrap();
+    m.apply(Command::SetMeshVisible {
+        name: "MaskOnly".into(),
+        visible: false,
+    })
+    .unwrap();
+    m.apply(Command::AddMesh {
+        name: "Clipped".into(),
+        part: "Part".into(),
+        positions: tri.clone(),
+        uvs: tri,
+        indices: vec![0, 1, 2],
+    })
+    .unwrap();
+    m.apply(Command::SetMeshMasks {
+        name: "Clipped".into(),
+        masks: vec!["MaskOnly".into()],
+        inverted: false,
+    })
+    .unwrap();
+
+    let compiled = m.compile().unwrap();
+    let pb = tsukumoe_core::tmod::PlaybackData::from_model(&m).unwrap();
+    let bytes = tsukumoe_core::tmod::write_with(&compiled, &pb, &[]).unwrap();
+    let h = Handle::load(&bytes);
+
+    // Draw buffers only contain the 1 visible mesh, while mesh_count reports all 2.
+    let mut mesh_count = 0u32;
+    assert_eq!(
+        unsafe { tsukumoe_runtime_mesh_count(h.0, &mut mesh_count) },
+        TsukumoeStatus::Ok
+    );
+    assert_eq!(mesh_count, 2);
+    assert_eq!(h.buffers().drawable_count, 1);
+
+    // The clipped mesh references the hidden mask mesh by index; `tsukumoe_runtime_mesh`
+    // resolves it directly even though it is not in `order`.
+    let visible = h.drawable(0);
+    assert_eq!(visible.mask_count, 1);
+    let mask_idx = unsafe { *visible.masks };
+    let mut mask_out = std::mem::MaybeUninit::uninit();
+    assert_eq!(
+        unsafe { tsukumoe_runtime_mesh(h.0, mask_idx, mask_out.as_mut_ptr()) },
+        TsukumoeStatus::Ok
+    );
+    let mask_drawable = unsafe { mask_out.assume_init() };
+    assert_eq!(text(mask_drawable.name), "MaskOnly");
+    assert_eq!(mask_drawable.vertex_count, 3);
+
+    // Undersized config buffer (only 4 bytes containing size=4) is rejected safely.
+    let tiny: u32 = 4;
+    assert_eq!(
+        unsafe { tsukumoe_runtime_set_auto(h.0, (&tiny as *const u32).cast()) },
+        TsukumoeStatus::OutOfRange
+    );
+
+    // Unknown flags bits are rejected with OutOfRange.
+    let bad_flags = TsukumoeAutoConfig {
+        size: std::mem::size_of::<TsukumoeAutoConfig>() as u32,
+        flags: 0x8000,
+        blink_seed: 0,
+        blink_left_eye: std::ptr::null(),
+        blink_right_eye: std::ptr::null(),
+        blink_interval: 0.0,
+        blink_close_time: 0.0,
+        blink_closed_time: 0.0,
+        blink_open_time: 0.0,
+        breath_parameter: std::ptr::null(),
+        breath_cycle: 0.0,
+        breath_amplitude: 0.0,
+        breath_offset: 0.0,
+    };
+    assert_eq!(
+        unsafe { tsukumoe_runtime_set_auto(h.0, &bad_flags) },
+        TsukumoeStatus::OutOfRange
+    );
 }

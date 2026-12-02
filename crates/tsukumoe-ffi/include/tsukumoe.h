@@ -16,7 +16,7 @@
 // Incompatible changes raise the major version, additions the minor one.
 #define TSUKUMOE_ABI_MAJOR 1
 
-#define TSUKUMOE_ABI_MINOR 0
+#define TSUKUMOE_ABI_MINOR 1
 
 // `TsukumoeAutoConfig::flags`: run the blink / the breath.
 #define TSUKUMOE_AUTO_BLINK 1
@@ -258,6 +258,17 @@ TsukumoeStatus tsukumoe_runtime_draw_buffers(const struct TsukumoeRuntime *runti
 TsukumoeStatus tsukumoe_runtime_drawable(const struct TsukumoeRuntime *runtime,
                                          uint32_t position,
                                          struct TsukumoeDrawable *out);
+
+// Total number of meshes in the model, including hidden meshes (such as
+// clipping-mask-only meshes referenced by `TsukumoeDrawable::masks`).
+TsukumoeStatus tsukumoe_runtime_mesh_count(const struct TsukumoeRuntime *runtime, uint32_t *out);
+
+// The mesh at mesh index `mesh` (0..`tsukumoe_runtime_mesh_count`), whether
+// visible or hidden. Use this to resolve mesh indices from
+// `TsukumoeDrawable::masks` or `TsukumoeDrawBuffers::order`.
+TsukumoeStatus tsukumoe_runtime_mesh(const struct TsukumoeRuntime *runtime,
+                                     uint32_t mesh,
+                                     struct TsukumoeDrawable *out);
 
 TsukumoeStatus tsukumoe_runtime_texture_count(const struct TsukumoeRuntime *runtime, uint32_t *out);
 
