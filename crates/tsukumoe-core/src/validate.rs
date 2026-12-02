@@ -4,10 +4,13 @@
 //! Integrity checks for a [`Model`]: dangling references, key ranges, grid
 //! sizes, mesh geometry and parent cycles.
 
+use std::collections::{HashMap, HashSet};
+
+use crate::elements::Point;
 use crate::keyform::BindingId;
 use crate::model::Model;
-use crate::physics::{PhysicsInput, PhysicsOutput};
-use crate::rig::{BlendTarget, DeformerRef};
+use crate::physics::{PhysicsInput, PhysicsOutput, Range};
+use crate::rig::{BlendTarget, BoneId, BoneTransform, DeformerRef, MeshId, RotationKeyform};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelError {
@@ -84,6 +87,57 @@ impl Report {
     }
 }
 
+fn points_finite(pts: &[Point]) -> bool {
+    pts.iter().all(|p| p[0].is_finite() && p[1].is_finite())
+}
+
+fn rgb_finite(c: [f32; 3]) -> bool {
+    c.iter().all(|v| v.is_finite())
+}
+
+fn rot_kf_finite(k: &RotationKeyform) -> bool {
+    k.origin[0].is_finite()
+        && k.origin[1].is_finite()
+        && k.angle_degrees.is_finite()
+        && k.scale.is_finite()
+        && k.opacity.is_finite()
+}
+
+fn bone_tf_finite(b: &BoneTransform) -> bool {
+    b.translation[0].is_finite()
+        && b.translation[1].is_finite()
+        && b.rotation_degrees.is_finite()
+        && b.scale[0].is_finite()
+        && b.scale[1].is_finite()
+}
+
+fn range_finite(r: &Range) -> bool {
+    r.min.is_finite()
+        && r.max.is_finite()
+        && r.default.is_finite()
+        && r.min <= r.default
+        && r.default <= r.max
+}
+
+fn has_mask_cycle(model: &Model, start: MeshId) -> bool {
+    let mut stack = vec![start];
+    let mut visited = HashSet::new();
+    while let Some(cur) = stack.pop() {
+        let Some(mesh) = model.meshes.get(cur) else {
+            continue;
+        };
+        for &m in &mesh.masks {
+            if m == start {
+                return true;
+            }
+            if visited.insert(m) {
+                stack.push(m);
+            }
+        }
+    }
+    false
+}
+
 /// Follows `parent` links from `start`; true if they loop.
 fn has_cycle<K: Copy + PartialEq>(start: K, limit: usize, parent: impl Fn(K) -> Option<K>) -> bool {
     let mut current = start;
@@ -134,14 +188,17 @@ impl Model {
     fn check_grid_size(&self, r: &mut Report, owner: &str, binding: BindingId, actual: usize) {
         match self.bindings.get(binding) {
             None => r.dangling(owner, "keyforms.binding"),
-            Some(b) if b.keyform_count() != actual => {
-                r.0.push(ModelError::KeyformCountMismatch {
-                    owner: owner.to_owned(),
-                    expected: b.keyform_count(),
-                    actual,
-                });
-            }
-            Some(_) => {}
+            Some(b) => match b.checked_keyform_count() {
+                None => r.geometry(owner, "keyforms.binding"),
+                Some(expected) if expected != actual => {
+                    r.0.push(ModelError::KeyformCountMismatch {
+                        owner: owner.to_owned(),
+                        expected,
+                        actual,
+                    });
+                }
+                Some(_) => {}
+            },
         }
     }
 
@@ -159,11 +216,20 @@ impl Model {
     fn check_bindings(&self, r: &mut Report) {
         for (id, binding) in self.bindings.iter() {
             let owner = format!("binding {id:?}");
+            if binding.axes().len() > crate::layout::MAX_AXES as usize
+                || binding.checked_keyform_count().is_none()
+            {
+                r.geometry(&owner, "axes");
+            }
             for axis in binding.axes() {
                 match self.parameters.get(axis.parameter) {
                     None => r.dangling(&owner, "axis.parameter"),
                     Some(p) => {
-                        if axis.keys.iter().any(|&k| k < p.min || k > p.max) {
+                        if axis
+                            .keys
+                            .iter()
+                            .any(|&k| !k.is_finite() || k < p.min || k > p.max)
+                        {
                             r.0.push(ModelError::KeyOutOfParameterRange {
                                 owner: owner.clone(),
                             });
@@ -177,6 +243,9 @@ impl Model {
     fn check_parts(&self, r: &mut Report) {
         for (id, name, part) in self.parts.iter() {
             let owner = format!("part '{name}'");
+            if !part.opacity.is_finite() {
+                r.geometry(&owner, "opacity");
+            }
             if let Some(parent) = part.parent
                 && !self.parts.contains(parent)
             {
@@ -190,7 +259,7 @@ impl Model {
     }
 
     fn check_meshes(&self, r: &mut Report) {
-        for (_, name, mesh) in self.meshes.iter() {
+        for (id, name, mesh) in self.meshes.iter() {
             let owner = format!("mesh '{name}'");
             if !self.parts.contains(mesh.part) {
                 r.dangling(&owner, "part");
@@ -202,10 +271,24 @@ impl Model {
             }
             if mesh.masks.iter().any(|&m| !self.meshes.contains(m)) {
                 r.dangling(&owner, "masks");
+            } else if has_mask_cycle(self, id) {
+                r.0.push(ModelError::Cycle {
+                    owner: owner.clone(),
+                });
             }
             let n = mesh.positions.len();
-            if mesh.uvs.len() != n {
+            if !points_finite(&mesh.positions) {
+                r.geometry(&owner, "positions");
+            }
+            if mesh.uvs.len() != n || !points_finite(&mesh.uvs) {
                 r.geometry(&owner, "uvs");
+            }
+            if !mesh.opacity.is_finite()
+                || !mesh.draw_order.is_finite()
+                || !rgb_finite(mesh.multiply_color)
+                || !rgb_finite(mesh.screen_color)
+            {
+                r.geometry(&owner, "attributes");
             }
             if mesh.indices.len() % 3 != 0 || mesh.indices.iter().any(|&i| i as usize >= n) {
                 r.geometry(&owner, "indices");
@@ -222,11 +305,32 @@ impl Model {
                 if missing {
                     r.dangling(&owner, "influences");
                 }
+                let bad_weights = mesh.influences.iter().any(|inf| {
+                    inf.bones
+                        .iter()
+                        .zip(&inf.weights)
+                        .any(|(&b, &w)| !w.is_finite() || w < 0.0 || (b.is_none() && w != 0.0))
+                });
+                if bad_weights {
+                    r.geometry(&owner, "influences");
+                }
             }
             if let Some(grid) = &mesh.keyforms {
                 self.check_grid_size(r, &owner, grid.binding, grid.keyforms.len());
-                if grid.keyforms.iter().any(|k| k.positions.len() != n) {
+                if grid
+                    .keyforms
+                    .iter()
+                    .any(|k| k.positions.len() != n || !points_finite(&k.positions))
+                {
                     r.geometry(&owner, "keyforms.positions");
+                }
+                if grid.keyforms.iter().any(|k| {
+                    !k.opacity.is_finite()
+                        || !k.draw_order.is_finite()
+                        || !rgb_finite(k.multiply_color)
+                        || !rgb_finite(k.screen_color)
+                }) {
+                    r.geometry(&owner, "keyforms.attributes");
                 }
             }
         }
@@ -238,6 +342,9 @@ impl Model {
 
         for (id, name, warp) in self.warps.iter() {
             let owner = format!("warp deformer '{name}'");
+            if self.rotations.find(name).is_some() {
+                r.geometry(&owner, "name");
+            }
             if !self.parts.contains(warp.part) {
                 r.dangling(&owner, "part");
             }
@@ -251,16 +358,32 @@ impl Model {
                     owner: owner.clone(),
                 });
             }
-            let points = (warp.rows as usize + 1) * (warp.columns as usize + 1);
-            if warp.rows == 0 || warp.columns == 0 || warp.base_points.len() != points {
+            let points = (warp.rows as usize).checked_add(1).and_then(|rows| {
+                (warp.columns as usize)
+                    .checked_add(1)
+                    .and_then(|c| rows.checked_mul(c))
+            });
+            let bad_base = points.is_none_or(|p| {
+                warp.rows == 0
+                    || warp.columns == 0
+                    || warp.base_points.len() != p
+                    || !points_finite(&warp.base_points)
+            });
+            if bad_base {
                 r.geometry(&owner, "base_points");
             }
-            if warp.rest_points.as_ref().is_some_and(|p| p.len() != points) {
+            if let Some(rest) = warp.rest_points.as_ref()
+                && (points.is_none_or(|p| rest.len() != p) || !points_finite(rest))
+            {
                 r.geometry(&owner, "rest_points");
             }
             if let Some(grid) = &warp.keyforms {
                 self.check_grid_size(r, &owner, grid.binding, grid.keyforms.len());
-                if grid.keyforms.iter().any(|k| k.points.len() != points) {
+                if grid.keyforms.iter().any(|k| {
+                    points.is_none_or(|p| k.points.len() != p)
+                        || !points_finite(&k.points)
+                        || !k.opacity.is_finite()
+                }) {
                     r.geometry(&owner, "keyforms.points");
                 }
             }
@@ -281,8 +404,14 @@ impl Model {
                     owner: owner.clone(),
                 });
             }
+            if !rot_kf_finite(&rotation.base) {
+                r.geometry(&owner, "base");
+            }
             if let Some(grid) = &rotation.keyforms {
                 self.check_grid_size(r, &owner, grid.binding, grid.keyforms.len());
+                if grid.keyforms.iter().any(|k| !rot_kf_finite(k)) {
+                    r.geometry(&owner, "keyforms");
+                }
             }
         }
     }
@@ -297,10 +426,14 @@ impl Model {
             if b.is_none() {
                 r.dangling(&owner, "mesh_b");
             }
+            if !glue.intensity.is_finite() {
+                r.geometry(&owner, "intensity");
+            }
             if let (Some(a), Some(b)) = (a, b) {
                 let in_range = glue.nodes.iter().all(|n| {
                     (n.index_a as usize) < a.positions.len()
                         && (n.index_b as usize) < b.positions.len()
+                        && n.weight.is_finite()
                         && (0.0..=1.0).contains(&n.weight)
                 });
                 if !in_range {
@@ -309,6 +442,9 @@ impl Model {
             }
             if let Some(grid) = &glue.keyforms {
                 self.check_grid_size(r, &owner, grid.binding, grid.keyforms.len());
+                if grid.keyforms.iter().any(|k| !k.is_finite()) {
+                    r.geometry(&owner, "keyforms");
+                }
             }
         }
     }
@@ -327,39 +463,73 @@ impl Model {
                     owner: owner.clone(),
                 });
             }
+            if !bone_tf_finite(&bone.base) {
+                r.geometry(&owner, "base");
+            }
             if let Some(grid) = &bone.keyforms {
                 self.check_grid_size(r, &owner, grid.binding, grid.keyforms.len());
+                if grid.keyforms.iter().any(|k| !bone_tf_finite(k)) {
+                    r.geometry(&owner, "keyforms");
+                }
             }
         }
     }
 
     /// Every mesh using a bone tree hangs from the same parent deformer (ADR-0021).
     fn check_bone_spaces(&self, r: &mut Report) {
-        let root_of = |mut id| {
-            // A cycle is reported by `check_bones`; the walk stops after one lap.
-            for _ in 0..=self.bones.len() {
-                match self.bones.get(id).and_then(|b| b.parent) {
-                    Some(parent) => id = parent,
-                    None => break,
-                }
+        if self.bones.is_empty() {
+            return;
+        }
+        let mut bone_root: HashMap<BoneId, BoneId> = HashMap::with_capacity(self.bones.len());
+        let mut path: Vec<BoneId> = Vec::new();
+        for (start, _, _) in self.bones.iter() {
+            if bone_root.contains_key(&start) {
+                continue;
             }
-            id
-        };
-        let mut space = Vec::new();
+            path.clear();
+            let mut cur = start;
+            let root = loop {
+                if let Some(&known) = bone_root.get(&cur) {
+                    break known;
+                }
+                path.push(cur);
+                if path.len() > self.bones.len() {
+                    // Cycle reported by `check_bones`.
+                    break cur;
+                }
+                match self.bones.get(cur).and_then(|b| b.parent) {
+                    Some(parent) => cur = parent,
+                    None => break cur,
+                }
+            };
+            for &b in &path {
+                bone_root.insert(b, root);
+            }
+        }
+
+        let mut space: HashMap<BoneId, Option<DeformerRef>> = HashMap::new();
+        let mut seen_in_mesh: HashSet<BoneId> = HashSet::new();
         for (_, _, mesh) in self.meshes.iter() {
-            let used = mesh
-                .influences
-                .iter()
-                .flat_map(|i| i.bones.iter().flatten());
-            for &bone in used {
-                let root = root_of(bone);
-                match space.iter().find(|(b, _)| *b == root) {
-                    None => space.push((root, mesh.parent)),
-                    Some((_, parent)) if *parent != mesh.parent => {
-                        let name = self.bones.name(bone).unwrap_or_default();
-                        r.geometry(&format!("bone '{name}'"), "space");
+            if mesh.influences.is_empty() {
+                continue;
+            }
+            seen_in_mesh.clear();
+            for inf in &mesh.influences {
+                for &bone in inf.bones.iter().flatten() {
+                    if !seen_in_mesh.insert(bone) {
+                        continue;
                     }
-                    Some(_) => {}
+                    let root = bone_root.get(&bone).copied().unwrap_or(bone);
+                    match space.get(&root) {
+                        None => {
+                            space.insert(root, mesh.parent);
+                        }
+                        Some(&parent) if parent != mesh.parent => {
+                            let name = self.bones.name(bone).unwrap_or_default();
+                            r.geometry(&format!("bone '{name}'"), "space");
+                        }
+                        Some(_) => {}
+                    }
                 }
             }
         }
@@ -371,7 +541,11 @@ impl Model {
             if !self.parameters.contains(shape.parameter) {
                 r.dangling(&owner, "parameter");
             }
-            if shape.keys.len() != shape.weights.len() {
+            let bad_keys = shape.keys.len() != shape.weights.len()
+                || shape.keys.iter().any(|k| !k.is_finite())
+                || shape.weights.iter().any(|w| !w.is_finite())
+                || shape.keys.windows(2).any(|w| w[0] >= w[1]);
+            if bad_keys {
                 r.geometry(&owner, "keys");
             }
             let target_len = match shape.target {
@@ -380,7 +554,9 @@ impl Model {
             };
             match target_len {
                 None => r.dangling(&owner, "target"),
-                Some(n) if n != shape.deltas.len() => r.geometry(&owner, "deltas"),
+                Some(n) if n != shape.deltas.len() || !points_finite(&shape.deltas) => {
+                    r.geometry(&owner, "deltas");
+                }
                 Some(_) => {}
             }
         }
@@ -408,11 +584,20 @@ impl Model {
         {
             r.dangling(owner, "inputs");
         }
+        if inputs.iter().any(|i| !i.weight.is_finite()) {
+            r.geometry(owner, "inputs");
+        }
         if outputs
             .iter()
             .any(|o| !self.parameters.contains(o.parameter))
         {
             r.dangling(owner, "outputs");
+        }
+        if outputs
+            .iter()
+            .any(|o| !o.weight.is_finite() || !o.scale.is_finite())
+        {
+            r.geometry(owner, "outputs");
         }
         if outputs.iter().any(|o| o.particle >= particles) {
             r.geometry(owner, "outputs.particle");
@@ -422,6 +607,23 @@ impl Model {
     fn check_physics(&self, r: &mut Report) {
         for group in &self.physics.pendulums {
             let owner = format!("pendulum '{}'", group.name);
+            if group.name.is_empty() {
+                r.geometry(&owner, "name");
+            }
+            if !range_finite(&group.position_range)
+                || !range_finite(&group.angle_range)
+                || group.particles.iter().any(|p| {
+                    !p.position[0].is_finite()
+                        || !p.position[1].is_finite()
+                        || !p.mobility.is_finite()
+                        || !p.delay.is_finite()
+                        || !p.acceleration.is_finite()
+                        || !p.radius.is_finite()
+                        || p.radius < 0.0
+                })
+            {
+                r.geometry(&owner, "particles");
+            }
             self.check_physics_io(
                 r,
                 &owner,
@@ -432,6 +634,19 @@ impl Model {
         }
         for chain in &self.physics.chains {
             let owner = format!("physics chain '{}'", chain.name);
+            if chain.name.is_empty() {
+                r.geometry(&owner, "name");
+            }
+            if !points_finite(&[chain.gravity, chain.wind])
+                || chain.joints.iter().any(|j| {
+                    !j.length.is_finite()
+                        || j.length < 0.0
+                        || !j.stiffness.is_finite()
+                        || !j.damping.is_finite()
+                })
+            {
+                r.geometry(&owner, "joints");
+            }
             self.check_physics_io(r, &owner, &chain.inputs, &chain.outputs, chain.joints.len());
         }
     }
@@ -466,6 +681,17 @@ impl Model {
 
         for (_, name, motion) in self.motions.iter() {
             let owner = format!("motion '{name}'");
+            if !motion.duration.is_finite()
+                || motion.duration < 0.0
+                || !motion.fps.is_finite()
+                || motion.fps <= 0.0
+                || !motion.fade_in.is_finite()
+                || motion.fade_in < 0.0
+                || !motion.fade_out.is_finite()
+                || motion.fade_out < 0.0
+            {
+                r.geometry(&owner, "timing");
+            }
             let missing = motion.curves.iter().any(|c| match c.target {
                 CurveTarget::Parameter(id) => !self.parameters.contains(id),
                 CurveTarget::PartOpacity(id) => !self.parts.contains(id),
@@ -473,17 +699,37 @@ impl Model {
             if missing {
                 r.dangling(&owner, "curves");
             }
+            let bad_curve = motion.curves.iter().any(|c| {
+                !c.is_ordered()
+                    || c.fade_in.is_some_and(|f| !f.is_finite() || f < 0.0)
+                    || c.fade_out.is_some_and(|f| !f.is_finite() || f < 0.0)
+            });
+            if bad_curve {
+                r.geometry(&owner, "curves");
+            }
         }
         for (_, name, expression) in self.expressions.iter() {
+            let owner = format!("expression '{name}'");
             if expression
                 .parameters
                 .iter()
                 .any(|p| !self.parameters.contains(p.parameter))
             {
-                r.dangling(&format!("expression '{name}'"), "parameters");
+                r.dangling(&owner, "parameters");
+            }
+            if !expression.fade_in.is_finite()
+                || expression.fade_in < 0.0
+                || !expression.fade_out.is_finite()
+                || expression.fade_out < 0.0
+                || expression.parameters.iter().any(|p| !p.value.is_finite())
+            {
+                r.geometry(&owner, "parameters");
             }
         }
         if let Some(pose) = &self.pose {
+            if !pose.fade_in.is_finite() || pose.fade_in < 0.0 {
+                r.geometry("pose", "fade_in");
+            }
             let missing = pose.groups.iter().flatten().any(|e| {
                 !self.parts.contains(e.part) || e.linked.iter().any(|&p| !self.parts.contains(p))
             });
@@ -876,6 +1122,63 @@ mod tests {
             ModelError::DanglingReference {
                 owner: "mesh 'Mesh'".into(),
                 field: "masks"
+            }
+        ));
+    }
+
+    #[test]
+    fn mask_cycles_name_collisions_and_non_finite_values_are_rejected() {
+        let (mut m, _, part) = base();
+        let a = m.meshes.insert("A", triangle(part)).unwrap();
+        let b = m.meshes.insert("B", triangle(part)).unwrap();
+        m.meshes.get_mut(a).unwrap().masks.push(b);
+        m.meshes.get_mut(b).unwrap().masks.push(a);
+        m.meshes.get_mut(a).unwrap().opacity = f32::INFINITY;
+        m.warps
+            .insert(
+                "Same",
+                WarpDeformer {
+                    part,
+                    parent: None,
+                    rows: 1,
+                    columns: 1,
+                    bezier: false,
+                    base_points: vec![[0.0; 2]; 4],
+                    rest_points: None,
+                    keyforms: None,
+                },
+            )
+            .unwrap();
+        m.rotations
+            .insert(
+                "Same",
+                RotationDeformer {
+                    part,
+                    parent: None,
+                    base: RotationKeyform::default(),
+                    keyforms: None,
+                },
+            )
+            .unwrap();
+        let errs = m.validate();
+        assert!(has(
+            &errs,
+            ModelError::Cycle {
+                owner: "mesh 'A'".into()
+            }
+        ));
+        assert!(has(
+            &errs,
+            ModelError::GeometryMismatch {
+                owner: "mesh 'A'".into(),
+                field: "attributes"
+            }
+        ));
+        assert!(has(
+            &errs,
+            ModelError::GeometryMismatch {
+                owner: "warp deformer 'Same'".into(),
+                field: "name"
             }
         ));
     }

@@ -1334,12 +1334,16 @@ impl Model {
             }
             Command::RenameWarp { name, new_name } => {
                 let id = self.resolve::<WarpDeformer>(name)?;
-                self.check_deformer_name(new_name)?;
+                if name != new_name {
+                    self.check_deformer_name(new_name)?;
+                }
                 self.rename(changes, id, new_name)?;
             }
             Command::RenameRotation { name, new_name } => {
                 let id = self.resolve::<RotationDeformer>(name)?;
-                self.check_deformer_name(new_name)?;
+                if name != new_name {
+                    self.check_deformer_name(new_name)?;
+                }
                 self.rename(changes, id, new_name)?;
             }
             Command::RenameGlue { name, new_name } => {

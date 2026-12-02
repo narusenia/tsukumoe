@@ -676,13 +676,16 @@ impl CompiledModel<'_> {
                             ..(m.influence_start + m.vertex_count) as usize]
                             .iter()
                             .all(|inf| {
-                                inf.bones
-                                    .iter()
-                                    .all(|&b| b == NONE || (b as usize) < self.bones.len())
+                                inf.bones.iter().zip(&inf.weights).all(|(&b, &w)| {
+                                    (b == NONE || (b as usize) < self.bones.len())
+                                        && w.is_finite()
+                                        && w >= 0.0
+                                        && (b != NONE || w == 0.0)
+                                })
                             }),
                     "meshes",
                     i,
-                    "influences outside the array or naming no bone",
+                    "influences outside the array, invalid weights, or naming no bone",
                 )?;
             }
         }

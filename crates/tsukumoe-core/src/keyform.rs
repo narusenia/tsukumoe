@@ -66,6 +66,13 @@ impl Binding {
         self.axes.iter().map(|a| a.keys.len()).product()
     }
 
+    /// Checked product of key counts across all axes (`None` on overflow).
+    pub fn checked_keyform_count(&self) -> Option<usize> {
+        self.axes
+            .iter()
+            .try_fold(1usize, |acc, a| acc.checked_mul(a.keys.len()))
+    }
+
     /// Position in the dense array of the grid point with the given key
     /// index on each axis.
     pub fn index(&self, coords: &[usize]) -> Option<usize> {

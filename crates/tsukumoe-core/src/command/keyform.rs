@@ -128,7 +128,7 @@ impl Bound for Bone {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Elem {
     Bone(Id<Bone>),
     Mesh(Id<ArtMesh>),
@@ -380,9 +380,11 @@ impl Model {
                     self.parameters.get(t).cloned().expect("resolved"),
                 );
                 let scale = |k: f32| {
-                    let span = pf.max - pf.min;
+                    let span = f64::from(pf.max) - f64::from(pf.min);
                     if span > 0.0 {
-                        pt.min + (k - pf.min) / span * (pt.max - pt.min)
+                        let t = (f64::from(k) - f64::from(pf.min)) / span;
+                        let v = f64::from(pt.min) + t * (f64::from(pt.max) - f64::from(pt.min));
+                        (v as f32).clamp(pt.min, pt.max)
                     } else {
                         pt.default
                     }
@@ -394,6 +396,9 @@ impl Model {
                     };
                     if b.axes().iter().any(|a| a.parameter == t) {
                         return Err(refused(to, "already-bound"));
+                    }
+                    if self.sharers(bid).iter().any(|e| matches!(e, Elem::Bone(_))) {
+                        return Err(refused(from, "shared-with-bone"));
                     }
                     let mut axes = b.axes().to_vec();
                     axes[at] = Axis {
@@ -435,6 +440,9 @@ impl Model {
                 let mut elems = Vec::new();
                 for r in elements {
                     let (e, name) = self.element(r)?;
+                    if elems.iter().any(|(prev, _, _)| *prev == e) {
+                        return Err(refused(&name, "duplicate-element"));
+                    }
                     let binding = match self.binding_of(e) {
                         None => axis.clone(),
                         Some(bid) => {
@@ -444,7 +452,15 @@ impl Model {
                             }
                             let mut axes = old.axes().to_vec();
                             axes.extend(axis.axes().iter().cloned());
-                            Binding::new(axes).map_err(|_| refused(&name, "bad-range"))?
+                            if axes.len() > crate::layout::MAX_AXES as usize {
+                                return Err(refused(&name, "too-many-axes"));
+                            }
+                            let next =
+                                Binding::new(axes).map_err(|_| refused(&name, "bad-range"))?;
+                            if !next.checked_keyform_count().is_some_and(|c| c <= 65_536) {
+                                return Err(refused(&name, "too-many-keyforms"));
+                            }
+                            next
                         }
                     };
                     elems.push((e, self.binding_of(e), binding));

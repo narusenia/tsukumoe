@@ -116,6 +116,9 @@ impl Model {
         let before = self.physics.clone();
         match command {
             Command::AddPendulum { name } => {
+                if name.is_empty() {
+                    return Err(refused(name, "empty-name"));
+                }
                 if self.physics.pendulums.iter().any(|g| &g.name == name) {
                     return Err(taken("pendulum", name));
                 }
@@ -156,6 +159,9 @@ impl Model {
                 self.physics.pendulums.remove(at);
             }
             Command::RenamePendulum { name, new_name } => {
+                if new_name.is_empty() {
+                    return Err(refused(new_name, "empty-name"));
+                }
                 let at = self.pendulum_at(name)?;
                 if name != new_name && self.physics.pendulums.iter().any(|g| &g.name == new_name) {
                     return Err(taken("pendulum", new_name));
@@ -197,6 +203,9 @@ impl Model {
                 group.angle_range = *angle_range;
             }
             Command::AddPhysicsChain { name } => {
+                if name.is_empty() {
+                    return Err(refused(name, "empty-name"));
+                }
                 if self.physics.chains.iter().any(|c| &c.name == name) {
                     return Err(taken("physics chain", name));
                 }
@@ -221,6 +230,9 @@ impl Model {
                 self.physics.chains.remove(at);
             }
             Command::RenamePhysicsChain { name, new_name } => {
+                if new_name.is_empty() {
+                    return Err(refused(new_name, "empty-name"));
+                }
                 let at = self.chain_at(name)?;
                 if name != new_name && self.physics.chains.iter().any(|c| &c.name == new_name) {
                     return Err(taken("physics chain", new_name));

@@ -19,7 +19,21 @@ impl ParamDef {
             return self.default;
         }
         if self.repeat != 0 {
-            self.min + (value - self.min).rem_euclid(self.max - self.min)
+            let min = f64::from(self.min);
+            let max = f64::from(self.max);
+            let span = max - min;
+            if !span.is_finite() || span <= 0.0 {
+                return self.default;
+            }
+            let wrapped = min + (f64::from(value) - min).rem_euclid(span);
+            let out = wrapped as f32;
+            if !out.is_finite() {
+                self.default
+            } else if out >= self.max {
+                self.min
+            } else {
+                out.max(self.min)
+            }
         } else {
             value.clamp(self.min, self.max)
         }
@@ -54,6 +68,8 @@ pub struct Frame {
     /// Hidden meshes sort after the shown ones; only `order[..shown]` is drawn.
     pub(crate) shown: usize,
     hidden: Vec<bool>,
+    /// Precomputed per-warp Bezier flag so the vertex hot loop never binary-searches.
+    warp_bezier: Vec<bool>,
     prev_order: Vec<u32>,
     evaluated: bool,
     physics: simulate::State,
@@ -80,6 +96,15 @@ impl Frame {
             part_world: vec![1.0; model.part_opacity.len()],
             warp_local: vec![0.0; model.warp_base_points.len()],
             warp_world: vec![0.0; model.warp_base_points.len()],
+            warp_bezier: {
+                let mut bezier = vec![false; model.warps.len()];
+                for &w in model.warp_bezier.iter() {
+                    if let Some(slot) = bezier.get_mut(w as usize) {
+                        *slot = true;
+                    }
+                }
+                bezier
+            },
             warp_opacity: vec![1.0; model.warps.len()],
             rot_world: vec![Affine::default(); model.rotations.len()],
             rot_opacity: vec![1.0; model.rotations.len()],
@@ -171,6 +196,7 @@ impl Frame {
             order,
             shown: _,
             hidden,
+            warp_bezier,
             prev_order,
             evaluated,
             physics,
@@ -264,13 +290,10 @@ impl Frame {
                         let world = World {
                             model,
                             warp_world,
+                            warp_bezier,
                             rot_world,
                         };
-                        for i in 0..def.point_count as usize {
-                            let q = world.apply(def.parent(), [local[2 * i], local[2 * i + 1]]);
-                            scratch[2 * i] = q[0];
-                            scratch[2 * i + 1] = q[1];
-                        }
+                        world.apply_slice(def.parent(), local, &mut scratch[..n]);
                     }
                     warp_world[range].copy_from_slice(&scratch[..n]);
                     warp_opacity[w] =
@@ -299,6 +322,7 @@ impl Frame {
                             let world = World {
                                 model,
                                 warp_world,
+                                warp_bezier,
                                 rot_world,
                             };
                             let o = world.apply(parent, kf.origin);
@@ -360,13 +384,10 @@ impl Frame {
                 let world = World {
                     model,
                     warp_world,
+                    warp_bezier,
                     rot_world,
                 };
-                for v in out.as_chunks_mut::<2>().0 {
-                    let q = world.apply(def.parent(), [v[0], v[1]]);
-                    v[0] = q[0];
-                    v[1] = q[1];
-                }
+                world.apply_in_place(def.parent(), out);
             }
             a[0] *= parent_opacity(def.parent(), warp_opacity, rot_opacity)
                 * part_world[def.part as usize];
@@ -404,8 +425,16 @@ impl Frame {
         for (i, def) in model.meshes.iter().enumerate() {
             let (start, count) = (def.vertex_start as usize, def.vertex_count as usize);
             let range = start * 2..(start + count) * 2;
-            geometry_changed[i] = positions[range.clone()] != prev_positions[range];
-            style_changed[i] = attrs[i] != prev_attrs[i];
+            geometry_changed[i] = !*evaluated
+                || positions[range.clone()]
+                    .iter()
+                    .zip(&prev_positions[range])
+                    .any(|(a, b)| a.to_bits() != b.to_bits());
+            style_changed[i] = !*evaluated
+                || attrs[i]
+                    .iter()
+                    .zip(&prev_attrs[i])
+                    .any(|(a, b)| a.to_bits() != b.to_bits());
         }
 
         // Draw order ascending, ties by mesh index. Sorting in place keeps the
@@ -431,6 +460,7 @@ const AXIS_STEP: f32 = 0.01;
 struct World<'a> {
     model: &'a CompiledModel<'a>,
     warp_world: &'a [f32],
+    warp_bezier: &'a [bool],
     rot_world: &'a [Affine],
 }
 
@@ -442,10 +472,69 @@ impl World<'_> {
                 let def = &self.model.warps[i];
                 let start = def.point_start as usize;
                 let grid = &self.warp_world[start..start + def.point_count as usize * 2];
-                let bezier = self.model.warp_bezier.binary_search(&(i as u32)).is_ok();
+                let bezier = self.warp_bezier[i];
                 warp_point(grid, def.rows as usize, def.columns as usize, bezier, p)
             }
             ParentRef::Rotation(i) => self.rot_world[i].apply(p),
+        }
+    }
+
+    /// Transforms an interleaved `[x, y, ...]` slice into `dst`, hoisting the
+    /// parent deformer lookup outside the per-vertex loop.
+    fn apply_slice(&self, parent: ParentRef, src: &[f32], dst: &mut [f32]) {
+        match parent {
+            ParentRef::None => dst.copy_from_slice(src),
+            ParentRef::Warp(i) => {
+                let def = &self.model.warps[i];
+                let start = def.point_start as usize;
+                let grid = &self.warp_world[start..start + def.point_count as usize * 2];
+                let (rows, cols, bezier) =
+                    (def.rows as usize, def.columns as usize, self.warp_bezier[i]);
+                for (s, d) in src
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                {
+                    let q = warp_point(grid, rows, cols, bezier, *s);
+                    *d = q;
+                }
+            }
+            ParentRef::Rotation(i) => {
+                let affine = self.rot_world[i];
+                for (s, d) in src
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                {
+                    *d = affine.apply(*s);
+                }
+            }
+        }
+    }
+
+    /// Transforms an interleaved `[x, y, ...]` slice in place, hoisting the
+    /// parent deformer lookup outside the per-vertex loop.
+    fn apply_in_place(&self, parent: ParentRef, pts: &mut [f32]) {
+        match parent {
+            ParentRef::None => {}
+            ParentRef::Warp(i) => {
+                let def = &self.model.warps[i];
+                let start = def.point_start as usize;
+                let grid = &self.warp_world[start..start + def.point_count as usize * 2];
+                let (rows, cols, bezier) =
+                    (def.rows as usize, def.columns as usize, self.warp_bezier[i]);
+                for v in pts.as_chunks_mut::<2>().0 {
+                    *v = warp_point(grid, rows, cols, bezier, *v);
+                }
+            }
+            ParentRef::Rotation(i) => {
+                let affine = self.rot_world[i];
+                for v in pts.as_chunks_mut::<2>().0 {
+                    *v = affine.apply(*v);
+                }
+            }
         }
     }
 }
@@ -646,13 +735,20 @@ fn blend_bone(corners: &[(usize, f32)], data: &[BoneTransform], first: usize) ->
 
 /// `sum(w * skin * p)` plus the share of `p` the weights leave over; weights
 /// summing past 1 are scaled down to 1 (ADR-0021).
+/// Slots with `NO_BONE` or non-positive / non-finite weights are ignored.
 fn skin(inf: &Influence, bone_skin: &[Affine], p: Point) -> Point {
-    let sum: f32 = inf.weights.iter().sum();
+    let sum: f32 = inf
+        .bones
+        .iter()
+        .zip(&inf.weights)
+        .filter(|&(&b, &w)| b != NO_BONE && w.is_finite() && w > 0.0)
+        .map(|(_, &w)| w)
+        .sum();
     let scale = if sum > 1.0 { 1.0 / sum } else { 1.0 };
     let rest = (1.0 - sum).max(0.0);
     let mut out = [rest * p[0], rest * p[1]];
     for (&b, &w) in inf.bones.iter().zip(&inf.weights) {
-        if b != NO_BONE {
+        if b != NO_BONE && w.is_finite() && w > 0.0 {
             let q = bone_skin[b as usize].apply(p);
             out[0] += w * scale * q[0];
             out[1] += w * scale * q[1];
@@ -1661,5 +1757,45 @@ mod tests {
             (x_q - 5.0).abs() < 1e-4,
             "expected +5.0 at 135 deg, got {x_q}"
         );
+    }
+
+    #[test]
+    fn skin_ignores_no_bone_and_negative_weights() {
+        let inf = Influence {
+            bones: [NO_BONE, NO_BONE, NO_BONE, NO_BONE],
+            weights: [1.0, -0.5, f32::NAN, 0.25],
+        };
+        let p = [3.0, 4.0];
+        let out = skin(&inf, &[], p);
+        assert_eq!(out, p);
+    }
+
+    #[test]
+    fn repeat_parameter_handles_extreme_finite_values() {
+        let p = ParamDef {
+            min: -180.0,
+            max: 180.0,
+            default: 0.0,
+            repeat: 1,
+        };
+        let v = p.apply(f32::MAX);
+        assert!(v.is_finite() && v >= p.min && v < p.max);
+        let neg_eps = p.apply(-1e-20);
+        assert!(neg_eps.is_finite() && neg_eps >= p.min && neg_eps < p.max);
+    }
+
+    #[test]
+    fn empty_mesh_reports_geometry_changed_on_first_frame() {
+        let mut m = Model::new();
+        let part = m.parts.insert("P", Part::default()).unwrap();
+        m.meshes
+            .insert("Empty", ArtMesh::new(part, vec![], vec![], vec![]))
+            .unwrap();
+        let compiled = m.compile().unwrap();
+        let mut frame = Frame::new(&compiled);
+        frame.evaluate(&compiled);
+        assert!(frame.draw_list(&compiled).drawable(0).geometry_changed);
+        frame.evaluate(&compiled);
+        assert!(!frame.draw_list(&compiled).drawable(0).geometry_changed);
     }
 }
