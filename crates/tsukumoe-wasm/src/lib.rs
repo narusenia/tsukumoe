@@ -60,6 +60,31 @@ struct Gpu {
 /// WebGPU first: its adapter is requested before the canvas is touched, so a
 /// browser that has `navigator.gpu` but no adapter leaves the canvas free for
 /// WebGL2.
+fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Result<wgpu::TextureFormat, JsValue> {
+    if formats.contains(&OUTPUT_FORMAT) {
+        Ok(OUTPUT_FORMAT)
+    } else if formats.contains(&wgpu::TextureFormat::Bgra8Unorm) {
+        Ok(wgpu::TextureFormat::Bgra8Unorm)
+    } else {
+        Err(err(format!(
+            "surface formats {formats:?} lack Rgba8Unorm and Bgra8Unorm"
+        )))
+    }
+}
+
+fn pick_alpha_mode(
+    modes: &[wgpu::CompositeAlphaMode],
+) -> Result<wgpu::CompositeAlphaMode, JsValue> {
+    if modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+        Ok(wgpu::CompositeAlphaMode::PreMultiplied)
+    } else {
+        modes
+            .first()
+            .copied()
+            .ok_or_else(|| err("surface reports no composite alpha modes"))
+    }
+}
+
 async fn open_webgpu(canvas: &web_sys::HtmlCanvasElement) -> Result<Gpu, JsValue> {
     let t0 = now();
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -80,14 +105,10 @@ async fn open_webgpu(canvas: &web_sys::HtmlCanvasElement) -> Result<Gpu, JsValue
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
         .map_err(err)?;
     let caps = surface.get_capabilities(&adapter);
-    if !caps.formats.contains(&OUTPUT_FORMAT) {
-        return Err(err(format!(
-            "surface formats {:?} lack Rgba8Unorm",
-            caps.formats
-        )));
-    }
+    let format = pick_surface_format(&caps.formats)?;
+    let alpha = pick_alpha_mode(&caps.alpha_modes)?;
     Ok(Gpu {
-        config: surface_config(canvas, wgpu::CompositeAlphaMode::PreMultiplied),
+        config: surface_config(canvas, format, alpha),
         device,
         queue,
         surface,
@@ -128,22 +149,10 @@ async fn open_webgl2(canvas: &web_sys::HtmlCanvasElement) -> Result<Gpu, JsValue
         .map_err(err)?;
     let t_device = now();
     let caps = surface.get_capabilities(&adapter);
-    if !caps.formats.contains(&OUTPUT_FORMAT) {
-        return Err(err(format!(
-            "surface formats {:?} lack Rgba8Unorm",
-            caps.formats
-        )));
-    }
-    let alpha = if caps
-        .alpha_modes
-        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-    {
-        wgpu::CompositeAlphaMode::PreMultiplied
-    } else {
-        caps.alpha_modes[0]
-    };
+    let format = pick_surface_format(&caps.formats)?;
+    let alpha = pick_alpha_mode(&caps.alpha_modes)?;
     Ok(Gpu {
-        config: surface_config(canvas, alpha),
+        config: surface_config(canvas, format, alpha),
         device,
         queue,
         surface,
@@ -158,11 +167,12 @@ async fn open_webgl2(canvas: &web_sys::HtmlCanvasElement) -> Result<Gpu, JsValue
 
 fn surface_config(
     canvas: &web_sys::HtmlCanvasElement,
+    format: wgpu::TextureFormat,
     alpha_mode: wgpu::CompositeAlphaMode,
 ) -> wgpu::SurfaceConfiguration {
     wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: OUTPUT_FORMAT,
+        format,
         width: canvas.width().max(1),
         height: canvas.height().max(1),
         present_mode: wgpu::PresentMode::Fifo,
@@ -234,7 +244,7 @@ impl Screen {
         surface.configure(&device, &config);
 
         let t = now();
-        let mut renderer = Renderer::new(&device);
+        let mut renderer = Renderer::new_with_format(&device, config.format);
         let t_renderer = now() - t;
         let t = now();
         renderer
@@ -278,9 +288,9 @@ impl Screen {
     /// Fits the view to the model, centred, with the canvas's aspect ratio.
     pub fn fit_view(&mut self, model: &Model) {
         let b = model.bounds_array();
-        let aspect = self.config.width as f32 / self.config.height as f32;
-        let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let (w, h) = if w / h.max(f32::MIN_POSITIVE) > aspect {
+        let aspect = self.config.width.max(1) as f32 / self.config.height.max(1) as f32;
+        let (w, h) = ((b[2] - b[0]).max(1e-4), (b[3] - b[1]).max(1e-4));
+        let (w, h) = if w / h > aspect {
             (w, w / aspect)
         } else {
             (h * aspect, h)
@@ -298,18 +308,39 @@ impl Screen {
         self.surface.configure(&self.device, &self.config);
     }
 
+    fn sync_and_reconfigure(&mut self) {
+        self.config.width = self.canvas.width().max(1);
+        self.config.height = self.canvas.height().max(1);
+        self.surface.configure(&self.device, &self.config);
+    }
+
     /// Draws the last update into the canvas.
     pub fn render(&mut self, model: &Model) -> Result<(), JsValue> {
+        let mut suboptimal = false;
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Success(f) => f,
+            wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                suboptimal = true;
+                f
+            }
             // Nothing to draw into right now; the next frame will do.
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(());
             }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(());
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.sync_and_reconfigure();
+                match self.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(f) => f,
+                    wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                        suboptimal = true;
+                        f
+                    }
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+                    other => {
+                        return Err(err(format!("surface texture after reconfigure: {other:?}")));
+                    }
+                }
             }
             other => return Err(err(format!("surface texture: {other:?}"))),
         };
@@ -326,22 +357,34 @@ impl Screen {
             )
             .map_err(err)?;
         self.queue.present(frame);
+        if suboptimal {
+            self.sync_and_reconfigure();
+        }
         Ok(())
     }
 
     /// Draws the last update into an off-screen `width` x `height` target and
     /// returns its premultiplied RGBA8 pixels, rows top to bottom (the same
-    /// layout as `tsukumoe_gpu::Image`). `width * 4` must be a multiple of 256.
+    /// layout as `tsukumoe_gpu::Image`). Supports any positive `width` and `height`.
     pub async fn read_pixels(
         &mut self,
         model: &Model,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, JsValue> {
-        let row = width * 4;
-        if !row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) {
-            return Err(err("width * 4 must be a multiple of 256"));
+        if width == 0 || height == 0 {
+            return Err(err("width and height must be positive"));
         }
+        let unpadded_row = width
+            .checked_mul(4)
+            .ok_or_else(|| err("width * 4 overflow"))?;
+        let row = unpadded_row
+            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            .ok_or_else(|| err("row stride overflow"))?;
+        let total = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| err("pixel buffer size overflow"))?;
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
             size: wgpu::Extent3d {
@@ -352,7 +395,7 @@ impl Screen {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: OUTPUT_FORMAT,
+            format: self.config.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -401,6 +444,21 @@ impl Screen {
             return Err(err("mapping the readback buffer failed"));
         }
         let mapped = buffer.get_mapped_range(..).map_err(err)?;
-        Ok(mapped.to_vec())
+        let mut out = Vec::with_capacity(total);
+        let bgra = self.config.format == wgpu::TextureFormat::Bgra8Unorm;
+        for y in 0..height as usize {
+            let start = y * row as usize;
+            let src = &mapped[start..start + unpadded_row as usize];
+            if bgra {
+                for px in src.as_chunks::<4>().0 {
+                    out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+            } else {
+                out.extend_from_slice(src);
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(out)
     }
 }

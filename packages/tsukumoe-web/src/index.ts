@@ -246,7 +246,7 @@ export class Model {
         return raw.order_changed();
       },
       get order() {
-        return u32(raw.order_ptr(), raw.mesh_count());
+        return u32(raw.order_ptr(), raw.order_len());
       },
       get positions() {
         return f32(raw.positions_ptr(), raw.vertex_count() * 2);

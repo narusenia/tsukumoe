@@ -207,6 +207,11 @@ impl Model {
         self.runtime.draw_list().len() as u32
     }
 
+    /// Number of visible meshes currently in the drawing order (`order()`).
+    pub fn order_len(&self) -> u32 {
+        self.runtime.draw_list().order().len() as u32
+    }
+
     /// Number of vertices of all meshes.
     pub fn vertex_count(&self) -> u32 {
         (self.runtime.draw_list().positions().len() / 2) as u32
@@ -270,15 +275,20 @@ impl Model {
     pub(crate) fn bounds_array(&self) -> [f32; 4] {
         let list = self.runtime.draw_list();
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for p in list.positions().as_chunks::<2>().0 {
-            b = [
-                b[0].min(p[0]),
-                b[1].min(p[1]),
-                b[2].max(p[0]),
-                b[3].max(p[1]),
-            ];
+        let mut any = false;
+        for &mesh in list.order() {
+            let d = list.drawable(mesh as usize);
+            for p in d.positions.as_chunks::<2>().0 {
+                b = [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ];
+                any = true;
+            }
         }
-        b
+        if any { b } else { [0.0, 0.0, 1.0, 1.0] }
     }
 }
 
