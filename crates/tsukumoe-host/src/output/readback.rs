@@ -6,6 +6,9 @@
 //! fine for one sink at stream resolutions, replace with a shared texture if
 //! it shows up in use.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
 /// Reads `Rgba8Unorm` frames into one reused, tightly packed buffer.
 #[derive(Default)]
 pub struct Readback {
@@ -14,26 +17,24 @@ pub struct Readback {
 }
 
 impl Readback {
-    /// The frame's pixels, `width * height * 4` bytes, rows without padding.
-    /// `frame` needs `COPY_SRC` usage.
-    pub fn read(
-        &mut self,
+    fn map_copy<'a>(
+        buffer_slot: &'a mut Option<(wgpu::Buffer, (u32, u32))>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &wgpu::Texture,
-    ) -> Result<&[u8], String> {
+    ) -> Result<(&'a wgpu::Buffer, u32, u32, u32), String> {
         let (width, height) = (frame.width(), frame.height());
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        if self.buffer.as_ref().is_none_or(|b| b.1 != (width, height)) {
+        if buffer_slot.as_ref().is_none_or(|b| b.1 != (width, height)) {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("readback"),
                 size: u64::from(row) * u64::from(height),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            self.buffer = Some((buffer, (width, height)));
+            *buffer_slot = Some((buffer, (width, height)));
         }
-        let buffer = &self.buffer.as_ref().expect("made above").0;
+        let buffer = &buffer_slot.as_ref().expect("made above").0;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             frame.as_image_copy(),
@@ -52,14 +53,35 @@ impl Readback {
             },
         );
         queue.submit([encoder.finish()]);
-        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        let status = Arc::new(AtomicU8::new(0));
+        let flag = status.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |res| {
+            flag.store(if res.is_ok() { 1 } else { 2 }, Ordering::Release);
+        });
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| format!("readback: {e}"))?;
+        if status.load(Ordering::Acquire) != 1 {
+            return Err("readback: mapping the staging buffer failed".into());
+        }
+        Ok((buffer, width, height, row))
+    }
+
+    /// The frame's pixels, `width * height * 4` bytes, rows without padding.
+    /// `frame` needs `COPY_SRC` usage.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn read(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &wgpu::Texture,
+    ) -> Result<&[u8], String> {
+        let (buffer, width, height, row) = Self::map_copy(&mut self.buffer, device, queue, frame)?;
         let mapped = buffer
             .get_mapped_range(..)
             .map_err(|e| format!("readback: {e}"))?;
         self.rgba.clear();
+        self.rgba.reserve((width * height * 4) as usize);
         for y in 0..height as usize {
             let start = y * row as usize;
             self.rgba
@@ -68,6 +90,40 @@ impl Readback {
         drop(mapped);
         buffer.unmap();
         Ok(&self.rgba)
+    }
+
+    /// Single-pass row depadding + RGBA->BGRA swizzle directly into `out_bgra`,
+    /// avoiding an intermediate full-frame copy.
+    #[allow(dead_code)]
+    pub fn read_bgra(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &wgpu::Texture,
+        out_bgra: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let (buffer, width, height, row) = Self::map_copy(&mut self.buffer, device, queue, frame)?;
+        let mapped = buffer
+            .get_mapped_range(..)
+            .map_err(|e| format!("readback: {e}"))?;
+        let total = (width as usize) * (height as usize) * 4;
+        out_bgra.resize(total, 0);
+        let row_bytes = width as usize * 4;
+        for y in 0..height as usize {
+            let src = &mapped[y * row as usize..y * row as usize + row_bytes];
+            let dst = &mut out_bgra[y * row_bytes..(y + 1) * row_bytes];
+            for (s, d) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+            {
+                *d = [s[2], s[1], s[0], s[3]];
+            }
+        }
+        drop(mapped);
+        buffer.unmap();
+        Ok(())
     }
 }
 

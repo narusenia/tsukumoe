@@ -38,6 +38,13 @@ pub trait FrameSink {
 
     fn status(&self) -> SinkStatus;
 
+    /// Whether the sink currently needs a rendered frame (e.g. a Syphon server
+    /// with 0 connected clients skips the off-screen model render pass once
+    /// registered).
+    fn wants_frame(&self) -> bool {
+        true
+    }
+
     /// Publishes one frame: an `Rgba8Unorm` texture with premultiplied alpha
     /// and `TEXTURE_BINDING` and `COPY_SRC` usage. The sink may not keep it past the call.
     fn publish(
@@ -110,6 +117,9 @@ impl Output {
         let Some(sink) = self.sink.as_mut() else {
             return Ok(());
         };
+        if !sink.wants_frame() {
+            return Ok(());
+        }
         let Some(size) = self.fixed else {
             return sink.publish(device, queue, window);
         };

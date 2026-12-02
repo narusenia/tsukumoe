@@ -39,9 +39,13 @@ pub struct SpoutSink {
 }
 
 impl SpoutSink {
-    /// Fails when no D3D11 device can be created. The sender itself is
-    /// registered at the first frame, once the size is known.
+    /// Fails when `name` is empty or no D3D11 device can be created. The sender
+    /// itself is registered at the first frame, once the size is known.
     pub fn new(name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Spout: sender name cannot be empty".into());
+        }
         let (mut device, mut context) = (None, None);
         // SAFETY: plain device creation; the out-pointers outlive the call.
         unsafe {
@@ -132,12 +136,8 @@ impl FrameSink for SpoutSink {
         frame: &wgpu::Texture,
     ) -> Result<(), String> {
         let size = (frame.width(), frame.height());
-        let rgba = self.readback.read(device, queue, frame)?;
-        // shortcut: a plain per-pixel swap on the CPU; fine at stream sizes, move
-        // it to a GPU pass if it shows in profiles.
-        self.bgra.clear();
-        self.bgra
-            .extend(rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+        self.readback
+            .read_bgra(device, queue, frame, &mut self.bgra)?;
         if self.published.as_ref().is_none_or(|p| p.1 != size) {
             let (texture, shared) = create_texture(&self.device, size)?;
             let (texture, sender) = match self.published.take() {
