@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tsukumoe_core::model::Model;
-use tsukumoe_format::{Manifest, Project, write_model};
+use tsukumoe_format::{Manifest, Project};
 use tsukumoe_psd::{
     Action, Choices, EntryKind, Limits, MAP_PATH, Plan, Prepared, Psd, blend_mode, texture_paths,
 };
@@ -118,16 +118,18 @@ pub fn import(project: &str, psd: &str, options: &ImportOptions) -> Result<Value
             eprintln!("scanning layers {done}/{total}");
         }
     })?;
-    let (mut files, mut model, new_project) = open_or_new(project)?;
+    let (mut files, mut model, _new_project) = open_or_new(project)?;
     let textures = texture_paths(files.files.keys().map(String::as_str));
     let map = files.files.get(MAP_PATH).cloned();
     let plan = prepared.plan(&model, &textures, map.as_deref(), &options.choices)?;
+    let (vanished, added) = plan.renamable();
     let mut out = json!({
         "project": project,
         "canvas": prepared.scan.canvas,
         "summary": summary(&plan),
         "items": plan.items,
         "notes": plan.notes,
+        "renamable": { "vanished": vanished, "added": added },
         "applied": false,
     });
     if !options.apply || plan.is_empty() {
@@ -137,9 +139,6 @@ pub fn import(project: &str, psd: &str, options: &ImportOptions) -> Result<Value
     model.apply(plan.batch()).map_err(|e| e.to_string())?;
     write_textures(project, &mut files, &prepared, &plan)?;
     files.files.insert(MAP_PATH.into(), plan.map.to_json());
-    if new_project {
-        write_model(&model, &mut files).map_err(|e| e.to_string())?;
-    }
     store::save(project, &mut files, &model).map_err(|e| {
         // The texture files are already in place; the model is not saved.
         format!("{e} (texture files were written but the model was not saved)")
@@ -161,12 +160,7 @@ fn write_textures(
         return Ok(());
     }
     let root = Path::new(project);
-    let archive = if root.exists() {
-        !root.is_dir()
-    } else {
-        root.extension()
-            .is_some_and(|e| e == "zip" || e == "tsukumoe")
-    };
+    let archive = store::is_archive_path(root);
     if archive {
         let mut staged = Vec::new();
         prepared.render(plan, |path, png| {

@@ -5,11 +5,25 @@
 //! without leaving a half-written project behind.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tsukumoe_core::command::Command;
 use tsukumoe_core::model::Model;
 use tsukumoe_format::{MANIFEST_PATH, Project, read_model, to_json, write_model};
+
+/// Whether `path` refers to a ZIP/`.tsukumoe` archive rather than a directory
+/// project. Existing non-directory files count as archives; non-existent paths
+/// are treated as archives only when they end in `.zip` or `.tsukumoe`.
+pub fn is_archive_path(path: &Path) -> bool {
+    if path.exists() {
+        !path.is_dir()
+    } else {
+        path.extension()
+            .is_some_and(|e| e == "zip" || e == "tsukumoe")
+    }
+}
 
 /// Reads the project at `path` and its model.
 pub fn open(path: &str) -> Result<(Project, Model), String> {
@@ -25,16 +39,17 @@ pub fn open(path: &str) -> Result<(Project, Model), String> {
 }
 
 /// Writes `model` into `project` and `project` to `path`. Every file is
-/// written to a temporary name first and then renamed, so a failure while
-/// writing leaves the project as it was. Undo history is not saved: the
+/// written to a unique temporary name, flushed, and then renamed, so a failure
+/// while writing leaves the project as it was. Undo history is not saved: the
 /// format has no place for the command list.
 pub fn save(path: &str, project: &mut Project, model: &Model) -> Result<(), String> {
     write_model(model, project).map_err(|e| e.to_string())?;
     let p = Path::new(path);
-    if !p.is_dir() {
+    if is_archive_path(p) {
         let bytes = project.write_zip().map_err(|e| e.to_string())?;
         return replace_all(&[(p.to_path_buf(), bytes)]);
     }
+    fs::create_dir_all(p).map_err(|e| format!("{path}: {e}"))?;
     let mut files = vec![(
         p.join(MANIFEST_PATH),
         to_json(&project.manifest).map_err(|e| e.to_string())?,
@@ -45,8 +60,25 @@ pub fn save(path: &str, project: &mut Project, model: &Model) -> Result<(), Stri
             .iter()
             .map(|(name, bytes)| (p.join(name), bytes.clone())),
     );
-    // Skip files that did not change, so textures are not rewritten.
-    files.retain(|(file, bytes)| fs::read(file).map_or(true, |old| old != *bytes));
+    // Skip files already on disk with matching contents (avoiding full reads
+    // when sizes already differ, and skipping unchanged textures).
+    files.retain(|(file, bytes)| {
+        let Ok(meta) = fs::metadata(file) else {
+            return true;
+        };
+        if !meta.is_file() || meta.len() != bytes.len() as u64 {
+            return true;
+        }
+        if file
+            .strip_prefix(p)
+            .ok()
+            .and_then(|rel| rel.to_str())
+            .is_some_and(|rel| rel.starts_with("textures/"))
+        {
+            return false;
+        }
+        fs::read(file).map_or(true, |old| old != *bytes)
+    });
     replace_all(&files)?;
     // Motions and expressions are renumbered on save; drop the stale ones.
     for dir in ["motions", "expressions"] {
@@ -66,28 +98,41 @@ pub fn save(path: &str, project: &mut Project, model: &Model) -> Result<(), Stri
 }
 
 fn replace_all(files: &[(std::path::PathBuf, Vec<u8>)]) -> Result<(), String> {
-    let temp = |file: &Path| {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let temp = |file: &Path, i: usize| {
         let mut name = file.file_name().unwrap_or_default().to_os_string();
-        name.push(".tmp");
+        name.push(format!(".tmp.{pid}.{seq}.{i}"));
         file.with_file_name(name)
     };
     let fail = |file: &Path, e: std::io::Error| format!("{}: {e}", file.display());
-    let mut written = Vec::new();
-    for (file, bytes) in files {
+    let mut temps = Vec::with_capacity(files.len());
+    for (i, (file, bytes)) in files.iter().enumerate() {
+        let t = temp(file, i);
         let result = file
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(temp(file), bytes));
-        written.push(temp(file));
+            .and_then(|()| {
+                let mut f = fs::File::create(&t)?;
+                f.write_all(bytes)?;
+                f.sync_all()
+            });
+        temps.push(t);
         if let Err(e) = result {
-            for t in &written {
-                let _ = fs::remove_file(t);
+            for tmp in &temps {
+                let _ = fs::remove_file(tmp);
             }
             return Err(fail(file, e));
         }
     }
-    for (file, _) in files {
-        fs::rename(temp(file), file).map_err(|e| fail(file, e))?;
+    for (i, (file, _)) in files.iter().enumerate() {
+        if let Err(e) = fs::rename(&temps[i], file) {
+            for tmp in &temps[i..] {
+                let _ = fs::remove_file(tmp);
+            }
+            return Err(fail(file, e));
+        }
     }
     Ok(())
 }

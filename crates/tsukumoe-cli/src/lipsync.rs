@@ -55,9 +55,14 @@ fn simplify(points: &[[f32; 2]], tolerance: f32) -> Vec<[f32; 2]> {
     let mut stack = vec![(0, n - 1)];
     while let Some((a, b)) = stack.pop() {
         let (pa, pb) = (points[a], points[b]);
+        let dx = pb[0] - pa[0];
         let (mut worst, mut at) = (0.0f32, a);
         for (i, p) in points.iter().enumerate().take(b).skip(a + 1) {
-            let line = pa[1] + (pb[1] - pa[1]) * (p[0] - pa[0]) / (pb[0] - pa[0]);
+            let line = if dx.abs() <= f32::MIN_POSITIVE {
+                pa[1]
+            } else {
+                pa[1] + (pb[1] - pa[1]) * (p[0] - pa[0]) / dx
+            };
             let err = (p[1] - line).abs();
             if err > worst {
                 (worst, at) = (err, i);
@@ -92,6 +97,12 @@ pub fn motion(
         return Err("tolerance must be a number of at least 0".into());
     }
     let (window, hop, values) = series(wav, config)?;
+    if values[0].is_empty() {
+        eprintln!(
+            "warning: audio is shorter than one analysis window ({:.1} ms); motion will be silent",
+            window * 1000.0
+        );
+    }
     let duration = wav.samples.len() as f32 / wav.sample_rate as f32;
     // A frame describes the middle of its window.
     let first = window / 2.0;

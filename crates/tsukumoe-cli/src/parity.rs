@@ -81,6 +81,9 @@ pub fn compare_images(
     tolerance: u8,
     width: Option<usize>,
 ) -> Result<ImageReport, String> {
+    if width == Some(0) {
+        return Err("width must be positive".into());
+    }
     if a.len() != b.len() || !a.len().is_multiple_of(4) {
         return Err(format!(
             "image sizes differ: {} and {} bytes",
@@ -88,28 +91,45 @@ pub fn compare_images(
             b.len()
         ));
     }
-    let mut diffs: Vec<(u8, usize)> = a
+    let mut max = 0u8;
+    let mut over = 0usize;
+    // Maintain only the top `WORST` differing pixels in O(N) without sorting all pixels.
+    let mut top: Vec<(u8, usize)> = Vec::with_capacity(WORST + 1);
+    for (i, (p, q)) in a
         .as_chunks::<4>()
         .0
         .iter()
         .zip(b.as_chunks::<4>().0)
         .enumerate()
-        .map(|(i, (p, q))| {
-            (
-                p.iter().zip(q).map(|(x, y)| x.abs_diff(*y)).max().unwrap(),
-                i,
-            )
-        })
-        .collect();
-    let over = diffs.iter().filter(|d| d.0 > tolerance).count();
-    // Largest first; ties by lowest pixel index.
-    diffs.sort_by_key(|&(d, i)| (std::cmp::Reverse(d), i));
+    {
+        let d = p[0]
+            .abs_diff(q[0])
+            .max(p[1].abs_diff(q[1]))
+            .max(p[2].abs_diff(q[2]))
+            .max(p[3].abs_diff(q[3]));
+        if d > max {
+            max = d;
+        }
+        if d > tolerance {
+            over += 1;
+        }
+        if d > 0 && (top.len() < WORST || d > top[WORST - 1].0) {
+            let pos = top
+                .iter()
+                .position(|&(td, ti)| (std::cmp::Reverse(d), i) < (std::cmp::Reverse(td), ti))
+                .unwrap_or(top.len());
+            if pos < WORST {
+                top.insert(pos, (d, i));
+                if top.len() > WORST {
+                    top.pop();
+                }
+            }
+        }
+    }
     let px = |buf: &[u8], i: usize| <[u8; 4]>::try_from(&buf[i * 4..i * 4 + 4]).unwrap();
-    let worst = diffs
-        .iter()
-        .take(WORST)
-        .filter(|d| d.0 > 0)
-        .map(|&(_, i)| WorstPixel {
+    let worst = top
+        .into_iter()
+        .map(|(_, i)| WorstPixel {
             pixel: i,
             x: width.map(|w| i % w),
             y: width.map(|w| i / w),
@@ -119,7 +139,7 @@ pub fn compare_images(
         .collect();
     Ok(ImageReport {
         pixels: a.len() / 4,
-        max: diffs.first().map_or(0, |d| d.0),
+        max,
         over,
         worst,
         ok: over == 0,
@@ -147,14 +167,40 @@ pub struct DrawListReport {
 /// floats may differ by `tolerance` (absolute).
 pub fn compare_draw_lists(a: &DrawListFile, b: &DrawListFile, tolerance: f32) -> DrawListReport {
     let mut mismatches = Vec::new();
-    let mut numbers: Vec<(f32, WorstNumber)> = Vec::new();
-    let mut number = |at: String, x: f32, y: f32| {
+    let mut max = 0.0f32;
+    let mut top: Vec<(f32, WorstNumber)> = Vec::with_capacity(WORST + 1);
+    let mut consider = |make_at: &dyn Fn() -> String, x: f32, y: f32| {
+        if x == y {
+            return;
+        }
         // NaN differences count as the largest.
-        let d = if x == y { 0.0 } else { (x - y).abs() };
-        numbers.push((
-            if d.is_nan() { f32::INFINITY } else { d },
-            WorstNumber { at, a: x, b: y },
-        ));
+        let d = (x - y).abs();
+        let d = if d.is_nan() { f32::INFINITY } else { d };
+        if d > max {
+            max = d;
+        }
+        if d > 0.0 && (top.len() < WORST || d.total_cmp(&top[WORST - 1].0).is_gt()) {
+            let pos = top
+                .iter()
+                .position(|(td, _)| d.total_cmp(td).is_gt())
+                .unwrap_or(top.len());
+            if pos < WORST {
+                top.insert(
+                    pos,
+                    (
+                        d,
+                        WorstNumber {
+                            at: make_at(),
+                            a: x,
+                            b: y,
+                        },
+                    ),
+                );
+                if top.len() > WORST {
+                    top.pop();
+                }
+            }
+        }
     };
     if a.drawables.len() != b.drawables.len() {
         mismatches.push(format!(
@@ -177,9 +223,9 @@ pub fn compare_draw_lists(a: &DrawListFile, b: &DrawListFile, tolerance: f32) ->
                 mismatches.push(format!("drawables[{i}].{name}"));
             }
         }
-        number(format!("drawables[{i}].opacity"), p.opacity, q.opacity);
-        number(
-            format!("drawables[{i}].draw_order"),
+        consider(&|| format!("drawables[{i}].opacity"), p.opacity, q.opacity);
+        consider(
+            &|| format!("drawables[{i}].draw_order"),
             p.draw_order,
             q.draw_order,
         );
@@ -199,18 +245,11 @@ pub fn compare_draw_lists(a: &DrawListFile, b: &DrawListFile, tolerance: f32) ->
                 continue;
             }
             for (k, (&u, &v)) in x.iter().zip(y).enumerate() {
-                number(format!("drawables[{i}].{name}[{k}]"), u, v);
+                consider(&|| format!("drawables[{i}].{name}[{k}]"), u, v);
             }
         }
     }
-    let max = numbers.iter().map(|n| n.0).fold(0.0, f32::max);
-    numbers.sort_by(|x, y| y.0.total_cmp(&x.0));
-    let worst = numbers
-        .into_iter()
-        .take(WORST)
-        .filter(|n| n.0 > 0.0)
-        .map(|n| n.1)
-        .collect();
+    let worst = top.into_iter().map(|(_, n)| n).collect();
     DrawListReport {
         drawables: a.drawables.len().min(b.drawables.len()),
         max,
@@ -260,6 +299,7 @@ mod tests {
             (2, Some(0), Some(1))
         );
         assert!(compare_images(&a, &b[..12], 2, None).is_err());
+        assert!(compare_images(&a, &b, 2, Some(0)).is_err());
     }
 
     #[test]

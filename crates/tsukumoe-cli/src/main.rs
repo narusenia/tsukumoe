@@ -129,12 +129,27 @@ fn number<T: std::str::FromStr>(text: &str, what: &str) -> Result<T, Fail> {
         .or_else(|_| usage(format!("{what}: {text:?} is not a number")))
 }
 
+/// Maximum bytes read from a single CLI input file (project archive, PNG, JSON).
+const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+
+fn read_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, Fail> {
+    let file = fs::File::open(path).map_err(|e| Fail::Failed(format!("{path}: {e}")))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| Fail::Failed(format!("{path}: {e}")))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(Fail::Failed(format!("{path}: file is too large")));
+    }
+    Ok(bytes)
+}
+
 fn load(path: &str) -> Result<Project, Fail> {
     let p = Path::new(path);
     if p.is_dir() {
         Ok(Project::read_dir(p)?)
     } else {
-        let bytes = fs::read(p).map_err(|e| Fail::Failed(format!("{path}: {e}")))?;
+        let bytes = read_bounded(path, MAX_INPUT_BYTES)?;
         Ok(Project::read_zip(&bytes)?)
     }
 }
@@ -146,6 +161,11 @@ fn write(path: &str, bytes: &[u8]) -> Result<(), Fail> {
 fn convert(args: &[String]) -> Result<u8, Fail> {
     let args = Args::parse(args, &["--atlas-size", "--atlas-padding"])?;
     let [input, output] = args.positional()?;
+    let has_atlas_flags =
+        args.last("--atlas-size").is_some() || args.last("--atlas-padding").is_some();
+    if has_atlas_flags && !output.ends_with(".tmod") {
+        return usage("--atlas-size and --atlas-padding only apply to .tmod output");
+    }
     let mut atlas = tsukumoe_format::AtlasOptions::default();
     if let Some(v) = args.last("--atlas-size") {
         atlas.max_size = number(v, "--atlas-size")?;
@@ -216,13 +236,22 @@ fn generate(args: &[String]) -> Result<u8, Fail> {
 fn validate(args: &[String]) -> Result<u8, Fail> {
     let args = Args::parse(args, &[])?;
     let [input] = args.positional()?;
-    let result = load(input).and_then(|project| {
-        let model = read_model(&project)?;
-        let compiled = model
-            .compile()
-            .map_err(|e| Fail::Failed(format!("{e:?}")))?;
-        Ok((model.parameters().len(), compiled.meshes.len()))
-    });
+    let result = if input.ends_with(".tmod") {
+        AlignedBuf::read_file(input)
+            .map_err(|e| Fail::Failed(e.to_string()))
+            .and_then(|buf| {
+                let t = Tmod::parse(&buf).map_err(|e| Fail::Failed(e.to_string()))?;
+                Ok((t.model.parameters.len(), t.model.meshes.len()))
+            })
+    } else {
+        load(input).and_then(|project| {
+            let model = read_model(&project)?;
+            let compiled = model
+                .compile()
+                .map_err(|e| Fail::Failed(format!("{e:?}")))?;
+            Ok((model.parameters().len(), compiled.meshes.len()))
+        })
+    };
     let (report, code) = match result {
         Ok((parameters, meshes)) => (
             json!({ "ok": true, "parameters": parameters, "meshes": meshes }),
@@ -293,16 +322,40 @@ fn render(args: &[String]) -> Result<u8, Fail> {
     let Some(output) = args.last("-o") else {
         return usage("render needs -o <png>");
     };
-    let project = load(input)?;
-    let compiled = read_model(&project)?
-        .compile()
-        .map_err(|e| Fail::Failed(format!("{e:?}")))?;
+    let (compiled, textures) = if input.ends_with(".tmod") {
+        let buf = AlignedBuf::read_file(input)?;
+        let t = Tmod::parse(&buf)?;
+        let textures = (0..t.texture_count())
+            .map(|i| {
+                let bytes = t.texture(i).unwrap_or_default();
+                Texture::from_png(bytes).map_err(|e| Fail::Failed(format!("texture {i}: {e}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        (t.model.into_owned(), textures)
+    } else {
+        let project = load(input)?;
+        let compiled = read_model(&project)?
+            .compile()
+            .map_err(|e| Fail::Failed(format!("{e:?}")))?;
+        let textures = project
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with("textures/") && path.ends_with(".png"))
+            .map(|(path, bytes)| {
+                Texture::from_png(bytes).map_err(|e| Fail::Failed(format!("{path}: {e}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        (compiled, textures)
+    };
     let mut frame = Frame::new(&compiled);
     for p in args.all("--param") {
         let Some((name, value)) = p.split_once('=') else {
             return usage(format!("--param expects NAME=VALUE, got {p:?}"));
         };
         let value: f32 = number(value, "--param")?;
+        if !value.is_finite() {
+            return usage(format!("--param {name}: value must be finite"));
+        }
         let Some(index) = compiled.parameter_index(name) else {
             return Err(Fail::Failed(format!("no parameter named {name:?}")));
         };
@@ -320,6 +373,9 @@ fn render(args: &[String]) -> Result<u8, Fail> {
             let Ok(view) = <[f32; 4]>::try_from(parts) else {
                 return usage("--view expects X0,Y0,X1,Y1");
             };
+            if !view.iter().all(|x| x.is_finite()) {
+                return usage("--view coordinates must be finite");
+            }
             view
         }
         None => bounds(list.positions())?,
@@ -345,14 +401,6 @@ fn render(args: &[String]) -> Result<u8, Fail> {
         return usage("--size must be between 1x1 and 16384x16384");
     }
 
-    let textures = project
-        .files
-        .iter()
-        .filter(|(path, _)| path.starts_with("textures/") && path.ends_with(".png"))
-        .map(|(path, bytes)| {
-            Texture::from_png(bytes).map_err(|e| Fail::Failed(format!("{path}: {e}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let mut gpu = Headless::new()?;
     gpu.set_textures(&textures)?;
     let image = gpu.render(&list, view, width, height)?;
@@ -421,6 +469,9 @@ fn parity(args: &[String]) -> Result<u8, Fail> {
         .last("--width")
         .map(|w| number(w, "--width"))
         .transpose()?;
+    if width == Some(0) {
+        return usage("--width must be positive");
+    }
     let pixel_tolerance: u8 = match args.last("--pixel-tolerance") {
         Some(t) => number(t, "--pixel-tolerance")?,
         None => 2,
@@ -429,6 +480,9 @@ fn parity(args: &[String]) -> Result<u8, Fail> {
         Some(t) => number(t, "--number-tolerance")?,
         None => 1e-4,
     };
+    if !(number_tolerance.is_finite() && number_tolerance >= 0.0) {
+        return usage("--number-tolerance must be a finite number >= 0");
+    }
     let read = |prefix: &str, ext: &str| -> Result<Option<Vec<u8>>, Fail> {
         let path = format!("{prefix}.{ext}");
         match fs::read(&path) {
@@ -500,11 +554,7 @@ fn lipsync(args: &[String]) -> Result<u8, Fail> {
             .map_or_else(|| "lipsync".into(), |s| s.to_string_lossy().into_owned()),
     };
     let fail = |e: String| Fail::Failed(format!("{input}: {e}"));
-    let size = fs::metadata(input).map_err(|e| fail(e.to_string()))?.len();
-    if size > MAX_WAV_BYTES as u64 {
-        return Err(fail("file is too large".into()));
-    }
-    let bytes = fs::read(input).map_err(|e| fail(e.to_string()))?;
+    let bytes = read_bounded(input, MAX_WAV_BYTES as u64)?;
     let audio = wav::parse(&bytes).map_err(|e| fail(e.to_string()))?;
     let motion = lipsync::motion(&audio, config, fps, tolerance, &name).map_err(fail)?;
     write(output, &tsukumoe_format::to_json(&motion)?)?;
@@ -546,12 +596,21 @@ fn edit(args: &[String]) -> Result<u8, Fail> {
     let mut bytes = Vec::new();
     if input == "-" {
         std::io::stdin()
-            .take(MAX_COMMAND_BYTES)
+            .take(MAX_COMMAND_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)?;
     } else {
         fs::File::open(input)
-            .and_then(|f| f.take(MAX_COMMAND_BYTES).read_to_end(&mut bytes))
+            .and_then(|f| {
+                f.take(MAX_COMMAND_BYTES.saturating_add(1))
+                    .read_to_end(&mut bytes)
+            })
             .map_err(|e| Fail::Failed(format!("{input}: {e}")))?;
+    }
+    if bytes.len() as u64 > MAX_COMMAND_BYTES {
+        return Err(Fail::Failed(format!(
+            "command input exceeds {} bytes",
+            MAX_COMMAND_BYTES
+        )));
     }
     let command = store::parse_commands(&bytes).map_err(Fail::Failed)?;
     let (mut project_files, mut model) = store::open(project).map_err(Fail::Failed)?;
@@ -565,19 +624,31 @@ fn psd(args: &[String]) -> Result<u8, Fail> {
     let Some((sub, rest)) = args.split_first() else {
         return usage("psd expects: inspect | import");
     };
-    let flags = ["--plan", "--apply", "--keep-missing", "--remove-missing"];
-    let (flag_args, rest): (Vec<&String>, Vec<&String>) =
-        rest.iter().partition(|a| flags.contains(&a.as_str()));
-    let rest: Vec<String> = rest.into_iter().cloned().collect();
-    let has = |f: &str| flag_args.iter().any(|a| a.as_str() == f);
     let value = match sub.as_str() {
         "inspect" => {
-            let args = Args::parse(&rest, &[])?;
+            let args = Args::parse(rest, &[])?;
             let [path] = args.positional()?;
             psd::inspect(path).map_err(Fail::Failed)?
         }
         "import" => {
-            let args = Args::parse(&rest, &["--map"])?;
+            let flags = ["--plan", "--apply", "--keep-missing", "--remove-missing"];
+            let mut flag_args = Vec::new();
+            let mut cleaned = Vec::new();
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if a == "--map" {
+                    cleaned.push(a.clone());
+                    if let Some(v) = it.next() {
+                        cleaned.push(v.clone());
+                    }
+                } else if flags.contains(&a.as_str()) {
+                    flag_args.push(a.as_str());
+                } else {
+                    cleaned.push(a.clone());
+                }
+            }
+            let has = |f: &str| flag_args.contains(&f);
+            let args = Args::parse(&cleaned, &["--map"])?;
             let [project, file] = args.positional()?;
             if has("--keep-missing") && has("--remove-missing") {
                 return usage("--keep-missing and --remove-missing exclude each other");
@@ -624,6 +695,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((cmd, rest)) => match cmd.as_str() {
+            "-h" | "--help" | "help" => {
+                println!("{USAGE}");
+                Ok(0)
+            }
+            "-V" | "--version" => {
+                println!("tsukumoe {}", env!("CARGO_PKG_VERSION"));
+                Ok(0)
+            }
             "convert" => convert(rest),
             "generate" => generate(rest),
             "validate" => validate(rest),
