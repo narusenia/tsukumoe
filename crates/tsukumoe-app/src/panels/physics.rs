@@ -769,8 +769,9 @@ fn test_row(
         }
         if r.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(rename_id));
+            let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let trimmed = draft.trim();
-            if !trimmed.is_empty() && trimmed != name {
+            if !escaped && !trimmed.is_empty() && trimmed != name {
                 let command = match kind {
                     Kind::Pendulum => Command::RenamePendulum {
                         name: name.to_owned(),

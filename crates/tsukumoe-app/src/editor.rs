@@ -631,7 +631,8 @@ impl Editor {
                 .set_history_limit(self.options.history_limit as usize);
             timeline::tick(&ctx, doc.dispatcher.model(), &mut self.view);
         }
-        let active: &[&str] = if self.viewport_hovered {
+        let viewport_hovered = self.viewport_hovered;
+        let active: &[&str] = if viewport_hovered {
             match self.view.tool {
                 Tool::Select => &["viewport", "viewport:select"],
                 Tool::Mesh => &["viewport", "viewport:mesh"],
@@ -647,8 +648,16 @@ impl Editor {
         }
         self.view.grid_live = self.grid_live.is_some();
         // A dialog is modal: shortcuts wait until it is closed.
-        if self.dialog.is_none() && !self.palette.is_open() {
+        // While hovering the viewport, Space is reserved for canvas panning so
+        // `timeline.play-toggle` does not hijack Space+drag.
+        if self.dialog.is_none() && !self.palette.is_open() && self.view.param_dialog.is_none() {
             for action in self.keymap.triggered(&ctx, active) {
+                if viewport_hovered
+                    && action == "timeline.play-toggle"
+                    && ctx.input(|i| i.key_down(egui::Key::Space))
+                {
+                    continue;
+                }
                 self.run_action(&ctx, &action);
             }
         }

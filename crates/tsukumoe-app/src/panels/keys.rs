@@ -181,12 +181,17 @@ fn show_inner(
             }
             if r.lost_focus() {
                 ui.data_mut(|d| d.remove::<String>(draft_id));
-                let parsed: Option<Vec<f32>> = draft
-                    .split([',', ' '])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.parse::<f32>().ok())
-                    .collect();
+                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let parsed: Option<Vec<f32>> = (!escaped)
+                    .then(|| {
+                        draft
+                            .split([',', ' '])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.parse::<f32>().ok())
+                            .collect()
+                    })
+                    .flatten();
                 if let Some(parsed) = parsed
                     && !parsed.is_empty()
                     && parsed

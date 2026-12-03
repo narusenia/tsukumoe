@@ -974,7 +974,8 @@ pub(super) fn settings_section(
         }
         let response = text_input(ui, &mut text, &t("param-name"), &t("param-name"));
         if response.lost_focus() {
-            if text != name && !text.is_empty() {
+            let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if !escaped && text != name && !text.is_empty() {
                 outs.push(Out::Rename {
                     from: name.to_owned(),
                     to: text.clone(),
@@ -996,7 +997,8 @@ pub(super) fn settings_section(
         &t("param-display-name"),
     );
     if disp_r.lost_focus() {
-        if disp != p.display_name {
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !escaped && disp != p.display_name {
             outs.push(Out::Op((
                 Command::SetParameterDisplayName {
                     name: name.to_owned(),
@@ -1018,7 +1020,8 @@ pub(super) fn settings_section(
         .unwrap_or_else(|| current.clone());
     let response = text_input(ui, &mut group, &t("param-group"), &t("param-group"));
     if response.lost_focus() {
-        if group != current {
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !escaped && group != current {
             outs.push(Out::Op((
                 Command::SetParameterGroup {
                     name: name.to_owned(),
@@ -1056,7 +1059,8 @@ pub(super) fn settings_section(
                 )
                 .accessible_name(t(key));
             touched |= r.changed();
-            done |= r.drag_stopped() || r.lost_focus();
+            done |= r.drag_stopped()
+                || (r.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)));
         }
         if ui.checkbox(&mut repeat, t("param-repeat")).changed() {
             outs.push(Out::Op((

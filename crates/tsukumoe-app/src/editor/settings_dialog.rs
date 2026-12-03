@@ -103,7 +103,11 @@ impl Editor {
                             )
                             .clicked()
                             {
-                                state.tab = tab;
+                                if state.tab != tab {
+                                    state.tab = tab;
+                                    state.recording = None;
+                                    state.error = None;
+                                }
                             }
                         }
                     });
@@ -579,10 +583,14 @@ impl Editor {
         let t = |key: &str| tr(ctx, key);
         let mut changed = false;
         let name = t("filter-name");
-        text_input(ui, filter, &name, &name);
+        let filter_resp = text_input(ui, filter, &name, &name);
+        if filter_resp.has_focus() && recording.is_some() {
+            *recording = None;
+        }
         ui.add_space(4.0);
-        // Capture a pressed key chord when a row is actively recording.
+        // Capture a pressed key chord when a row is actively recording (and not typing in filter).
         if let Some(idx) = *recording
+            && !ctx.text_edit_focused()
             && let Some(action) = ACTIONS.get(idx)
         {
             let captured = ctx.input(|i| {
@@ -599,12 +607,7 @@ impl Editor {
             if let Some((key, modifiers)) = captured {
                 let context = actions::context_of(action);
                 if key == egui::Key::Escape && modifiers.is_none() {
-                    *recording = None;
-                } else if matches!(key, egui::Key::Backspace | egui::Key::Delete)
-                    && modifiers.is_none()
-                {
-                    changed |= self.keymap.unbind(action, context);
-                    *error = None;
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                     *recording = None;
                 } else {
                     let mut m = egui::Modifiers::NONE;
@@ -628,6 +631,24 @@ impl Editor {
                 }
             }
         }
+        let colors = tsukumoe_ui::Theme::get(ctx).colors;
+        for (a, b) in self.keymap.conflicts() {
+            let name = |id: &str| t(&actions::label_key(id));
+            ui.label(
+                egui::RichText::new(tr_args(
+                    ctx,
+                    "keymap-conflict",
+                    &[
+                        ("a", Arg::from(name(&a).as_str())),
+                        ("b", Arg::from(name(&b).as_str())),
+                    ],
+                ))
+                .color(colors.warning),
+            );
+        }
+        if let Some(e) = error.as_ref() {
+            ui.label(egui::RichText::new(e).color(colors.error));
+        }
         let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
         // Two columns so every field starts at the same place, with room between the
         // name and the shortcut recorder button.
@@ -641,11 +662,20 @@ impl Editor {
                     if !words.iter().all(|w| haystack.contains(w)) {
                         continue;
                     }
-                    ui.scope(|ui| {
-                        ui.set_min_width(300.0);
-                        ui.label(label);
-                    });
                     let context = actions::context_of(action);
+                    ui.scope(|ui| {
+                        ui.set_min_width(280.0);
+                        ui.horizontal(|ui| {
+                            ui.label(&label);
+                            if let Some(c) = context {
+                                ui.label(
+                                    egui::RichText::new(format!("[{c}]"))
+                                        .small()
+                                        .color(colors.text_muted),
+                                );
+                            }
+                        });
+                    });
                     let current = self
                         .keymap
                         .keys_text(action, context)
@@ -673,8 +703,9 @@ impl Editor {
                             *recording = if is_recording { None } else { Some(idx) };
                             *error = None;
                         }
+                        let clear_tip = format!("{}: {label}", t("tree-delete"));
                         if current.is_some()
-                            && tsukumoe_ui::icon_button(ui, Icon::Close, action, Variant::Ghost)
+                            && tsukumoe_ui::icon_button(ui, Icon::Close, &clear_tip, Variant::Ghost)
                                 .clicked()
                         {
                             changed |= self.keymap.unbind(action, context);
@@ -686,24 +717,6 @@ impl Editor {
                     ui.end_row();
                 }
             });
-        let colors = tsukumoe_ui::Theme::get(ctx).colors;
-        for (a, b) in self.keymap.conflicts() {
-            let name = |id: &str| t(&actions::label_key(id));
-            ui.label(
-                egui::RichText::new(tr_args(
-                    ctx,
-                    "keymap-conflict",
-                    &[
-                        ("a", Arg::from(name(&a).as_str())),
-                        ("b", Arg::from(name(&b).as_str())),
-                    ],
-                ))
-                .color(colors.warning),
-            );
-        }
-        if let Some(e) = error.as_ref() {
-            ui.label(egui::RichText::new(e).color(colors.error));
-        }
         if button(ui, &t("keymap-reset"), Variant::Secondary).clicked() {
             self.keymap = actions::cubism_compatible();
             *recording = None;

@@ -2,6 +2,7 @@
   "bindings": [
     { "action": "edit.undo", "keys": "Mod+Z" },
     { "action": "edit.redo", "keys": "Mod+Shift+Z" },
+    { "action": "edit.redo", "keys": "Mod+Y" },
     { "action": "edit.repeat", "context": "viewport", "keys": "Shift+R" },
     { "action": "mesh.reset", "context": "viewport:mesh", "keys": "Shift+G" },
     { "action": "viewport.solo", "context": "viewport", "keys": "Slash" },
@@ -26,7 +27,7 @@
     { "action": "mesh.weld", "context": "viewport:mesh", "keys": "J" },
     { "action": "mesh.weld-near", "context": "viewport:mesh", "keys": "Shift+J" },
     { "action": "mesh.symmetry", "context": "viewport:mesh", "keys": "Y" },
-    { "action": "mesh.retriangulate", "context": "viewport:mesh", "keys": "D" },
+    { "action": "mesh.retriangulate", "context": "viewport:mesh", "keys": "Shift+D" },
     { "action": "mesh.fill-grid", "context": "viewport:mesh", "keys": "G" },
     { "action": "mesh.contour", "context": "viewport:mesh", "keys": "C" },
     { "action": "mesh.even-outline", "context": "viewport:mesh", "keys": "Shift+C" },
@@ -34,6 +35,7 @@
     { "action": "deformer.create-rotation", "context": "viewport", "keys": "R" },
     { "action": "proportional.toggle", "context": "viewport", "keys": "O" },
     { "action": "viewport.zoom-in", "context": "viewport", "keys": "Equals" },
+    { "action": "viewport.zoom-in", "context": "viewport", "keys": "Plus" },
     { "action": "viewport.zoom-out", "context": "viewport", "keys": "Minus" },
     { "action": "viewport.reset-camera", "context": "viewport", "keys": "0" }
   ]

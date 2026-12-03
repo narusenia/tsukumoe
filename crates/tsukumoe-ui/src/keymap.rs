@@ -163,12 +163,16 @@ impl Keymap {
         serde_json::to_string_pretty(&KeymapFile { bindings }).expect("keymap serializes")
     }
 
-    /// Pairs of actions bound to the same shortcut in the same context.
+    /// Pairs of distinct actions bound to the same shortcut in overlapping contexts
+    /// (same context, or one global and one scoped).
     pub fn conflicts(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for (i, a) in self.bindings.iter().enumerate() {
             for b in &self.bindings[i + 1..] {
-                if a.context == b.context && a.shortcut == b.shortcut {
+                if a.action != b.action
+                    && a.shortcut == b.shortcut
+                    && (a.context == b.context || a.context.is_none() || b.context.is_none())
+                {
                     out.push((a.action.clone(), b.action.clone()));
                 }
             }
