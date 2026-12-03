@@ -1333,8 +1333,10 @@ mod tests {
     fn rotation_handle_and_auto_weight_and_reparent_preserve_world() {
         let mut m = model();
         // Rotate Root by 90 degrees via handle.
-        let mut tool = BoneTool::default();
-        tool.bone = Some("Root".into());
+        let mut tool = BoneTool {
+            bone: Some("Root".into()),
+            ..BoneTool::default()
+        };
         let (o_w, h_w) = rotation_handle(&m, &Space::Drawing, "Root", 20.0, &zero, None).unwrap();
         assert!(near(o_w, [10.0, 10.0]));
         assert!(near(h_w, [30.0, 10.0]));

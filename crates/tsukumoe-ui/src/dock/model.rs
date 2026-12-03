@@ -256,20 +256,19 @@ impl Layout {
             return false;
         }
         // Reordering within the same tab group (anchor may equal id when there are >= 2 tabs).
-        if let Target::TabsAt { anchor, index } = &target {
-            if let Some(Node::Tabs { tabs, active }) = self.root.find_tabs_mut(anchor)
-                && let Some(old_pos) = tabs.iter().position(|t| t == id)
-            {
-                let item = tabs.remove(old_pos);
-                let mut insert_at = (*index).min(tabs.len() + 1);
-                if old_pos < insert_at {
-                    insert_at = insert_at.saturating_sub(1);
-                }
-                let insert_at = insert_at.min(tabs.len());
-                tabs.insert(insert_at, item);
-                *active = insert_at;
-                return true;
+        if let Target::TabsAt { anchor, index } = &target
+            && let Some(Node::Tabs { tabs, active }) = self.root.find_tabs_mut(anchor)
+            && let Some(old_pos) = tabs.iter().position(|t| t == id)
+        {
+            let item = tabs.remove(old_pos);
+            let mut insert_at = (*index).min(tabs.len() + 1);
+            if old_pos < insert_at {
+                insert_at = insert_at.saturating_sub(1);
             }
+            let insert_at = insert_at.min(tabs.len());
+            tabs.insert(insert_at, item);
+            *active = insert_at;
+            return true;
         }
         // Reordering within the same strip.
         if let Target::StripAt { side, index } = &target {

@@ -36,6 +36,8 @@ pub fn borrow_items<T: Clone>(items: &[OwnedPickerItem<T>]) -> Vec<PickerItem<'_
         .collect()
 }
 
+type DeformerEntry = (DeformerRef, String, Option<DeformerRef>, Icon, Option<String>);
+
 /// All deformers in hierarchy order (roots first, children indented), excluding
 /// `exclude_subtrees` and their descendants so parent loops cannot be picked.
 pub fn deformer_items(
@@ -54,7 +56,7 @@ pub fn deformer_items(
         });
     }
     let excluded: Vec<DeformerRef> = exclude_subtrees.to_vec();
-    let mut all: Vec<(DeformerRef, String, Option<DeformerRef>, Icon, Option<String>)> = Vec::new();
+    let mut all: Vec<DeformerEntry> = Vec::new();
     for (id, name, w) in model.warps().iter() {
         all.push((
             DeformerRef::Warp(id),
@@ -80,7 +82,7 @@ pub fn deformer_items(
     fn visit(
         parent: Option<DeformerRef>,
         depth: usize,
-        all: &[(DeformerRef, String, Option<DeformerRef>, Icon, Option<String>)],
+        all: &[DeformerEntry],
         known: &[DeformerRef],
         excluded: &[DeformerRef],
         visited: &mut Vec<DeformerRef>,

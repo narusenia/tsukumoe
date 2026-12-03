@@ -190,10 +190,7 @@ pub fn options_inline(
     // Target Mesh picker.
     let mesh_owned = pickers::mesh_items(model);
     let mesh_borrowed = pickers::borrow_items(&mesh_owned);
-    let mesh_label = tool
-        .mesh
-        .as_deref()
-        .unwrap_or_else(|| "\u{2014}");
+    let mesh_label = tool.mesh.as_deref().unwrap_or("\u{2014}");
     let mut picked_mesh = tool.mesh.clone().unwrap_or_default();
     ui.label(egui::RichText::new(t("bone-pick-mesh")).small());
     if tsukumoe_ui::picker(
@@ -215,10 +212,7 @@ pub fn options_inline(
     // Target Bone picker.
     let bone_owned = pickers::bone_items(model);
     let bone_borrowed = pickers::borrow_items(&bone_owned);
-    let bone_label = tool
-        .bone
-        .as_deref()
-        .unwrap_or_else(|| "\u{2014}");
+    let bone_label = tool.bone.as_deref().unwrap_or("\u{2014}");
     let mut picked_bone = tool.bone.clone().unwrap_or_default();
     ui.label(egui::RichText::new(t("bone-pick-bone")).small());
     if tsukumoe_ui::picker(

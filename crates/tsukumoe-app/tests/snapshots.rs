@@ -1274,7 +1274,7 @@ fn bones_snapshot(mode: Mode, name: &str, overlay: bool) {
                 egui::pos2(300.0, 120.0),
                 tool.brush.radius,
             );
-            overlay::flyout(&ctx, rect, |ui| bone_overlay::options(ui, tool));
+            overlay::flyout(&ctx, rect, |ui| bone_overlay::brush_options(ui, tool));
         },
         {
             let mut tool = BoneTool::default();

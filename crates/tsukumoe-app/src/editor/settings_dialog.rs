@@ -102,12 +102,11 @@ impl Editor {
                                 &t(tab.key()),
                             )
                             .clicked()
+                                && state.tab != tab
                             {
-                                if state.tab != tab {
-                                    state.tab = tab;
-                                    state.recording = None;
-                                    state.error = None;
-                                }
+                                state.tab = tab;
+                                state.recording = None;
+                                state.error = None;
                             }
                         }
                     });

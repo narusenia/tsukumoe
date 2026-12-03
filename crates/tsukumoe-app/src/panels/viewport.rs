@@ -954,25 +954,22 @@ impl Viewport {
         if tool_input
             && response.double_clicked_by(primary)
             && let Some(p) = now
+            && let Some(hit) = select_candidates(model, scene, view, &mapper, p, radius, &param_at)
+                .into_iter()
+                .next()
         {
-            if let Some(hit) =
-                select_candidates(model, scene, view, &mapper, p, radius, &param_at)
-                    .into_iter()
-                    .next()
-            {
-                let next_tool = match &hit {
-                    Selection::Mesh(_) => Some(Tool::Mesh),
-                    Selection::Warp(_) | Selection::Rotation(_) => Some(Tool::Deformer),
-                    Selection::Bone(_) => Some(Tool::Bone),
-                    _ => None,
-                };
-                view.select_only(hit);
-                if let Some(tool) = next_tool {
-                    view.tool = tool;
-                }
-                view.touch();
-                return (ops, actions);
+            let next_tool = match &hit {
+                Selection::Mesh(_) => Some(Tool::Mesh),
+                Selection::Warp(_) | Selection::Rotation(_) => Some(Tool::Deformer),
+                Selection::Bone(_) => Some(Tool::Bone),
+                _ => None,
+            };
+            view.select_only(hit);
+            if let Some(tool) = next_tool {
+                view.tool = tool;
             }
+            view.touch();
+            return (ops, actions);
         }
 
         let place = match view.selection() {
@@ -1488,13 +1485,11 @@ impl Viewport {
                 if tool_input
                     && response.drag_started_by(primary)
                     && let Some(pt) = pressed
+                    && !tool.press_rotation_handle(model, &space, &mapper, radius_world, pt, &at)
+                    && tool.press_joint(&joints, &mapper, pt)
+                    && let Some(name) = tool.dragged_bone_name().map(str::to_owned)
                 {
-                    if !tool.press_rotation_handle(model, &space, &mapper, radius_world, pt, &at)
-                        && tool.press_joint(&joints, &mapper, pt)
-                        && let Some(name) = tool.dragged_bone_name().map(str::to_owned)
-                    {
-                        view.select_only(Selection::Bone(name));
-                    }
+                    view.select_only(Selection::Bone(name));
                 }
                 if response.dragged_by(primary)
                     && let Some(pt) = now

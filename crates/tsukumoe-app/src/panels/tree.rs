@@ -1165,16 +1165,14 @@ pub fn show_row_picker(ctx: &egui::Context, model: &Model, outs: &mut Vec<Out>) 
             });
         });
 
-    if pass != picker.opened_pass {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            close = true;
-        } else if ctx.input(|i| i.pointer.any_pressed())
-            && ctx
-                .pointer_interact_pos()
-                .is_none_or(|p| !area.response.rect.contains(p))
-        {
-            close = true;
-        }
+    if pass != picker.opened_pass
+        && (ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            || (ctx.input(|i| i.pointer.any_pressed())
+                && ctx
+                    .pointer_interact_pos()
+                    .is_none_or(|p| !area.response.rect.contains(p))))
+    {
+        close = true;
     }
     if close {
         ctx.data_mut(|d| {
