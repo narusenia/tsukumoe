@@ -15,7 +15,9 @@ use tsukumoe_ui::{
     tr, tr_args,
 };
 
+use crate::deformer_ops::Target;
 use crate::deformer_tool::DeformerTool;
+use crate::panels::pickers;
 use crate::param_ops;
 use crate::view::Selection;
 
@@ -149,9 +151,123 @@ fn order_buttons(
     out
 }
 
-/// The masks of a mesh: each with a button to take it off, a menu to add
-/// another, and the invert switch. Every change is one `SetMeshMasks`.
-fn mask_rows(ui: &mut Ui, ctx: &egui::Context, model: &Model, mesh: &str) -> Option<Command> {
+/// Editable "Part" (or "Parent part") row backed by a searchable hierarchy picker,
+/// with an optional jump-to-parent button.
+#[allow(clippy::too_many_arguments)]
+fn part_row(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    model: &Model,
+    id_salt: (&str, &str),
+    label_key: &str,
+    current: Option<String>,
+    display_override: Option<&str>,
+    exclude: Option<tsukumoe_core::elements::PartId>,
+    allow_none: bool,
+    jump_to: Option<Selection>,
+    targets: Vec<Selection>,
+    requests: &mut Requests,
+) {
+    let label = tr(ctx, label_key);
+    let none_label = tr(ctx, "inspector-none-value");
+    let owned = pickers::part_items(model, exclude, allow_none.then_some(none_label.as_str()));
+    let borrowed = pickers::borrow_items(&owned);
+    let shown = display_override
+        .map(str::to_owned)
+        .unwrap_or_else(|| current.clone().unwrap_or_else(|| none_label.clone()));
+    let mut picked = current.clone();
+    form_row(ui, &label, |ui| {
+        if let Some(target_sel) = jump_to {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(
+                    ui,
+                    Icon::Locate,
+                    &tr(ctx, "inspector-jump-parent"),
+                    Variant::Ghost,
+                )
+                .clicked()
+                {
+                    requests.select = Some(target_sel);
+                }
+                if tsukumoe_ui::picker(ui, id_salt, &label, &shown, &mut picked, &borrowed)
+                    .changed()
+                {
+                    requests.set_part = Some((targets, picked.clone()));
+                }
+            });
+        } else if tsukumoe_ui::picker(ui, id_salt, &label, &shown, &mut picked, &borrowed).changed()
+        {
+            requests.set_part = Some((targets, picked));
+        }
+    });
+}
+
+/// Editable "Parent deformer" row backed by a searchable hierarchy picker,
+/// excluding `exclude` and their descendants, with a jump button when set.
+#[allow(clippy::too_many_arguments)]
+fn parent_deformer_row(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    model: &Model,
+    id_salt: (&str, &str),
+    current: Option<tsukumoe_core::rig::DeformerRef>,
+    display_override: Option<&str>,
+    exclude: &[tsukumoe_core::rig::DeformerRef],
+    targets: Vec<Target>,
+    requests: &mut Requests,
+) {
+    let label = tr(ctx, "inspector-parent");
+    let none_label = tr(ctx, "inspector-none-value");
+    let owned = pickers::deformer_items(model, exclude, Some(none_label.as_str()));
+    let borrowed = pickers::borrow_items(&owned);
+    let current_name = current.and_then(|r| crate::deformer_tool::name_of(model, r));
+    let shown = display_override
+        .map(str::to_owned)
+        .unwrap_or_else(|| current_name.clone().unwrap_or_else(|| none_label.clone()));
+    let jump_to = current.and_then(|r| {
+        let n = crate::deformer_tool::name_of(model, r)?;
+        Some(match r {
+            tsukumoe_core::rig::DeformerRef::Warp(_) => Selection::Warp(n),
+            tsukumoe_core::rig::DeformerRef::Rotation(_) => Selection::Rotation(n),
+        })
+    });
+    let mut picked = current_name;
+    form_row(ui, &label, |ui| {
+        if let Some(target_sel) = jump_to {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(
+                    ui,
+                    Icon::Locate,
+                    &tr(ctx, "inspector-jump-parent"),
+                    Variant::Ghost,
+                )
+                .clicked()
+                {
+                    requests.select = Some(target_sel);
+                }
+                if tsukumoe_ui::picker(ui, id_salt, &label, &shown, &mut picked, &borrowed)
+                    .changed()
+                {
+                    requests.reparent = Some((targets, picked.clone()));
+                }
+            });
+        } else if tsukumoe_ui::picker(ui, id_salt, &label, &shown, &mut picked, &borrowed).changed()
+        {
+            requests.reparent = Some((targets, picked));
+        }
+    });
+}
+
+/// The masks of a mesh: each with a button to take it off (pinned to the right so
+/// long names never push it out), a clickable label to jump to the mask mesh, a
+/// searchable multi-select checkbox picker, and the invert switch.
+fn mask_rows(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    model: &Model,
+    mesh: &str,
+    requests: &mut Requests,
+) -> Option<Command> {
     let m = model.meshes().get(model.meshes().find(mesh)?)?;
     let names: Vec<String> = m
         .masks
@@ -165,38 +281,58 @@ fn mask_rows(ui: &mut Ui, ctx: &egui::Context, model: &Model, mesh: &str) -> Opt
     };
     let mut out = None;
     section_header(ui, &tr(ctx, "inspector-masks"));
+    if names.is_empty() {
+        hint(ui, tr(ctx, "inspector-masks-none"));
+    }
     for (i, mask) in names.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(mask.clone()).truncate());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tsukumoe_ui::icon_button(
-                    ui,
-                    tsukumoe_ui::Icon::Close,
-                    &tr(ctx, "inspector-mask-remove"),
-                    tsukumoe_ui::Variant::Ghost,
-                )
-                .clicked()
-                {
-                    let mut rest = names.clone();
-                    rest.remove(i);
-                    out = Some(set(rest, m.mask_inverted));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if tsukumoe_ui::icon_button(
+                ui,
+                tsukumoe_ui::Icon::Close,
+                &tr(ctx, "inspector-mask-remove"),
+                tsukumoe_ui::Variant::Ghost,
+            )
+            .clicked()
+            {
+                let mut rest = names.clone();
+                rest.remove(i);
+                out = Some(set(rest, m.mask_inverted));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let r = ui
+                    .add(
+                        egui::Label::new(mask.clone())
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{mask} — {}", tr(ctx, "inspector-jump-mask")));
+                if r.clicked() {
+                    requests.select = Some(Selection::Mesh(mask.clone()));
                 }
             });
         });
     }
-    let candidates = crate::draw_style::mask_candidates(model, mesh);
-    if !candidates.is_empty() {
-        let placeholder = tr(ctx, "inspector-mask-add");
-        let mut options: Vec<(Option<String>, &str)> = vec![(None, placeholder.as_str())];
-        options.extend(candidates.iter().map(|c| (Some(c.clone()), c.as_str())));
-        let mut picked: Option<String> = None;
-        let response =
-            tsukumoe_ui::select(ui, ("mask-add", mesh), &placeholder, &mut picked, &options);
-        if response.changed()
-            && let Some(chosen) = picked
-        {
+    let owned = pickers::mask_items(model, &[mesh.to_owned()]);
+    if !owned.is_empty() {
+        let borrowed = pickers::borrow_items(&owned);
+        let btn_label = tr(ctx, "inspector-masks-edit");
+        if let Some((chosen, checked)) = tsukumoe_ui::multi_picker(
+            ui,
+            ("mask-multi", mesh),
+            &btn_label,
+            &tr(ctx, "inspector-masks"),
+            &borrowed,
+            &|name| names.iter().any(|n| n == name),
+        ) {
             let mut all = names.clone();
-            all.push(chosen);
+            if checked {
+                if !all.contains(&chosen) {
+                    all.push(chosen);
+                }
+            } else {
+                all.retain(|n| n != &chosen);
+            }
             out = Some(set(all, m.mask_inverted));
         }
     }
@@ -312,6 +448,12 @@ pub struct Requests {
     pub opacity: Option<(String, f32)>,
     /// The "Fit to children" button of a warp deformer was pressed.
     pub fit_warp: Option<String>,
+    /// Reparent elements under a deformer (or `None` to clear their parent).
+    pub reparent: Option<(Vec<Target>, Option<String>)>,
+    /// Move elements into a part (or change a part's parent part).
+    pub set_part: Option<(Vec<Selection>, Option<String>)>,
+    /// Jump the editor selection to another element (parent deformer / mask source).
+    pub select: Option<Selection>,
 }
 
 /// [`show`], also telling in `requests` what needs the editor: the reset
@@ -379,6 +521,49 @@ fn show_multi_meshes(
     let first = meshes
         .first()
         .and_then(|n| model.meshes().find(n).and_then(|id| model.meshes().get(id)))?;
+    // Bulk Part picker.
+    let mixed_label = tr(&ctx, "inspector-masks-mixed");
+    let first_part = model.parts().name(first.part).map(str::to_owned);
+    let same_part = meshes.iter().all(|n| {
+        model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| m.part == first.part)
+    });
+    part_row(
+        ui,
+        &ctx,
+        model,
+        ("multi-mesh-part", "bulk"),
+        "inspector-part",
+        if same_part { first_part } else { None },
+        (!same_part).then_some(mixed_label.as_str()),
+        None,
+        false,
+        None,
+        meshes.iter().cloned().map(Selection::Mesh).collect(),
+        requests,
+    );
+    // Bulk Parent deformer picker.
+    let same_parent = meshes.iter().all(|n| {
+        model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| m.parent == first.parent)
+    });
+    parent_deformer_row(
+        ui,
+        &ctx,
+        model,
+        ("multi-mesh-parent", "bulk"),
+        if same_parent { first.parent } else { None },
+        (!same_parent).then_some(mixed_label.as_str()),
+        &[],
+        meshes.iter().cloned().map(Target::Mesh).collect(),
+        requests,
+    );
     let (opacity, _) = crate::keyed::mesh_attrs(model, &meshes[0], at)
         .unwrap_or((first.opacity, first.draw_order));
     form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
@@ -512,6 +697,58 @@ fn show_multi_meshes(
             command = Some(Command::Batch { commands });
         }
     });
+    // Bulk Clipping Masks multi-picker.
+    let mask_owned = pickers::mask_items(model, meshes);
+    if !mask_owned.is_empty() {
+        section_header(ui, &tr(&ctx, "inspector-masks"));
+        let borrowed = pickers::borrow_items(&mask_owned);
+        if let Some((chosen, checked)) = tsukumoe_ui::multi_picker(
+            ui,
+            ("multi-mesh-masks", "bulk"),
+            &tr(&ctx, "inspector-masks-edit"),
+            &tr(&ctx, "inspector-masks"),
+            &borrowed,
+            &|mask_name| {
+                let Some(mask_id) = model.meshes().find(mask_name) else {
+                    return false;
+                };
+                meshes.iter().all(|n| {
+                    model
+                        .meshes()
+                        .find(n)
+                        .and_then(|id| model.meshes().get(id))
+                        .is_some_and(|m| m.masks.contains(&mask_id))
+                })
+            },
+        ) {
+            let commands: Vec<Command> = meshes
+                .iter()
+                .filter_map(|name| {
+                    let m = model.meshes().get(model.meshes().find(name)?)?;
+                    let mut masks: Vec<String> = m
+                        .masks
+                        .iter()
+                        .filter_map(|&id| model.meshes().name(id).map(str::to_owned))
+                        .collect();
+                    if checked {
+                        if !masks.contains(&chosen) {
+                            masks.push(chosen.clone());
+                        }
+                    } else {
+                        masks.retain(|n| n != &chosen);
+                    }
+                    Some(Command::SetMeshMasks {
+                        name: name.clone(),
+                        masks,
+                        inverted: m.mask_inverted,
+                    })
+                })
+                .collect();
+            if !commands.is_empty() {
+                command = Some(Command::Batch { commands });
+            }
+        }
+    }
     command
 }
 
@@ -688,11 +925,24 @@ fn show_at_inner(
             }
         }
         Selection::Part(name) => {
-            let p = model
-                .parts()
-                .find(name)
-                .and_then(|id| model.parts().get(id))?;
+            let part_id = model.parts().find(name)?;
+            let p = model.parts().get(part_id)?;
             section_header(ui, name);
+            let parent_name = p.parent.and_then(|pid| model.parts().name(pid).map(str::to_owned));
+            part_row(
+                ui,
+                &ctx,
+                model,
+                ("part-parent", name),
+                "tree-set-parent-part",
+                parent_name.clone(),
+                None,
+                Some(part_id),
+                true,
+                parent_name.map(Selection::Part),
+                vec![Selection::Part(name.clone())],
+                requests,
+            );
             form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
                 if let Some((v, ended)) = live_field(
                     ui,
@@ -719,14 +969,32 @@ fn show_at_inner(
             let id = model.meshes().find(name)?;
             let mesh = model.meshes().get(id)?;
             section_header(ui, name);
-            let part = model.parts().name(mesh.part).unwrap_or_default().to_owned();
-            info_row(ui, &tr(&ctx, "inspector-part"), &part);
-            if let Some(parent) = mesh
-                .parent
-                .and_then(|r| crate::deformer_tool::name_of(model, r))
-            {
-                info_row(ui, &tr(&ctx, "inspector-parent"), &parent);
-            }
+            let part = model.parts().name(mesh.part).map(str::to_owned);
+            part_row(
+                ui,
+                &ctx,
+                model,
+                ("mesh-part", name),
+                "inspector-part",
+                part.clone(),
+                None,
+                None,
+                false,
+                part.map(Selection::Part),
+                vec![Selection::Mesh(name.clone())],
+                requests,
+            );
+            parent_deformer_row(
+                ui,
+                &ctx,
+                model,
+                ("mesh-parent", name),
+                mesh.parent,
+                None,
+                &[],
+                vec![Target::Mesh(name.clone())],
+                requests,
+            );
             if let Some(binding) = param_ops::binding_of(
                 model,
                 &tsukumoe_core::command::ElementRef::Mesh { name: name.clone() },
@@ -853,16 +1121,40 @@ fn show_at_inner(
                     });
                 }
             });
-            if let Some(c) = mask_rows(ui, &ctx, model, name) {
+            if let Some(c) = mask_rows(ui, &ctx, model, name, requests) {
                 command = Some(c);
             }
         }
         Selection::Warp(name) => {
-            let w = model
-                .warps()
-                .find(name)
-                .and_then(|id| model.warps().get(id))?;
+            let id = model.warps().find(name)?;
+            let w = model.warps().get(id)?;
             section_header(ui, name);
+            let part = model.parts().name(w.part).map(str::to_owned);
+            part_row(
+                ui,
+                &ctx,
+                model,
+                ("warp-part", name),
+                "inspector-part",
+                part.clone(),
+                None,
+                None,
+                false,
+                part.map(Selection::Part),
+                vec![Selection::Warp(name.clone())],
+                requests,
+            );
+            parent_deformer_row(
+                ui,
+                &ctx,
+                model,
+                ("warp-parent", name),
+                w.parent,
+                None,
+                &[tsukumoe_core::rig::DeformerRef::Warp(id)],
+                vec![Target::Deformer(name.clone())],
+                requests,
+            );
             if reset_button(ui, &ctx) {
                 requests.reset = true;
             }
@@ -971,11 +1263,35 @@ fn show_at_inner(
             }
         }
         Selection::Rotation(name) => {
-            let r = model
-                .rotations()
-                .find(name)
-                .and_then(|id| model.rotations().get(id))?;
+            let id = model.rotations().find(name)?;
+            let r = model.rotations().get(id)?;
             section_header(ui, name);
+            let part = model.parts().name(r.part).map(str::to_owned);
+            part_row(
+                ui,
+                &ctx,
+                model,
+                ("rot-part", name),
+                "inspector-part",
+                part.clone(),
+                None,
+                None,
+                false,
+                part.map(Selection::Part),
+                vec![Selection::Rotation(name.clone())],
+                requests,
+            );
+            parent_deformer_row(
+                ui,
+                &ctx,
+                model,
+                ("rot-parent", name),
+                r.parent,
+                None,
+                &[tsukumoe_core::rig::DeformerRef::Rotation(id)],
+                vec![Target::Deformer(name.clone())],
+                requests,
+            );
             if reset_button(ui, &ctx) {
                 requests.reset = true;
             }
@@ -1524,5 +1840,72 @@ mod tests {
             "displaying inspector must never silently clamp texture/draw_order: {:?}",
             h.state().1
         );
+    }
+
+    #[test]
+    fn inspector_edits_parent_and_multi_masks() {
+        use egui_kittest::kittest::Queryable;
+        let mut m = deformer_model();
+        let tri = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        for name in ["MeshA", "Mask1", "Mask2"] {
+            m.apply(Command::AddMesh {
+                name: name.into(),
+                part: "P".into(),
+                positions: tri.clone(),
+                uvs: tri.clone(),
+                indices: vec![0, 1, 2],
+            })
+            .unwrap();
+        }
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(320.0, 640.0))
+            .build_ui_state(
+                |ui, state: &mut (Model, Requests, Vec<Command>)| {
+                    tsukumoe_ui::init(ui.ctx());
+                    tsukumoe_ui::set_language(ui.ctx(), tsukumoe_ui::Language::En);
+                    let mut req = Requests::default();
+                    if let Some(cmd) = show_with(
+                        ui,
+                        &state.0,
+                        Some(&Selection::Mesh("MeshA".into())),
+                        None,
+                        &mut req,
+                    ) {
+                        state.0.apply(cmd.clone()).unwrap();
+                        state.2.push(cmd);
+                    }
+                    if req.reparent.is_some() {
+                        state.1.reparent = req.reparent;
+                    }
+                },
+                (m, Requests::default(), Vec::new()),
+            );
+        h.run();
+        // Pick parent deformer "W".
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Parent deformer")
+            .click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "W")
+            .click();
+        h.run();
+        assert_eq!(
+            h.state().1.reparent,
+            Some((vec![Target::Mesh("MeshA".into())], Some("W".into())))
+        );
+        // Open multi-mask picker and check two masks without reopening.
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Clipping masks")
+            .click();
+        h.run();
+        h.get_by_label("Mask1").click();
+        h.run();
+        h.get_by_label("Mask2").click();
+        h.run();
+        let mesh = h
+            .state()
+            .0
+            .meshes()
+            .get(h.state().0.meshes().find("MeshA").unwrap())
+            .unwrap();
+        assert_eq!(mesh.masks.len(), 2);
     }
 }

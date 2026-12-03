@@ -7,16 +7,17 @@
 //! up whatever they are; thin guide lines run down the indent. Only the rows
 //! in view are built (`show_rows`).
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use tsukumoe_core::command::{Command, ElementRef};
 use tsukumoe_core::model::Model;
 use tsukumoe_ui::{
     Icon, Theme, Variant, hint, icon_button, menu_item_checked, menu_item_icon, menu_sub_icon,
-    menu_sub_stay_open, text_input, tr,
+    text_input, tr,
 };
 
 use crate::deformer_ops::Target;
 use crate::mirror;
+use crate::panels::pickers;
 use crate::tree_model::{
     self, Kind, Panel, Renaming, Row, Sort, accepted, range_selection, scroll_offset_for,
     scroll_row,
@@ -169,7 +170,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     let rows = tree_model::rows(model, view.tree(panel), panel);
     let control = theme.metrics.control;
     let icon_size = theme.metrics.icon;
-    let row_height = control + ui.spacing().item_spacing.y;
+    let row_height = control;
     let stride = row_height + ui.spacing().item_spacing.y;
     let held = ancestors(&rows);
     let primary_ancestors: Vec<usize> = view
@@ -179,7 +180,6 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
         .unwrap_or_default();
 
     let linked = tree_model::linked_keys(model, &view.selected(), panel);
-    let lists = Lists::of(model);
     // Empty space below the rows clears the selection.
     let area = ui.available_rect_before_wrap();
     let background = ui.interact(area, ui.next_auto_id(), Sense::click());
@@ -546,7 +546,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 );
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "..."));
                 egui::Popup::menu(&more).id(more_popup_id).show(|ui| {
-                    row_menu(ui, model, view, panel, row, &lists, &mut outs);
+                    row_menu(ui, model, view, panel, row, &mut outs);
                 });
             }
             // Drag a row onto another to move it: onto a deformer row it hangs from
@@ -592,7 +592,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 }
             }
             response.context_menu(|ui| {
-                row_menu(ui, model, view, panel, row, &lists, &mut outs);
+                row_menu(ui, model, view, panel, row, &mut outs);
             });
             if response.double_clicked() {
                 activate(model, view, panel, row);
@@ -616,6 +616,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     });
     view.tree_mut(panel).scroll = (shown.state.clamped_offset().y, shown.inner_rect.height());
     view.tree_mut(panel).seen = view.selection().cloned();
+    show_row_picker(&ctx, model, &mut outs);
     outs
 }
 
@@ -715,26 +716,6 @@ pub fn activate(model: &Model, view: &mut ViewState, panel: Panel, row: &Row) {
     }
 }
 
-/// The names the row menus offer as parents and parts.
-pub struct Lists {
-    parts: Vec<String>,
-    deformers: Vec<String>,
-}
-
-impl Lists {
-    pub fn of(model: &Model) -> Self {
-        Self {
-            parts: model.parts().iter().map(|(_, n, _)| n.to_owned()).collect(),
-            deformers: model
-                .warps()
-                .iter()
-                .map(|(_, n, _)| n.to_owned())
-                .chain(model.rotations().iter().map(|(_, n, _)| n.to_owned()))
-                .collect(),
-        }
-    }
-}
-
 /// What a row's menu (right click, or the "..." button) offers. It acts on
 /// the whole selection when the row is part of it, else on the row alone.
 /// The element a row stands for, for mirror copy (a part has none).
@@ -756,7 +737,6 @@ pub fn row_menu(
     view: &mut ViewState,
     panel: Panel,
     row: &Row,
-    lists: &Lists,
     outs: &mut Vec<Out>,
 ) {
     let ctx = ui.ctx().clone();
@@ -866,6 +846,11 @@ pub fn row_menu(
         }
     }
     ui.separator();
+    let anchor_pos = |ui: &Ui, r: &egui::Response| -> Pos2 {
+        ui.ctx()
+            .pointer_latest_pos()
+            .unwrap_or_else(|| r.rect.right_top())
+    };
     if let Some(target) = target {
         // The parent goes to every selected mesh and deformer when this row is one of them.
         let movers = {
@@ -876,13 +861,18 @@ pub fn row_menu(
                 all
             }
         };
-        menu_sub_stay_open(ui, Icon::Link, &tr(&ctx, "tree-set-parent"), |ui| {
-            let names = lists.deformers.iter().filter(|d| **d != row.name);
-            if let Some(parent) = pick_list(ui, "pick-parent", names) {
-                outs.push(Out::Reparent(movers.clone(), Some(parent)));
-                ui.close();
-            }
-        });
+        let r = menu_item_icon(ui, Icon::Link, &tr(&ctx, "tree-set-parent"), None, true);
+        if r.clicked() {
+            open_row_picker(
+                &ctx,
+                RowPickerKind::Parent {
+                    movers: movers.clone(),
+                    current: row.parent.clone(),
+                },
+                anchor_pos(ui, &r),
+            );
+            ui.close();
+        }
         let unparent = menu_item_icon(
             ui,
             Icon::Unlink,
@@ -900,17 +890,32 @@ pub fn row_menu(
     } else {
         "tree-set-part"
     };
-    menu_sub_stay_open(ui, Icon::Folder, &tr(&ctx, part_key), |ui| {
-        if row.kind == Kind::Part && ui.button(tr(&ctx, "tree-no-part")).clicked() {
-            outs.push(Out::SetPart(me.clone(), None));
+    let r = menu_item_icon(ui, Icon::Folder, &tr(&ctx, part_key), None, true);
+    if r.clicked() {
+        open_row_picker(
+            &ctx,
+            RowPickerKind::Part {
+                target: me.clone(),
+                current: current_part_of(model, &me),
+                allow_none: row.kind == Kind::Part,
+            },
+            anchor_pos(ui, &r),
+        );
+        ui.close();
+    }
+    if row.kind == Kind::Mesh {
+        let r = menu_item_icon(ui, Icon::Layers, &tr(&ctx, "tree-set-masks"), None, true);
+        if r.clicked() {
+            open_row_picker(
+                &ctx,
+                RowPickerKind::Masks {
+                    mesh: row.name.clone(),
+                },
+                anchor_pos(ui, &r),
+            );
             ui.close();
         }
-        let names = lists.parts.iter().filter(|p| **p != row.name);
-        if let Some(part) = pick_list(ui, "pick-part", names) {
-            outs.push(Out::SetPart(me.clone(), Some(part)));
-            ui.close();
-        }
-    });
+    }
     if row.kind == Kind::Part || row.expandable {
         ui.separator();
         menu_sub_icon(ui, Icon::ListTree, &tr(&ctx, "tree-children"), |ui| {
@@ -938,40 +943,246 @@ pub fn row_menu(
     }
 }
 
-/// A filter field over a scrolling list of names, for menus that may hold hundreds of
-/// entries. Enter takes the first match; returns the name picked.
-fn pick_list<'a>(ui: &mut Ui, id: &str, names: impl Iterator<Item = &'a String>) -> Option<String> {
-    let ctx = ui.ctx().clone();
-    let key = ui.make_persistent_id(id);
-    let mut query: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
-    let field = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .hint_text(tr(&ctx, "filter-name"))
-            .desired_width(220.0),
-    );
-    ui.data_mut(|d| d.insert_temp(key, query.clone()));
-    let needle = query.to_lowercase();
-    let found: Vec<&String> = names
-        .filter(|n| needle.is_empty() || n.to_lowercase().contains(&needle))
-        .collect();
-    let mut picked = None;
-    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        picked = found.first().map(|n| (*n).clone());
+#[derive(Clone)]
+enum RowPickerKind {
+    Parent {
+        movers: Vec<Target>,
+        current: Option<String>,
+    },
+    Part {
+        target: Selection,
+        current: Option<String>,
+        allow_none: bool,
+    },
+    Masks {
+        mesh: String,
+    },
+}
+
+#[derive(Clone)]
+struct RowPicker {
+    kind: RowPickerKind,
+    anchor: Pos2,
+    opened_pass: u64,
+}
+
+fn row_picker_id() -> Id {
+    Id::unique("tsukumoe-tree-row-picker")
+}
+
+fn row_picker_state_id() -> Id {
+    Id::unique("tsukumoe-tree-row-picker-state")
+}
+
+fn row_picker_pass_id() -> Id {
+    Id::unique("tsukumoe-tree-row-picker-pass")
+}
+
+fn open_row_picker(ctx: &egui::Context, kind: RowPickerKind, anchor: Pos2) {
+    let state_id = row_picker_state_id();
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.remove_temp::<bool>(state_id.with("open"));
+        d.remove_temp::<String>(state_id.with("query"));
+        d.insert_temp(
+            row_picker_id(),
+            RowPicker {
+                kind,
+                anchor,
+                opened_pass: pass,
+            },
+        );
+    });
+}
+
+fn current_part_of(model: &Model, sel: &Selection) -> Option<String> {
+    match sel {
+        Selection::Part(n) => model
+            .parts()
+            .find(n)
+            .and_then(|id| model.parts().get(id))
+            .and_then(|p| p.parent)
+            .and_then(|pid| model.parts().name(pid).map(str::to_owned)),
+        Selection::Mesh(n) => model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .and_then(|m| model.parts().name(m.part).map(str::to_owned)),
+        Selection::Warp(n) => model
+            .warps()
+            .find(n)
+            .and_then(|id| model.warps().get(id))
+            .and_then(|w| model.parts().name(w.part).map(str::to_owned)),
+        Selection::Rotation(n) => model
+            .rotations()
+            .find(n)
+            .and_then(|id| model.rotations().get(id))
+            .and_then(|r| model.parts().name(r.part).map(str::to_owned)),
+        Selection::Glue(_) | Selection::Bone(_) => None,
     }
-    egui::ScrollArea::vertical()
-        .max_height(320.0)
-        .auto_shrink([true, true])
-        .show(ui, |ui| {
-            for name in found {
-                if ui.button(name).clicked() {
-                    picked = Some(name.clone());
+}
+
+/// Renders the floating searchable picker opened from [`row_menu`] (Set parent,
+/// Move to part, or Set masks). Safe to call from multiple panels per frame; it
+/// draws at most once per pass.
+pub fn show_row_picker(ctx: &egui::Context, model: &Model, outs: &mut Vec<Out>) {
+    let Some(picker) = ctx.data(|d| d.get_temp::<RowPicker>(row_picker_id())) else {
+        return;
+    };
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data(|d| d.get_temp::<u64>(row_picker_pass_id())) == Some(pass) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(row_picker_pass_id(), pass));
+
+    let state_id = row_picker_state_id();
+    let title = match &picker.kind {
+        RowPickerKind::Parent { .. } => tr(ctx, "tree-set-parent"),
+        RowPickerKind::Part { allow_none: true, .. } => tr(ctx, "tree-set-parent-part"),
+        RowPickerKind::Part {
+            allow_none: false, ..
+        } => tr(ctx, "tree-set-part"),
+        RowPickerKind::Masks { .. } => tr(ctx, "tree-set-masks"),
+    };
+    let mut close = false;
+    let area = egui::Area::new(Id::unique("tsukumoe-tree-row-picker-area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(picker.anchor)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(tsukumoe_ui::PICKER_WIDTH);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&title).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, &tr(ctx, "dialog-close"), Variant::Ghost)
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                match &picker.kind {
+                    RowPickerKind::Parent { movers, current } => {
+                        let exclude: Vec<tsukumoe_core::rig::DeformerRef> = movers
+                            .iter()
+                            .filter_map(|t| match t {
+                                Target::Deformer(n) => model
+                                    .warps()
+                                    .find(n)
+                                    .map(tsukumoe_core::rig::DeformerRef::Warp)
+                                    .or_else(|| {
+                                        model
+                                            .rotations()
+                                            .find(n)
+                                            .map(tsukumoe_core::rig::DeformerRef::Rotation)
+                                    }),
+                                Target::Mesh(_) => None,
+                            })
+                            .collect();
+                        let none_label = tr(ctx, "inspector-none-value");
+                        let owned =
+                            pickers::deformer_items(model, &exclude, Some(none_label.as_str()));
+                        let borrowed = pickers::borrow_items(&owned);
+                        if let Some(chosen) = tsukumoe_ui::single_picker_body(
+                            ui,
+                            state_id,
+                            &title,
+                            Some(current),
+                            &borrowed,
+                            tsukumoe_ui::PICKER_WIDTH,
+                        ) {
+                            outs.push(Out::Reparent(movers.clone(), chosen));
+                            close = true;
+                        }
+                    }
+                    RowPickerKind::Part {
+                        target,
+                        current,
+                        allow_none,
+                    } => {
+                        let exclude = match target {
+                            Selection::Part(n) => model.parts().find(n),
+                            _ => None,
+                        };
+                        let none_label = tr(ctx, "inspector-none-value");
+                        let owned = pickers::part_items(
+                            model,
+                            exclude,
+                            allow_none.then_some(none_label.as_str()),
+                        );
+                        let borrowed = pickers::borrow_items(&owned);
+                        if let Some(chosen) = tsukumoe_ui::single_picker_body(
+                            ui,
+                            state_id,
+                            &title,
+                            Some(current),
+                            &borrowed,
+                            tsukumoe_ui::PICKER_WIDTH,
+                        ) {
+                            outs.push(Out::SetPart(target.clone(), chosen));
+                            close = true;
+                        }
+                    }
+                    RowPickerKind::Masks { mesh } => {
+                        let Some(m) = model.meshes().find(mesh).and_then(|id| model.meshes().get(id))
+                        else {
+                            close = true;
+                            return;
+                        };
+                        let active: Vec<String> = m
+                            .masks
+                            .iter()
+                            .filter_map(|&id| model.meshes().name(id).map(str::to_owned))
+                            .collect();
+                        let owned = pickers::mask_items(model, std::slice::from_ref(mesh));
+                        let borrowed = pickers::borrow_items(&owned);
+                        if let Some((chosen, checked)) = tsukumoe_ui::multi_picker_body(
+                            ui,
+                            state_id,
+                            &title,
+                            &borrowed,
+                            &|name| active.iter().any(|a| a == name),
+                            tsukumoe_ui::PICKER_WIDTH,
+                        ) {
+                            let mut next = active;
+                            if checked {
+                                if !next.contains(&chosen) {
+                                    next.push(chosen);
+                                }
+                            } else {
+                                next.retain(|n| n != &chosen);
+                            }
+                            outs.push(Out::Command(Command::SetMeshMasks {
+                                name: mesh.clone(),
+                                masks: next,
+                                inverted: m.mask_inverted,
+                            }));
+                        }
+                    }
                 }
-            }
+            });
         });
-    if picked.is_some() {
-        ui.data_mut(|d| d.remove_temp::<String>(key));
+
+    if pass != picker.opened_pass {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close = true;
+        } else if ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .pointer_interact_pos()
+                .is_none_or(|p| !area.response.rect.contains(p))
+        {
+            close = true;
+        }
     }
-    picked
+    if close {
+        ctx.data_mut(|d| {
+            d.remove::<RowPicker>(row_picker_id());
+            d.remove_temp::<bool>(state_id.with("open"));
+            d.remove_temp::<String>(state_id.with("query"));
+        });
+    }
 }
 
 /// The filter field, the kind toggles, the sort order and the folder buttons.

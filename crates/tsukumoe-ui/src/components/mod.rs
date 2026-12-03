@@ -21,7 +21,7 @@ pub use overlay::{
     menu_sub_icon, menu_sub_stay_open,
 };
 pub use picker::{
-    PICKER_WIDTH, PickerItem, clear_picker_state, dropdown_button, multi_picker, picker,
-    single_picker_body,
+    PICKER_WIDTH, PickerItem, clear_picker_state, dropdown_button, multi_picker, multi_picker_body,
+    picker, single_picker_body,
 };
 pub use toggle::{checkbox, radio, switch};

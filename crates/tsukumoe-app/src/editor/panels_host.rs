@@ -262,6 +262,8 @@ enum PanelEvent {
     MoveAxis(String, [f32; 2]),
     FitWarp(String),
     ResetDeformers(Vec<Selection>),
+    SetParts(Vec<Selection>, Option<String>),
+    Select(Selection),
     HistoryMoved,
     ErrorKey(&'static str),
 }
@@ -316,6 +318,45 @@ impl Editor {
                     }
                 }
                 PanelEvent::ResetDeformers(items) => self.reset_deformers(ctx, &items),
+                PanelEvent::SetParts(items, part) => {
+                    let commands: Vec<tsukumoe_core::command::Command> = items
+                        .iter()
+                        .filter_map(|item| tree_ops::set_part_command(item, part.as_deref()))
+                        .collect();
+                    match commands.len() {
+                        0 => {}
+                        1 => {
+                            let label = format!(
+                                "tree_set_part: {}",
+                                match &items[0] {
+                                    Selection::Part(n)
+                                    | Selection::Mesh(n)
+                                    | Selection::Warp(n)
+                                    | Selection::Rotation(n)
+                                    | Selection::Glue(n)
+                                    | Selection::Bone(n) => n.as_str(),
+                                }
+                            );
+                            self.submit_labeled(
+                                ctx,
+                                commands.into_iter().next().unwrap(),
+                                Some(label),
+                            );
+                        }
+                        n => {
+                            let to = part.as_deref().unwrap_or("-");
+                            self.submit_labeled(
+                                ctx,
+                                tsukumoe_core::command::Command::Batch { commands },
+                                Some(format!("tree_set_part: {n} items -> {to}")),
+                            );
+                        }
+                    }
+                }
+                PanelEvent::Select(sel) => {
+                    self.view.select_only(sel);
+                    self.view.touch();
+                }
                 PanelEvent::HistoryMoved => self.sanitize_after_model_change(),
                 PanelEvent::ErrorKey(key) => {
                     self.toasts.push(ctx, Tone::Error, tr(ctx, key));
@@ -492,6 +533,15 @@ impl PanelHost for Panels<'_> {
                 }
                 if requests.reset {
                     events.push(PanelEvent::ResetDeformers(editor.view.selected()));
+                }
+                if let Some((targets, parent)) = requests.reparent.take() {
+                    events.push(PanelEvent::Tree(tree::Out::Reparent(targets, parent)));
+                }
+                if let Some((items, part)) = requests.set_part.take() {
+                    events.push(PanelEvent::SetParts(items, part));
+                }
+                if let Some(sel) = requests.select.take() {
+                    events.push(PanelEvent::Select(sel));
                 }
                 match requests.live.take() {
                     Some(live) => events.push(PanelEvent::Live {

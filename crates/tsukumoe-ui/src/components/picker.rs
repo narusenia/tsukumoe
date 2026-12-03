@@ -337,6 +337,86 @@ pub fn picker<T: PartialEq + Clone>(
     response
 }
 
+/// Draws a multi-selection searchable checkbox list inside an already-open popup.
+/// Returns `Some((value, new_checked))` when an entry is toggled.
+pub fn multi_picker_body<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    state_id: Id,
+    search_name: &str,
+    items: &[PickerItem<'_, T>],
+    is_checked: &dyn Fn(&T) -> bool,
+    width: f32,
+) -> Option<(T, bool)> {
+    let ctx = ui.ctx().clone();
+    ui.set_width(width);
+    let query_id = state_id.with("query");
+    let open_id = state_id.with("open");
+    let first = !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    ui.data_mut(|d| d.insert_temp(open_id, true));
+    let mut query = ui
+        .data(|d| d.get_temp::<String>(query_id))
+        .unwrap_or_default();
+    let filter_hint = tr(&ctx, "filter-name");
+    let field = text_input(ui, &mut query, search_name, &filter_hint);
+    if first {
+        field.request_focus();
+    }
+    ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
+    ui.add_space(4.0);
+
+    let needle = query.trim().to_lowercase();
+    let shown: Vec<&PickerItem<'_, T>> = items
+        .iter()
+        .filter(|it| {
+            needle.is_empty()
+                || it.label.to_lowercase().contains(&needle)
+                || it
+                    .secondary
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+        })
+        .collect();
+
+    let mut toggled = None;
+    egui::ScrollArea::vertical()
+        .id_salt(state_id.with("scroll"))
+        .max_height(PICKER_MAX_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if shown.is_empty() {
+                hint(ui, tr(&ctx, "palette-none"));
+                return;
+            }
+            let t = Theme::get(&ctx);
+            for item in shown {
+                let mut on = is_checked(&item.value);
+                ui.horizontal(|ui| {
+                    if item.depth > 0 {
+                        ui.add_space((item.depth.min(8) as f32) * INDENT_STEP);
+                    }
+                    if checkbox(ui, &mut on, item.label).changed() {
+                        toggled = Some((item.value.clone(), on));
+                    }
+                    if let Some(sec) = item.secondary
+                        && !sec.is_empty()
+                    {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(sec)
+                                        .small()
+                                        .color(t.colors.text_muted),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                });
+            }
+        });
+    toggled
+}
+
 /// A button that opens a searchable multi-selection checkbox picker popover.
 /// Stays open while toggling items so multiple entries can be checked/unchecked
 /// without reopening. Returns `Some((value, new_checked))` on each toggle.
@@ -348,7 +428,6 @@ pub fn multi_picker<T: PartialEq + Clone>(
     items: &[PickerItem<'_, T>],
     is_checked: &dyn Fn(&T) -> bool,
 ) -> Option<(T, bool)> {
-    let ctx = ui.ctx().clone();
     let state_id = ui.make_persistent_id(id);
     let response = dropdown_button(ui, button_label, accessible_name);
     let popup_w = response.rect.width().max(PICKER_WIDTH);
@@ -359,71 +438,7 @@ pub fn multi_picker<T: PartialEq + Clone>(
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ran = true;
-            ui.set_width(popup_w);
-            let query_id = state_id.with("query");
-            let open_id = state_id.with("open");
-            let first = !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-            ui.data_mut(|d| d.insert_temp(open_id, true));
-            let mut query = ui
-                .data(|d| d.get_temp::<String>(query_id))
-                .unwrap_or_default();
-            let filter_hint = tr(&ctx, "filter-name");
-            let field = text_input(ui, &mut query, accessible_name, &filter_hint);
-            if first {
-                field.request_focus();
-            }
-            ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
-            ui.add_space(4.0);
-
-            let needle = query.trim().to_lowercase();
-            let shown: Vec<&PickerItem<'_, T>> = items
-                .iter()
-                .filter(|it| {
-                    needle.is_empty()
-                        || it.label.to_lowercase().contains(&needle)
-                        || it
-                            .secondary
-                            .is_some_and(|s| s.to_lowercase().contains(&needle))
-                })
-                .collect();
-
-            egui::ScrollArea::vertical()
-                .id_salt(state_id.with("scroll"))
-                .max_height(PICKER_MAX_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    if shown.is_empty() {
-                        hint(ui, tr(&ctx, "palette-none"));
-                        return;
-                    }
-                    let t = Theme::get(&ctx);
-                    for item in shown {
-                        let mut on = is_checked(&item.value);
-                        ui.horizontal(|ui| {
-                            if item.depth > 0 {
-                                ui.add_space((item.depth.min(8) as f32) * INDENT_STEP);
-                            }
-                            if checkbox(ui, &mut on, item.label).changed() {
-                                toggled = Some((item.value.clone(), on));
-                            }
-                            if let Some(sec) = item.secondary
-                                && !sec.is_empty()
-                            {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(sec)
-                                                .small()
-                                                .color(t.colors.text_muted),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
-                            }
-                        });
-                    }
-                });
+            toggled = multi_picker_body(ui, state_id, accessible_name, items, is_checked, popup_w);
         });
     if !ran {
         clear_picker_state(ui, state_id);

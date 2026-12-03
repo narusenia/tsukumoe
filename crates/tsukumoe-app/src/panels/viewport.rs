@@ -425,6 +425,7 @@ impl Viewport {
                 self.select_lasso(ui, &response, rect, view, drag, size);
                 let mut actions = Vec::new();
                 self.select_menu(&response, rect, doc, view, size, &mut actions);
+                tree::show_row_picker(ui.ctx(), doc.dispatcher.model(), &mut self.menu_outs);
                 (Vec::new(), actions)
             }
         };
@@ -678,8 +679,7 @@ impl Viewport {
                 ui.close();
                 return;
             };
-            let lists = tree::Lists::of(model);
-            tree::row_menu(ui, model, view, panel, row, &lists, &mut self.menu_outs);
+            tree::row_menu(ui, model, view, panel, row, &mut self.menu_outs);
             ui.separator();
             for (key, action) in [
                 ("deformer-make-warp", "deformer.create-warp"),
