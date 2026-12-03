@@ -192,6 +192,125 @@ pub fn paint(
     }
 }
 
+/// Draws faint outlines/origins for inactive deformers so users can locate and
+/// pick them even when no deformer is currently selected.
+pub fn paint_inactive(painter: &Painter, theme: &Theme, m: &Mapper, shapes: &[Shape]) {
+    let color = theme.colors.text_muted.gamma_multiply(0.45);
+    for shape in shapes {
+        match shape {
+            Shape::Warp {
+                rows,
+                columns,
+                bezier,
+                ..
+            } => {
+                let points: Vec<Pos2> = shape.world_points().iter().map(|&p| screen(m, p)).collect();
+                painter.extend(
+                    grid_lines(&points, *rows, *columns, *bezier)
+                        .into_iter()
+                        .map(|l| Draw::line_segment(l, Stroke::new(1.0, color))),
+                );
+            }
+            Shape::Rotation { .. } => {
+                let handles = shape.handles();
+                if let Some((_, o)) = handles.first() {
+                    let p = screen(m, *o);
+                    let r = 6.0;
+                    painter.circle_stroke(p, 4.5, Stroke::new(1.2, color));
+                    painter.line_segment(
+                        [p - vec2(r, 0.0), p + vec2(r, 0.0)],
+                        Stroke::new(1.2, color),
+                    );
+                    painter.line_segment(
+                        [p - vec2(0.0, r), p + vec2(0.0, r)],
+                        Stroke::new(1.2, color),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Draws a hover highlight around a deformer shape (grid or rotation origin).
+pub fn paint_hover_shape(painter: &Painter, theme: &Theme, m: &Mapper, shape: &Shape) {
+    let color = theme.colors.accent.gamma_multiply(0.85);
+    match shape {
+        Shape::Warp {
+            rows,
+            columns,
+            bezier,
+            ..
+        } => {
+            let points: Vec<Pos2> = shape.world_points().iter().map(|&p| screen(m, p)).collect();
+            painter.extend(
+                grid_lines(&points, *rows, *columns, *bezier)
+                    .into_iter()
+                    .map(|l| Draw::line_segment(l, Stroke::new(2.0, color))),
+            );
+        }
+        Shape::Rotation { .. } => {
+            if let Some((_, o)) = shape.handles().first() {
+                let p = screen(m, *o);
+                painter.circle_stroke(p, 7.0, Stroke::new(2.0, color));
+            }
+        }
+    }
+}
+
+/// Compact inline options for the top context bar of the deformer tool.
+pub fn options_inline(ui: &mut egui::Ui, tool: &mut DeformerTool) -> Option<&'static str> {
+    let ctx = ui.ctx().clone();
+    let t = |key: &str| tsukumoe_ui::tr(&ctx, key);
+    let mut chosen = None;
+    for (key, action) in [
+        ("deformer-make-warp", "deformer.create-warp"),
+        ("deformer-make-rotation", "deformer.create-rotation"),
+    ] {
+        let hint = t(&crate::actions::label_key(action));
+        if tsukumoe_ui::button(ui, &t(key), tsukumoe_ui::Variant::Secondary)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            chosen = Some(action);
+        }
+    }
+    tsukumoe_ui::group_rule(ui);
+    let range = 1..=32u32;
+    let rows = ui
+        .add(egui::DragValue::new(&mut tool.grid.0).range(range.clone()))
+        .accessible_name(t("deformer-warp-rows"))
+        .changed();
+    ui.label("\u{d7}");
+    let columns = ui
+        .add(egui::DragValue::new(&mut tool.grid.1).range(range))
+        .accessible_name(t("deformer-warp-columns"))
+        .changed();
+    if rows || columns {
+        tool.grid_auto = false;
+    }
+    for n in [2, 4, 8] {
+        let on = !tool.grid_auto && tool.grid == (n, n);
+        let variant = if on {
+            tsukumoe_ui::Variant::Primary
+        } else {
+            tsukumoe_ui::Variant::Ghost
+        };
+        if tsukumoe_ui::button(ui, &format!("{n}\u{d7}{n}"), variant).clicked() {
+            tool.grid = (n, n);
+            tool.grid_auto = false;
+        }
+    }
+    let variant = if tool.grid_auto {
+        tsukumoe_ui::Variant::Primary
+    } else {
+        tsukumoe_ui::Variant::Ghost
+    };
+    if tsukumoe_ui::button(ui, &t("mesh-edit-grid-auto"), variant).clicked() {
+        tool.grid_auto = true;
+    }
+    chosen
+}
+
 /// The flyout of the deformer tool: rows and columns of the warp, and the
 /// buttons that make a warp or a rotation deformer. Returns the action
 /// clicked. The values live in the tool, not in the model.

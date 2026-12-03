@@ -26,8 +26,11 @@ use crate::panels::{
 };
 use crate::project::Document;
 use crate::scene::{Preview, Scene, fit_view};
-use crate::view::{Selection, ViewState};
+use crate::view::{SelectFilter, Selection, ViewState};
 use tsukumoe_core::deformer_space::Space;
+use tsukumoe_core::elements::ParameterId;
+use tsukumoe_core::model::Model;
+use tsukumoe_core::rig::DeformerRef;
 
 /// How long to keep drawing after a change, so physics can settle.
 const SETTLE: Duration = Duration::from_secs(3);
@@ -272,8 +275,8 @@ impl Viewport {
         let radius_wheel = view.proportional.on
             && match view.tool {
                 Tool::Mesh => mesh.is_moving(),
-                Tool::Deformer => deformer.is_moving_points(),
-                Tool::Select | Tool::Bone => false,
+                Tool::Deformer | Tool::Select => deformer.is_moving_points(),
+                Tool::Bone => false,
             };
         self.navigate(ui, &response, rect, view, radius_wheel);
         self.drag_parameters(ui, &response, doc, view, drag);
@@ -414,19 +417,59 @@ impl Viewport {
             paint_solo_badge(ui, overlay_rect, view);
         }
         let (ops, mut actions) = match view.tool {
-            Tool::Mesh => {
-                self.mesh_tool_frame(ui, &response, rect, doc, view, drag, mesh, size, keymap)
-            }
-            Tool::Deformer => self
-                .deformer_tool_frame(ui, &response, rect, doc, view, drag, deformer, size, keymap),
-            Tool::Bone => self.bone_tool_frame(ui, &response, rect, doc, view, drag, bone, size),
+            Tool::Mesh => self.mesh_tool_frame(
+                ui,
+                &response,
+                rect,
+                overlay_rect,
+                doc,
+                view,
+                drag,
+                mesh,
+                size,
+                keymap,
+            ),
+            Tool::Deformer => self.deformer_tool_frame(
+                ui,
+                &response,
+                rect,
+                overlay_rect,
+                doc,
+                view,
+                drag,
+                deformer,
+                size,
+                keymap,
+            ),
+            Tool::Bone => self.bone_tool_frame(
+                ui,
+                &response,
+                rect,
+                overlay_rect,
+                doc,
+                view,
+                drag,
+                bone,
+                size,
+            ),
             Tool::Select => {
-                self.select_tool_frame(ui, &response, rect, view, drag, size);
-                self.select_lasso(ui, &response, rect, view, drag, size);
-                let mut actions = Vec::new();
+                let (ops, mut actions) = self.select_tool_frame(
+                    ui,
+                    &response,
+                    rect,
+                    overlay_rect,
+                    doc,
+                    view,
+                    drag,
+                    deformer,
+                    size,
+                );
+                if !deformer.is_dragging() {
+                    self.select_lasso(ui, &response, rect, doc, view, drag, size);
+                }
                 self.select_menu(&response, rect, doc, view, size, &mut actions);
                 tree::show_row_picker(ui.ctx(), doc.dispatcher.model(), &mut self.menu_outs);
-                (Vec::new(), actions)
+                (ops, actions)
             }
         };
         if let Some(action) = toolbar::show(
@@ -517,6 +560,15 @@ impl Viewport {
             if matches!(hover, Selection::Part(_)) {
                 selection_overlay::paint_hover_box(&painter, &theme, &mapper, scene, &names);
             }
+            if let Selection::Warp(name) | Selection::Rotation(name) = hover {
+                let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
+                let param_at = crate::keyed::values(doc.dispatcher.model(), view);
+                if let Some(shape) =
+                    deformer_tool::Shape::of_at(doc.dispatcher.model(), name, radius, &param_at)
+                {
+                    deformer_overlay::paint_hover_shape(&painter, &theme, &mapper, &shape);
+                }
+            }
             if let Some(Selection::Mesh(name)) = view.hover_card(ui.ctx()) {
                 selection_overlay::show_card(ui.ctx(), doc.dispatcher.model(), &view.atlas, name);
             }
@@ -562,7 +614,7 @@ impl Viewport {
             }
         }
         if let Some(e) = &self.error {
-            overlay::error(ui.ctx(), rect, e);
+            overlay::error(ui.ctx(), overlay_rect, e);
         }
         (response, ops, actions)
     }
@@ -608,7 +660,7 @@ impl Viewport {
                 }]))
             })()
             .unwrap_or_default(),
-            Tool::Deformer => (|| {
+            Tool::Deformer | Tool::Select => (|| {
                 let name = deformer.deformer()?;
                 let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
                 let shape = deformer_tool::Shape::of_at(model, name, radius, &at)?;
@@ -625,13 +677,14 @@ impl Viewport {
                 ]))
             })()
             .unwrap_or_default(),
-            Tool::Select | Tool::Bone => Vec::new(),
+            Tool::Bone => Vec::new(),
         }
     }
 
-    /// The select tool's right-click menu: the mesh under the pointer is
-    /// selected first (unless it already is), then the row menu of the tree
-    /// acts on it, with the deformer makers below.
+    /// The select tool's right-click menu: picks the element under the pointer
+    /// first (respecting the active select filter), then opens the tree row menu
+    /// regardless of whether the element is currently visible in a collapsed or
+    /// filtered tree panel.
     fn select_menu(
         &mut self,
         response: &egui::Response,
@@ -641,6 +694,7 @@ impl Viewport {
         size: (u32, u32),
         actions: &mut Vec<&'static str>,
     ) {
+        let model = doc.dispatcher.model();
         if response.secondary_clicked()
             && let Some(scene) = &self.scene
             && let Some(at) = response.interact_pointer_pos()
@@ -652,40 +706,56 @@ impl Viewport {
                     .camera
                     .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
-            if let Some(name) = mesh_tool::pick_drawn_all(
-                &scene.frame.draw_list(&scene.model),
-                mapper.to_model([at.x, at.y]),
+            let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
+            let param_at = crate::keyed::values(model, view);
+            if let Some(item) = select_candidates(
+                model,
+                scene,
+                view,
+                &mapper,
+                [at.x, at.y],
+                radius,
+                &param_at,
             )
             .into_iter()
-            .find(|n| !view.is_locked(&Selection::Mesh(n.clone())))
+            .next()
+                && !view.is_selected(&item)
             {
-                let item = Selection::Mesh(name);
-                if !view.is_selected(&item) {
-                    view.select_only(item);
-                }
+                view.select_only(item);
             }
         }
-        let model = doc.dispatcher.model();
-        let panel = crate::tree_model::Panel::Parts;
         let Some(item) = view.selection().cloned() else {
             // Nothing to act on: no menu (an empty menu would still pop up).
             response.context_menu(|ui| ui.close());
             return;
         };
+        let panel = match item {
+            Selection::Warp(_) | Selection::Rotation(_) | Selection::Glue(_) => {
+                crate::tree_model::Panel::Deformers
+            }
+            _ => crate::tree_model::Panel::Parts,
+        };
         let ctx = response.ctx.clone();
         response.context_menu(|ui| {
-            let rows = crate::tree_model::rows(model, view.tree(panel), panel);
-            let Some(row) = rows.iter().find(|r| r.selection() == item) else {
+            let Some(row) = synthetic_row(model, &item) else {
                 ui.close();
                 return;
             };
-            tree::row_menu(ui, model, view, panel, row, &mut self.menu_outs);
+            tree::row_menu(ui, model, view, panel, &row, &mut self.menu_outs);
             ui.separator();
-            for (key, action) in [
-                ("deformer-make-warp", "deformer.create-warp"),
-                ("deformer-make-rotation", "deformer.create-rotation"),
+            for (icon, key, action) in [
+                (
+                    tsukumoe_ui::Icon::Grid,
+                    "deformer-make-warp",
+                    "deformer.create-warp",
+                ),
+                (
+                    tsukumoe_ui::Icon::Rotate,
+                    "deformer-make-rotation",
+                    "deformer.create-rotation",
+                ),
             ] {
-                if ui.button(tr(&ctx, key)).clicked() {
+                if tsukumoe_ui::menu_item_icon(ui, icon, &tr(&ctx, key), None, true).clicked() {
                     actions.push(action);
                     ui.close();
                 }
@@ -693,49 +763,51 @@ impl Viewport {
         });
     }
 
-    /// The select tool: a click picks the front mesh under the pointer, Shift
-    /// adds it to (or takes it out of) the selection, and empty space clears it.
+    /// The select tool: picks meshes, deformers (warps & rotations), and bones
+    /// according to `view.select_filter`, allows direct handle/point dragging on
+    /// the selected deformer, cycles overlapping items on repeated clicks, and
+    /// switches to the matching edit tool on double-click.
     #[allow(clippy::too_many_arguments)]
     fn select_tool_frame(
         &self,
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
+        overlay_rect: Rect,
+        doc: &Document,
         view: &mut ViewState,
         drag: &DragAssignment,
+        deformer: &mut DeformerTool,
         size: (u32, u32),
-    ) {
-        let Some(scene) = &self.scene else { return };
-        if let Some(at) = response.hover_pos() {
-            let mapper = Mapper {
-                origin: [rect.min.x, rect.min.y],
-                size: [rect.width(), rect.height()],
-                view: view
-                    .camera
-                    .view(fit_view(self.camera_bounds(), size.0, size.1)),
-            };
-            if let Some(name) = mesh_tool::pick_drawn_all(
-                &scene.frame.draw_list(&scene.model),
-                mapper.to_model([at.x, at.y]),
-            )
-            .into_iter()
-            .find(|n| !view.is_locked(&Selection::Mesh(n.clone())))
-            {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                view.set_hover(ui.ctx(), Selection::Mesh(name));
-            }
-        }
-        if !response.clicked_by(PointerButton::Primary) {
-            return;
-        }
-        let modifiers = ui.input(|i| i.modifiers);
-        let space = ui.input(|i| i.key_down(egui::Key::Space));
-        let Some(p) = response.interact_pointer_pos() else {
-            return;
+    ) -> (Vec<Result<Op, ToolError>>, Vec<&'static str>) {
+        let mut ops = Vec::new();
+        let actions = Vec::new();
+        let Some(scene) = &self.scene else {
+            return (ops, actions);
         };
-        if drag.modifier_down(modifiers) || space {
-            return;
-        }
+        let ctx = ui.ctx().clone();
+        // Top context bar: filter between All / Mesh / Deformer / Bone.
+        overlay::context_bar(&ctx, overlay_rect, |ui| {
+            for (filter, key) in [
+                (SelectFilter::All, "select-filter-all"),
+                (SelectFilter::Mesh, "select-filter-mesh"),
+                (SelectFilter::Deformer, "select-filter-deformer"),
+                (SelectFilter::Bone, "select-filter-bone"),
+            ] {
+                let variant = if view.select_filter == filter {
+                    tsukumoe_ui::Variant::Primary
+                } else {
+                    tsukumoe_ui::Variant::Ghost
+                };
+                if tsukumoe_ui::button(ui, &tr(&ctx, key), variant).clicked() {
+                    view.select_filter = filter;
+                }
+            }
+        });
+
+        let model = doc.dispatcher.model();
+        let theme = Theme::get(&ctx);
+        let painter = ui.painter_at(rect);
         let mapper = Mapper {
             origin: [rect.min.x, rect.min.y],
             size: [rect.width(), rect.height()],
@@ -743,43 +815,219 @@ impl Viewport {
                 .camera
                 .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
-        let hits: Vec<String> = mesh_tool::pick_drawn_all(
-            &scene.frame.draw_list(&scene.model),
-            mapper.to_model([p.x, p.y]),
-        )
-        .into_iter()
-        .filter(|n| !view.is_locked(&Selection::Mesh(n.clone())))
-        .collect();
+        let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
+        let param_at = crate::keyed::values(model, view);
+        let (modifiers, escape, space) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.key_pressed(egui::Key::Escape),
+                i.key_down(egui::Key::Space),
+            )
+        });
+        let tool_input = !drag.modifier_down(modifiers) && !space;
+        let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
+        let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
+        let now = arrow(response.interact_pointer_pos());
+        let primary = PointerButton::Primary;
+
+        // When filtering for Deformers, draw faint guides for all visible deformers.
+        if view.select_filter == SelectFilter::Deformer {
+            let active_name = match view.selection() {
+                Some(Selection::Warp(n) | Selection::Rotation(n)) => Some(n.as_str()),
+                _ => None,
+            };
+            let inactive = collect_inactive_deformers(model, view, active_name, radius, &param_at);
+            deformer_overlay::paint_inactive(&painter, &theme, &mapper, &inactive);
+        }
+
+        // When filtering for Bones or when a Bone is selected, show the skeleton overlay.
+        let bone_active = match view.selection() {
+            Some(Selection::Bone(n)) => Some(n.as_str()),
+            _ => None,
+        };
+        if view.select_filter == SelectFilter::Bone || bone_active.is_some() {
+            let space = bone_tool::space_of(model, view.last_mesh().as_deref(), &param_at);
+            let joints = bone_tool::joints(model, &space, &param_at);
+            bone_overlay::paint_bones(&painter, &theme, &mapper, &joints, bone_active, None);
+        }
+
+        // If the primary selection is a Warp or Rotation deformer, allow direct
+        // point / handle dragging right in Select mode and paint its overlay.
+        let selected_deformer = match view.selection() {
+            Some(Selection::Warp(n) | Selection::Rotation(n)) => Some(n.clone()),
+            _ => None,
+        };
+        let active_shape = selected_deformer
+            .as_deref()
+            .and_then(|n| deformer_tool::Shape::of_at(model, n, radius, &param_at));
+        if let (Some(name), Some(shape)) = (&selected_deformer, &active_shape) {
+            deformer.set_deformer(Some(name));
+            deformer.whole = modifiers.command;
+            deformer.sanitize(shape.world_points().len());
+            if escape {
+                deformer.cancel();
+            }
+            if tool_input
+                && response.drag_started_by(primary)
+                && let Some(at) = pressed
+                && deformer_tool::hit_test_with_radius(
+                    shape,
+                    &mapper,
+                    at,
+                    view.tuning.vertex_radius,
+                ) != deformer_tool::Hit::Nothing
+            {
+                deformer.press(shape, &mapper, at, modifiers.shift);
+            }
+            if deformer.is_dragging() || deformer.is_moving_points() {
+                if response.dragged_by(primary)
+                    && let Some(at) = now
+                {
+                    let at = match pressed.filter(|_| deformer.is_moving_points()) {
+                        Some(from) => view.aids.snap_drag(&mapper, from, at),
+                        None => at,
+                    };
+                    deformer.drag(at);
+                }
+                if response.drag_stopped_by(primary)
+                    && let Some(made) = deformer.release_in(name, shape, &mapper, model)
+                {
+                    ops.push(made.map_err(|e| ToolError::Deformer(e.key())));
+                }
+            } else if response.dragged_by(primary)
+                && let Some(at) = now
+            {
+                // Promote Pending gesture started on a handle/point into Move.
+                deformer.drag(at);
+            } else if response.drag_stopped_by(primary) {
+                deformer.cancel();
+            }
+            let related = deformer_tool::related_at(model, name, radius, &param_at);
+            let axis_blocked = matches!(
+                deformer.axis_drag(name, shape, &mapper, model),
+                Some(Err(_))
+            );
+            let preview = if axis_blocked {
+                None
+            } else {
+                deformer.preview(shape, &mapper)
+            };
+            deformer_overlay::paint(
+                &painter,
+                &theme,
+                &mapper,
+                preview.as_ref().unwrap_or(shape),
+                &related,
+                deformer,
+            );
+        } else {
+            deformer.cancel();
+        }
+
+        // Hover cursor & highlight.
+        if let Some(at) = response.hover_pos() {
+            let pt = [at.x, at.y];
+            let on_active_handle = active_shape.as_ref().is_some_and(|s| {
+                deformer_tool::hit_test_with_radius(s, &mapper, pt, view.tuning.vertex_radius)
+                    != deformer_tool::Hit::Nothing
+            });
+            if on_active_handle && tool_input && !response.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::Move);
+            } else if let Some(hit) =
+                select_candidates(model, scene, view, &mapper, pt, radius, &param_at)
+                    .into_iter()
+                    .next()
+            {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                view.set_hover(&ctx, hit);
+            }
+        }
+
+        // Double-click switches straight to the clicked element's edit tool.
+        if tool_input
+            && response.double_clicked_by(primary)
+            && let Some(p) = now
+        {
+            if let Some(hit) =
+                select_candidates(model, scene, view, &mapper, p, radius, &param_at)
+                    .into_iter()
+                    .next()
+            {
+                let next_tool = match &hit {
+                    Selection::Mesh(_) => Some(Tool::Mesh),
+                    Selection::Warp(_) | Selection::Rotation(_) => Some(Tool::Deformer),
+                    Selection::Bone(_) => Some(Tool::Bone),
+                    _ => None,
+                };
+                view.select_only(hit);
+                if let Some(tool) = next_tool {
+                    view.tool = tool;
+                }
+                view.touch();
+                return (ops, actions);
+            }
+        }
+
+        let place = match view.selection() {
+            Some(Selection::Warp(n) | Selection::Rotation(n)) => {
+                crate::keyed::deformer_place(model, n, &|id| param_at(id))
+            }
+            Some(Selection::Mesh(n)) => crate::keyed::mesh_place(model, n, &|id| param_at(id)),
+            _ => None,
+        };
+        overlay::help(
+            &ctx,
+            overlay_rect,
+            &tr(&ctx, "select-hint"),
+            place.as_ref(),
+        );
+
+        if !response.clicked_by(primary) || !tool_input {
+            return (ops, actions);
+        }
+        let Some(p) = now else {
+            return (ops, actions);
+        };
+        // Clicking directly on a control point or handle of the active deformer selects that point.
+        if let Some(shape) = &active_shape
+            && deformer_tool::hit_test_with_radius(shape, &mapper, p, view.tuning.vertex_radius)
+                != deformer_tool::Hit::Nothing
+        {
+            deformer.click(shape, &mapper, p, modifiers.shift);
+            return (ops, actions);
+        }
+        let hits = select_candidates(model, scene, view, &mapper, p, radius, &param_at);
         if hits.is_empty() {
             if !modifiers.shift {
                 view.clear_selection();
             }
-            return;
+            return (ops, actions);
         }
         if modifiers.shift {
-            view.toggle_mesh(&hits[0]);
-            return;
+            view.toggle(hits[0].clone());
+            return (ops, actions);
         }
-        // Repeated plain clicks over overlapping meshes cycle through the stack front-to-back.
+        // Repeated plain clicks over overlapping items cycle through the stack.
         let picked = match view.selection() {
-            Some(Selection::Mesh(cur)) if hits.len() > 1 => {
-                match hits.iter().position(|n| n == cur) {
-                    Some(i) => hits[(i + 1) % hits.len()].clone(),
-                    None => hits[0].clone(),
-                }
-            }
+            Some(cur) if hits.len() > 1 => match hits.iter().position(|h| h == cur) {
+                Some(i) => hits[(i + 1) % hits.len()].clone(),
+                None => hits[0].clone(),
+            },
             _ => hits[0].clone(),
         };
-        view.select_only(Selection::Mesh(picked));
+        view.select_only(picked);
+        (ops, actions)
     }
 
     /// The select tool's lasso: a drag on the viewport draws a curve, and the
-    /// meshes whose centre it encloses become the selection (Shift adds).
+    /// elements whose centre it encloses become the selection (Shift adds).
+    #[allow(clippy::too_many_arguments)]
     fn select_lasso(
         &self,
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
+        doc: &Document,
         view: &mut ViewState,
         drag: &DragAssignment,
         size: (u32, u32),
@@ -787,8 +1035,18 @@ impl Viewport {
         let Some(scene) = &self.scene else {
             return;
         };
-        let (modifiers, space) = ui.input(|i| (i.modifiers, i.key_down(egui::Key::Space)));
+        let (modifiers, space, escape) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.key_down(egui::Key::Space),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
         let id = response.id.with("select-lasso");
+        if escape {
+            ui.data_mut(|d| d.remove_temp::<Vec<[f32; 2]>>(id));
+            return;
+        }
         let primary = PointerButton::Primary;
         if response.dragged_by(primary)
             && !drag.modifier_down(modifiers)
@@ -827,17 +1085,76 @@ impl Viewport {
                     .camera
                     .view(fit_view(self.camera_bounds(), size.0, size.1)),
             };
-            let inside =
-                mesh_tool::pick_in_lasso(&scene.frame.draw_list(&scene.model), &mapper, &path);
             let mut items: Vec<Selection> = if modifiers.shift {
                 view.selected()
             } else {
                 Vec::new()
             };
-            for name in inside {
-                let s = Selection::Mesh(name);
-                if !view.is_locked(&s) && !items.contains(&s) {
-                    items.push(s);
+            let model = doc.dispatcher.model();
+            let param_at = crate::keyed::values(model, view);
+            match view.select_filter {
+                SelectFilter::All | SelectFilter::Mesh => {
+                    let inside = mesh_tool::pick_in_lasso(
+                        &scene.frame.draw_list(&scene.model),
+                        &mapper,
+                        &path,
+                    );
+                    for name in inside {
+                        let s = Selection::Mesh(name);
+                        if !view.is_locked(&s) && !items.contains(&s) {
+                            items.push(s);
+                        }
+                    }
+                }
+                SelectFilter::Deformer => {
+                    let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
+                    for (_, name, _) in model.warps().iter() {
+                        let sel = Selection::Warp(name.to_owned());
+                        if !is_deformer_selectable(model, view, &sel) {
+                            continue;
+                        }
+                        if let Some(shape) =
+                            deformer_tool::Shape::of_at(model, name, radius, &param_at)
+                        {
+                            let pts = shape.world_points();
+                            if !pts.is_empty() {
+                                let sum = pts
+                                    .iter()
+                                    .fold([0.0f32, 0.0], |acc, p| [acc[0] + p[0], acc[1] + p[1]]);
+                                let center = mapper
+                                    .to_screen([sum[0] / pts.len() as f32, sum[1] / pts.len() as f32]);
+                                if point_in_lasso(&path, center) && !items.contains(&sel) {
+                                    items.push(sel);
+                                }
+                            }
+                        }
+                    }
+                    for (_, name, _) in model.rotations().iter() {
+                        let sel = Selection::Rotation(name.to_owned());
+                        if !is_deformer_selectable(model, view, &sel) {
+                            continue;
+                        }
+                        if let Some(shape) =
+                            deformer_tool::Shape::of_at(model, name, radius, &param_at)
+                            && let Some((_, o)) = shape.handles().first()
+                            && point_in_lasso(&path, mapper.to_screen(*o))
+                            && !items.contains(&sel)
+                        {
+                            items.push(sel);
+                        }
+                    }
+                }
+                SelectFilter::Bone => {
+                    let space = bone_tool::space_of(model, view.last_mesh().as_deref(), &param_at);
+                    for j in bone_tool::joints(model, &space, &param_at) {
+                        let sel = Selection::Bone(j.name);
+                        if !view.is_locked(&sel)
+                            && point_in_lasso(&path, mapper.to_screen(j.at))
+                            && !items.contains(&sel)
+                        {
+                            items.push(sel);
+                        }
+                    }
                 }
             }
             view.select_all(items);
@@ -851,6 +1168,7 @@ impl Viewport {
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
+        overlay_rect: Rect,
         doc: &Document,
         view: &mut ViewState,
         drag: &DragAssignment,
@@ -901,7 +1219,12 @@ impl Viewport {
                 && response.hovered()
                 && !response.dragged()
                 && let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
-                && deformer_tool::hit_test(shape, &mapper, hover) != deformer_tool::Hit::Nothing
+                && deformer_tool::hit_test_with_radius(
+                    shape,
+                    &mapper,
+                    hover,
+                    tool.tuning.vertex_radius,
+                ) != deformer_tool::Hit::Nothing
             {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
             }
@@ -935,31 +1258,51 @@ impl Viewport {
             && let Some(at) = now
         {
             let on_shape = shape.as_ref().is_some_and(|s| {
-                deformer_tool::hit_test(s, &mapper, at) != deformer_tool::Hit::Nothing
+                deformer_tool::hit_test_with_radius(s, &mapper, at, tool.tuning.vertex_radius)
+                    != deformer_tool::Hit::Nothing
             });
             match (&shape, on_shape) {
                 (Some(shape), true) => tool.click(shape, &mapper, at, modifiers.shift),
-                _ => match deformer_tool::pick_deformer_at(model, &mapper, at, radius, &param_at) {
-                    Some(picked) if !modifiers.shift => {
-                        view.select_only(if model.warps().find(&picked).is_some() {
-                            Selection::Warp(picked)
-                        } else {
-                            Selection::Rotation(picked)
-                        });
+                _ => {
+                    let hits: Vec<Selection> = deformer_tool::pick_deformers_all_at(
+                        model,
+                        &mapper,
+                        at,
+                        radius,
+                        tool.tuning.vertex_radius,
+                        &param_at,
+                        &|sel| is_deformer_selectable(model, view, sel),
+                    )
+                    .into_iter()
+                    .map(|(s, _)| s)
+                    .collect();
+                    if !hits.is_empty() && !modifiers.shift {
+                        let picked = match view.selection() {
+                            Some(cur) if hits.len() > 1 => match hits.iter().position(|h| h == cur)
+                            {
+                                Some(i) => hits[(i + 1) % hits.len()].clone(),
+                                None => hits[0].clone(),
+                            },
+                            _ => hits[0].clone(),
+                        };
+                        view.select_only(picked);
+                    } else if let Some(shape) = &shape {
+                        tool.click(shape, &mapper, at, modifiers.shift);
                     }
-                    _ => {
-                        if let Some(shape) = &shape {
-                            tool.click(shape, &mapper, at, modifiers.shift);
-                        }
-                    }
-                },
+                }
             }
         }
         let ctx = ui.ctx().clone();
+        let has_sel = !view.selected().is_empty();
+        let has_def = name.is_some();
         response.context_menu(|ui| {
             let shortcut = |a: &str| keymap.shortcut_text(&ctx, a);
+            let enabled = |action: &str| match action {
+                "deformer.reset" => has_def,
+                _ => has_sel,
+            };
             if let Some(action) =
-                mesh_overlay::menu_ui(ui, &deformer_tool::MENU_ACTIONS, &|_| true, &shortcut)
+                mesh_overlay::menu_ui(ui, &deformer_tool::MENU_ACTIONS, &enabled, &shortcut)
             {
                 actions.push(action);
                 ui.close();
@@ -968,7 +1311,15 @@ impl Viewport {
         match (&name, &shape) {
             (Some(name), Some(shape)) => {
                 let related = deformer_tool::related_at(model, name, radius, &param_at);
-                let preview = tool.preview(shape, &mapper);
+                let axis_blocked = matches!(
+                    tool.axis_drag(name, shape, &mapper, model),
+                    Some(Err(_))
+                );
+                let preview = if axis_blocked {
+                    None
+                } else {
+                    tool.preview(shape, &mapper)
+                };
                 deformer_overlay::paint(
                     &painter,
                     &theme,
@@ -979,7 +1330,7 @@ impl Viewport {
                 );
                 overlay::help(
                     ui.ctx(),
-                    rect,
+                    overlay_rect,
                     &with_mod(ui.ctx(), "deformer-hint"),
                     crate::keyed::deformer_place(model, name, &|id| param_at(id)).as_ref(),
                 );
@@ -1009,12 +1360,20 @@ impl Viewport {
                     );
                 }
             }
-            _ => overlay::help(ui.ctx(), rect, &tr(ui.ctx(), "deformer-pick"), None),
+            _ => {
+                let inactive = collect_inactive_deformers(model, view, None, radius, &param_at);
+                deformer_overlay::paint_inactive(&painter, &theme, &mapper, &inactive);
+                overlay::help(ui.ctx(), overlay_rect, &tr(ui.ctx(), "deformer-pick"), None);
+            }
         }
-        overlay::flyout(ui.ctx(), rect, |ui| {
-            actions.extend(deformer_overlay::options(ui, tool));
-            proportional_overlay::options(ui, &mut view.proportional);
+        overlay::context_bar(ui.ctx(), overlay_rect, |ui| {
+            actions.extend(deformer_overlay::options_inline(ui, tool));
         });
+        if view.proportional.on {
+            overlay::flyout(ui.ctx(), overlay_rect, |ui| {
+                proportional_overlay::options(ui, &mut view.proportional);
+            });
+        }
         tool.proportional = view.proportional;
         (ops, actions)
     }
@@ -1026,6 +1385,7 @@ impl Viewport {
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
+        overlay_rect: Rect,
         doc: &Document,
         view: &mut ViewState,
         drag: &DragAssignment,
@@ -1220,8 +1580,8 @@ impl Viewport {
             tool.bone.as_deref().unwrap_or("\u{2014}")
         );
         let y_offset = if self.solo.is_some() { 30.0 } else { 0.0 };
-        overlay::status_offset(ui.ctx(), rect, &status, y_offset);
-        overlay::flyout(ui.ctx(), rect, |ui| bone_overlay::options(ui, tool));
+        overlay::status_offset(ui.ctx(), overlay_rect, &status, y_offset);
+        overlay::flyout(ui.ctx(), overlay_rect, |ui| bone_overlay::options(ui, tool));
         (ops, Vec::new())
     }
 
@@ -1232,6 +1592,7 @@ impl Viewport {
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
+        overlay_rect: Rect,
         doc: &Document,
         view: &mut ViewState,
         drag: &DragAssignment,
@@ -1407,7 +1768,7 @@ impl Viewport {
             }
         }
         if mesh.is_some() {
-            overlay::flyout(ui.ctx(), rect, |ui| {
+            overlay::flyout(ui.ctx(), overlay_rect, |ui| {
                 actions.extend(mesh_overlay::grid_options(ui, tool));
                 proportional_overlay::options(ui, &mut view.proportional);
             });
@@ -1480,9 +1841,14 @@ impl Viewport {
                 } else {
                     "mesh-edit-hint"
                 };
-                overlay::help(ui.ctx(), rect, &with_mod(ui.ctx(), hint), place.as_ref());
+                overlay::help(
+                    ui.ctx(),
+                    overlay_rect,
+                    &with_mod(ui.ctx(), hint),
+                    place.as_ref(),
+                );
             }
-            None => overlay::help(ui.ctx(), rect, &tr(ui.ctx(), "mesh-edit-pick"), None),
+            None => overlay::help(ui.ctx(), overlay_rect, &tr(ui.ctx(), "mesh-edit-pick"), None),
         }
         (ops, actions)
     }
@@ -1653,6 +2019,335 @@ fn paint_background(painter: &egui::Painter, rect: Rect, background: crate::opti
     }
 }
 
+/// Whether a deformer is currently visible, unlocked, and permitted by any active solo.
+fn is_deformer_selectable(model: &Model, view: &ViewState, sel: &Selection) -> bool {
+    if view.is_locked(sel) {
+        return false;
+    }
+    let (part_id, dref) = match sel {
+        Selection::Warp(n) => {
+            let Some(id) = model.warps().find(n) else {
+                return false;
+            };
+            let Some(w) = model.warps().get(id) else {
+                return false;
+            };
+            (w.part, DeformerRef::Warp(id))
+        }
+        Selection::Rotation(n) => {
+            let Some(id) = model.rotations().find(n) else {
+                return false;
+            };
+            let Some(r) = model.rotations().get(id) else {
+                return false;
+            };
+            (r.part, DeformerRef::Rotation(id))
+        }
+        _ => return false,
+    };
+    // Part (and all ancestor parts) must be visible.
+    let mut cur = Some(part_id);
+    for _ in 0..32 {
+        let Some(pid) = cur else { break };
+        let Some(p) = model.parts().get(pid) else {
+            break;
+        };
+        if !p.visible {
+            return false;
+        }
+        cur = p.parent;
+    }
+    // Check solo constraint when active.
+    if let Some(solo) = &view.solo {
+        match solo {
+            Selection::Part(p) => {
+                let Some(root) = model.parts().find(p) else {
+                    return false;
+                };
+                let mut cur = Some(part_id);
+                let mut inside = false;
+                for _ in 0..32 {
+                    let Some(pid) = cur else { break };
+                    if pid == root {
+                        inside = true;
+                        break;
+                    }
+                    cur = model.parts().get(pid).and_then(|x| x.parent);
+                }
+                if !inside {
+                    return false;
+                }
+            }
+            Selection::Warp(n) | Selection::Rotation(n) => {
+                let root = model
+                    .warps()
+                    .find(n)
+                    .map(DeformerRef::Warp)
+                    .or_else(|| model.rotations().find(n).map(DeformerRef::Rotation));
+                let Some(root) = root else {
+                    return false;
+                };
+                let mut cur = Some(dref);
+                let mut under = false;
+                for _ in 0..32 {
+                    let Some(r) = cur else { break };
+                    if r == root {
+                        under = true;
+                        break;
+                    }
+                    cur = match r {
+                        DeformerRef::Warp(id) => model.warps().get(id).and_then(|w| w.parent),
+                        DeformerRef::Rotation(id) => {
+                            model.rotations().get(id).and_then(|rot| rot.parent)
+                        }
+                    };
+                }
+                if !under {
+                    return false;
+                }
+            }
+            Selection::Mesh(_) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Collects shapes of all visible, unlocked deformers except `active_name`.
+fn collect_inactive_deformers(
+    model: &Model,
+    view: &ViewState,
+    active_name: Option<&str>,
+    radius: f32,
+    param_at: &dyn Fn(ParameterId) -> f32,
+) -> Vec<deformer_tool::Shape> {
+    let mut out = Vec::new();
+    for (_, name, _) in model.warps().iter() {
+        if active_name == Some(name) {
+            continue;
+        }
+        if is_deformer_selectable(model, view, &Selection::Warp(name.to_owned()))
+            && let Some(shape) = deformer_tool::Shape::of_at(model, name, radius, param_at)
+        {
+            out.push(shape);
+        }
+    }
+    for (_, name, _) in model.rotations().iter() {
+        if active_name == Some(name) {
+            continue;
+        }
+        if is_deformer_selectable(model, view, &Selection::Rotation(name.to_owned()))
+            && let Some(shape) = deformer_tool::Shape::of_at(model, name, radius, param_at)
+        {
+            out.push(shape);
+        }
+    }
+    out
+}
+
+/// Ordered candidate selections under `at` (screen points) respecting `view.select_filter`.
+fn select_candidates(
+    model: &Model,
+    scene: &Scene,
+    view: &ViewState,
+    mapper: &Mapper,
+    at: [f32; 2],
+    radius: f32,
+    param_at: &dyn Fn(ParameterId) -> f32,
+) -> Vec<Selection> {
+    let mut out = Vec::new();
+    let mut push_unique = |sel: Selection| {
+        if !out.contains(&sel) {
+            out.push(sel);
+        }
+    };
+    let want_bones = matches!(view.select_filter, SelectFilter::All | SelectFilter::Bone);
+    let want_deformers = matches!(
+        view.select_filter,
+        SelectFilter::All | SelectFilter::Deformer
+    );
+    let want_meshes = matches!(view.select_filter, SelectFilter::All | SelectFilter::Mesh);
+
+    if want_bones {
+        let space = bone_tool::space_of(model, view.last_mesh().as_deref(), param_at);
+        let joints = bone_tool::joints(model, &space, param_at);
+        let mut bone_hits: Vec<(Selection, f32)> = joints
+            .iter()
+            .filter_map(|j| {
+                let sel = Selection::Bone(j.name.clone());
+                if view.is_locked(&sel) {
+                    return None;
+                }
+                let s = mapper.to_screen(j.at);
+                let d = (s[0] - at[0]).hypot(s[1] - at[1]);
+                (d <= view.tuning.vertex_radius).then_some((sel, d))
+            })
+            .collect();
+        bone_hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (sel, _) in bone_hits {
+            push_unique(sel);
+        }
+    }
+
+    let mut direct_deformers = Vec::new();
+    let mut interior_deformers = Vec::new();
+    if want_deformers {
+        for (sel, direct) in deformer_tool::pick_deformers_all_at(
+            model,
+            mapper,
+            at,
+            radius,
+            view.tuning.vertex_radius,
+            param_at,
+            &|sel| is_deformer_selectable(model, view, sel),
+        ) {
+            if direct {
+                direct_deformers.push(sel);
+            } else {
+                interior_deformers.push(sel);
+            }
+        }
+    }
+
+    // Direct hits on rotation handles/arms or warp borders take priority over meshes.
+    for sel in direct_deformers {
+        push_unique(sel);
+    }
+
+    if want_meshes {
+        for name in mesh_tool::pick_drawn_all(
+            &scene.frame.draw_list(&scene.model),
+            mapper.to_model(at),
+        ) {
+            let sel = Selection::Mesh(name);
+            if !view.is_locked(&sel) {
+                push_unique(sel);
+            }
+        }
+    }
+
+    for sel in interior_deformers {
+        push_unique(sel);
+    }
+
+    out
+}
+
+/// Builds a synthetic [`crate::tree_model::Row`] directly from `model` for
+/// right-click menus in the viewport so menus work even for deformers or
+/// meshes inside collapsed / filtered tree folders.
+fn synthetic_row(model: &Model, item: &Selection) -> Option<crate::tree_model::Row> {
+    use crate::tree_model::{Kind, Row};
+    match item {
+        Selection::Part(name) => {
+            let id = model.parts().find(name)?;
+            let p = model.parts().get(id)?;
+            Some(Row {
+                depth: 0,
+                kind: Kind::Part,
+                name: name.clone(),
+                visible: Some(p.visible),
+                dimmed: !p.visible,
+                parent: None,
+                chain: Vec::new(),
+                part: None,
+                expandable: false,
+                open: true,
+                bound: false,
+            })
+        }
+        Selection::Mesh(name) => {
+            let id = model.meshes().find(name)?;
+            let m = model.meshes().get(id)?;
+            let parent = m.parent.and_then(|r| deformer_tool::name_of(model, r));
+            let part = model.parts().name(m.part).map(str::to_owned);
+            Some(Row {
+                depth: 0,
+                kind: Kind::Mesh,
+                name: name.clone(),
+                visible: Some(m.visible),
+                dimmed: !m.visible,
+                parent,
+                chain: Vec::new(),
+                part,
+                expandable: false,
+                open: false,
+                bound: m.keyforms.is_some(),
+            })
+        }
+        Selection::Warp(name) => {
+            let id = model.warps().find(name)?;
+            let w = model.warps().get(id)?;
+            let parent = w.parent.and_then(|r| deformer_tool::name_of(model, r));
+            let part = model.parts().name(w.part).map(str::to_owned);
+            Some(Row {
+                depth: 0,
+                kind: Kind::Warp,
+                name: name.clone(),
+                visible: None,
+                dimmed: false,
+                parent,
+                chain: Vec::new(),
+                part,
+                expandable: false,
+                open: false,
+                bound: w.keyforms.is_some(),
+            })
+        }
+        Selection::Rotation(name) => {
+            let id = model.rotations().find(name)?;
+            let r = model.rotations().get(id)?;
+            let parent = r.parent.and_then(|d| deformer_tool::name_of(model, d));
+            let part = model.parts().name(r.part).map(str::to_owned);
+            Some(Row {
+                depth: 0,
+                kind: Kind::Rotation,
+                name: name.clone(),
+                visible: None,
+                dimmed: false,
+                parent,
+                chain: Vec::new(),
+                part,
+                expandable: false,
+                open: false,
+                bound: r.keyforms.is_some(),
+            })
+        }
+        Selection::Glue(name) => {
+            let id = model.glues().find(name)?;
+            let g = model.glues().get(id)?;
+            Some(Row {
+                depth: 0,
+                kind: Kind::Glue,
+                name: name.clone(),
+                visible: None,
+                dimmed: false,
+                parent: None,
+                chain: Vec::new(),
+                part: None,
+                expandable: false,
+                open: false,
+                bound: g.keyforms.is_some(),
+            })
+        }
+        Selection::Bone(_) => None,
+    }
+}
+
+fn point_in_lasso(ring: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let n = ring.len();
+    let mut odd = false;
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
 /// A hint whose `{ $mod }` is the platform's command key as the user sees it
 /// (⌘ or Ctrl).
 fn with_mod(ctx: &egui::Context, key: &str) -> String {
@@ -1717,5 +2412,65 @@ mod tests {
         // the latest wheel event of the frame decides
         let mixed = [scroll(Line, Wheel), scroll(Point, Trackpad)];
         assert_eq!(scroll_mode(&mixed, Scroll::Zoom), Scroll::Pan);
+    }
+
+    #[test]
+    fn select_candidates_picks_deformers_and_respects_filter_and_locks() {
+        use tsukumoe_core::command::Command;
+        let mut m = Model::new();
+        m.apply(Command::AddPart {
+            name: "P".into(),
+            parent: None,
+        })
+        .unwrap();
+        m.apply(Command::AddWarpDeformer {
+            name: "W".into(),
+            part: "P".into(),
+            parent: None,
+            rows: 1,
+            columns: 1,
+            base_points: vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]],
+        })
+        .unwrap();
+        let tri = vec![[2.0, 2.0], [8.0, 2.0], [2.0, 8.0]];
+        m.apply(Command::AddMesh {
+            name: "M".into(),
+            part: "P".into(),
+            positions: tri.clone(),
+            uvs: tri,
+            indices: vec![0, 1, 2],
+        })
+        .unwrap();
+        let mut scene = Scene::new(&m).unwrap();
+        scene.advance(0.0);
+        let mapper = Mapper {
+            origin: [0.0, 0.0],
+            size: [100.0, 100.0],
+            view: [0.0, 0.0, 10.0, 10.0],
+        };
+        let mut view = ViewState::default();
+        let param_at = crate::keyed::values(&m, &view);
+        // Inside both mesh M and warp W -> All returns [Mesh(M), Warp(W)] so clicks cycle both.
+        let center = mapper.to_screen([3.0, 3.0]);
+        let hits = select_candidates(&m, &scene, &view, &mapper, center, 1.0, &param_at);
+        assert_eq!(
+            hits,
+            vec![Selection::Mesh("M".into()), Selection::Warp("W".into())]
+        );
+        // On warp border -> direct border hit picks Warp(W) first.
+        let border = mapper.to_screen([0.0, 5.0]);
+        let hits = select_candidates(&m, &scene, &view, &mapper, border, 1.0, &param_at);
+        assert_eq!(hits, vec![Selection::Warp("W".into())]);
+        // Filter = Deformer -> skips mesh even at center.
+        view.select_filter = SelectFilter::Deformer;
+        let hits = select_candidates(&m, &scene, &view, &mapper, center, 1.0, &param_at);
+        assert_eq!(hits, vec![Selection::Warp("W".into())]);
+        // Locking W hides it from picking.
+        view.toggle_lock(Selection::Warp("W".into()));
+        let hits = select_candidates(&m, &scene, &view, &mapper, center, 1.0, &param_at);
+        assert!(hits.is_empty());
+        // synthetic_row builds rows for Warp even without Parts panel visibility.
+        assert!(synthetic_row(&m, &Selection::Warp("W".into())).is_some());
+        assert!(synthetic_row(&m, &Selection::Mesh("M".into())).is_some());
     }
 }

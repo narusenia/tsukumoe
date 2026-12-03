@@ -35,9 +35,59 @@ fn area(id: &'static str, pos: egui::Pos2, pivot: Align2) -> Area {
         .order(Order::Foreground)
 }
 
-/// Memory key for the width of the tool bar, so the flyout can sit beside it.
+/// Memory key for the width of the tool bar, so the flyout and context bar can sit beside it.
 fn tools_width_id() -> Id {
     Id::unique("tsukumoe-viewport-tools-width")
+}
+
+/// Memory key for the height of the top context bar on the current frame.
+fn context_bar_height_id() -> Id {
+    Id::unique("tsukumoe-viewport-context-bar-height")
+}
+
+/// Memory key for the pass number when the top context bar was drawn.
+fn context_bar_pass_id() -> Id {
+    Id::unique("tsukumoe-viewport-context-bar-pass")
+}
+
+/// A compact horizontal bar beside the tool bar at the top of the viewport for
+/// active-tool options (select filter, deformer grid, bone mode/targets, etc.).
+pub fn context_bar(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
+    let bar = ctx
+        .data(|d| d.get_temp::<f32>(tools_width_id()))
+        .unwrap_or(32.0);
+    let left = rect.left() + 2.0 * MARGIN + bar;
+    let max_w = (rect.right() - left - 180.0).max(160.0);
+    let resp = area(
+        "tsukumoe-viewport-context-bar",
+        egui::pos2(left, rect.top() + MARGIN),
+        Align2::LEFT_TOP,
+    )
+    .show(ctx, |ui| {
+        ui.set_max_width(max_w);
+        boxed(ui, |ui| {
+            ui.horizontal_wrapped(add);
+        });
+    });
+    let h = resp.response.rect.height();
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(context_bar_height_id(), h);
+        d.insert_temp(context_bar_pass_id(), pass);
+    });
+}
+
+/// Height occupied by the top context bar if it was drawn this pass (plus gap).
+pub fn context_bar_offset(ctx: &egui::Context) -> f32 {
+    let pass = ctx.cumulative_pass_nr();
+    let active = ctx.data(|d| d.get_temp::<u64>(context_bar_pass_id())) == Some(pass);
+    if active {
+        ctx.data(|d| d.get_temp::<f32>(context_bar_height_id()))
+            .unwrap_or(0.0)
+            + MARGIN
+    } else {
+        0.0
+    }
 }
 
 /// A boxed list of tools at the top left; the caller draws the buttons.
@@ -52,14 +102,15 @@ pub fn tools(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
     ctx.data_mut(|d| d.insert_temp(tools_width_id(), width));
 }
 
-/// The flyout of the active tool, right of the tool bar: boxes stacked down
-/// from the top, left-aligned, constrained inside `rect` with vertical scroll
-/// only when the content exceeds the viewport height.
+/// The flyout of the active tool, right of the tool bar (and below any top
+/// context bar): boxes stacked down from the top, left-aligned, constrained
+/// inside `rect` with vertical scroll only when the content exceeds the viewport height.
 pub fn flyout(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
     let bar = ctx
         .data(|d| d.get_temp::<f32>(tools_width_id()))
         .unwrap_or(32.0);
-    let max_h = (rect.height() - 2.0 * MARGIN).max(80.0);
+    let top_offset = context_bar_offset(ctx);
+    let max_h = (rect.height() - 2.0 * MARGIN - top_offset).max(80.0);
     // Remember the last measured natural content height so the Area only wraps
     // in a ScrollArea when the flyout would actually overflow `max_h` (a plain
     // ScrollArea inside an Area shrinks to `min_scrolled_height` = 64pt).
@@ -68,7 +119,7 @@ pub fn flyout(ctx: &egui::Context, rect: Rect, add: impl FnOnce(&mut Ui)) {
     let needs_scroll = last_h > max_h;
     let resp = area(
         "tsukumoe-viewport-flyout",
-        rect.left_top() + vec2(2.0 * MARGIN + bar, MARGIN),
+        rect.left_top() + vec2(2.0 * MARGIN + bar, MARGIN + top_offset),
         Align2::LEFT_TOP,
     )
     .show(ctx, |ui| {

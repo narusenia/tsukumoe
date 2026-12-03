@@ -17,34 +17,51 @@ use crate::mesh_tool::Mapper;
 use crate::scene::Scene;
 use crate::view::{Selection, ViewState};
 
-/// Whether the box is drawn with this tool: the mesh tool has its own vertex
-/// and edge overlay.
+/// Whether the box is drawn with this tool: the mesh and deformer tools draw
+/// their own vertex / grid overlays.
 pub fn shown_with(tool: Tool) -> bool {
-    tool != Tool::Mesh
+    !matches!(tool, Tool::Mesh | Tool::Deformer)
 }
 
 /// `[x0, y0, x1, y1]` around what is selected, as drawn now: the vertices of
 /// the selected meshes (all of them, with several), of the meshes under a
 /// part, or of those hanging from a deformer; for a warp deformer, its grid
-/// as well. Meshes that are not drawn are left out.
+/// as well; for a rotation deformer, its origin too. Meshes that are not drawn are left out.
 pub fn selection_bounds(scene: &Scene, model: &Model, view: &ViewState) -> Option<[f32; 4]> {
     let names = view.meshes_of(model);
     let mut b = scene.drawn_bounds(names.iter().map(String::as_str));
-    // The grid as the picture shows it at the sliders, not at the defaults.
+    // The grid / origin as the picture shows it at the sliders, not at the defaults.
     let at = crate::keyed::values(model, view);
-    if let Some(Selection::Warp(name)) = view.selection()
-        && let Some(shape) = crate::deformer_tool::Shape::of_at(model, name, 0.0, &at)
-    {
-        for p in shape.world_points() {
-            b = Some(b.map_or([p[0], p[1], p[0], p[1]], |b| {
-                [
-                    b[0].min(p[0]),
-                    b[1].min(p[1]),
-                    b[2].max(p[0]),
-                    b[3].max(p[1]),
-                ]
-            }));
+    match view.selection() {
+        Some(Selection::Warp(name)) => {
+            if let Some(shape) = crate::deformer_tool::Shape::of_at(model, name, 0.0, &at) {
+                for p in shape.world_points() {
+                    b = Some(b.map_or([p[0], p[1], p[0], p[1]], |b| {
+                        [
+                            b[0].min(p[0]),
+                            b[1].min(p[1]),
+                            b[2].max(p[0]),
+                            b[3].max(p[1]),
+                        ]
+                    }));
+                }
+            }
         }
+        Some(Selection::Rotation(name)) => {
+            if let Some(shape) = crate::deformer_tool::Shape::of_at(model, name, 0.0, &at)
+                && let Some((_, p)) = shape.handles().first()
+            {
+                b = Some(b.map_or([p[0], p[1], p[0], p[1]], |b| {
+                    [
+                        b[0].min(p[0]),
+                        b[1].min(p[1]),
+                        b[2].max(p[0]),
+                        b[3].max(p[1]),
+                    ]
+                }));
+            }
+        }
+        _ => {}
     }
     b
 }
@@ -674,7 +691,8 @@ mod tests {
     #[test]
     fn the_box_is_not_drawn_with_the_mesh_tool() {
         assert!(!shown_with(Tool::Mesh));
-        assert!(shown_with(Tool::Select) && shown_with(Tool::Deformer));
+        assert!(!shown_with(Tool::Deformer));
+        assert!(shown_with(Tool::Select));
     }
 
     #[test]

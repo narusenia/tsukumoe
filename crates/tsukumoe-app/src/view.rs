@@ -33,6 +33,16 @@ pub enum Selection {
     Bone(String),
 }
 
+/// Which element kinds the Select tool can pick in the viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectFilter {
+    #[default]
+    All,
+    Mesh,
+    Deformer,
+    Bone,
+}
+
 /// A zoom and a shift of the view that fits the model. `center` is the offset
 /// of the view's center from the fitted center, in fractions of the fitted size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,6 +151,8 @@ pub struct ViewState {
     pub parts: TreeView,
     pub deformers: TreeView,
     pub tool: Tool,
+    /// Element filter active in the Select tool's top context bar. Not saved.
+    pub select_filter: SelectFilter,
     pub camera: Camera,
     /// Current parameter values by name; absent means the default.
     params: BTreeMap<String, f32>,

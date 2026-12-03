@@ -378,6 +378,104 @@ pub fn pick_deformer_at(
     pick_deformer_at_with_radius(model, m, at, radius_world, PICK_RADIUS, values)
 }
 
+fn dist_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    if len2 <= 1e-12 {
+        return (p[0] - a[0]).hypot(p[1] - a[1]);
+    }
+    let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0);
+    let q = [a[0] + ab[0] * t, a[1] + ab[1] * t];
+    (p[0] - q[0]).hypot(p[1] - q[1])
+}
+
+/// All deformers hit at `at` (screen points), filtered by `allow`, tagged with
+/// whether the hit was a direct handle/border hit (`true`) vs interior area hit (`false`).
+/// Order: rotation handles/arms (nearest first), warp grid borders (nearest first),
+/// then warp interiors (smallest area first).
+pub fn pick_deformers_all_at(
+    model: &Model,
+    m: &Mapper,
+    at: [f32; 2],
+    radius_world: f32,
+    pick_radius: f32,
+    values: &dyn Fn(ParameterId) -> f32,
+    allow: &dyn Fn(&crate::view::Selection) -> bool,
+) -> Vec<(crate::view::Selection, bool)> {
+    use crate::view::Selection;
+    let world = m.to_model(at);
+    let mut rotations: Vec<(Selection, f32)> = model
+        .rotations()
+        .iter()
+        .filter_map(|(_, name, _)| {
+            let sel = Selection::Rotation(name.to_owned());
+            if !allow(&sel) {
+                return None;
+            }
+            let shape = Shape::of_at(model, name, radius_world, values)?;
+            let handles = shape.handles();
+            let o = m.to_screen(handles.first()?.1);
+            let mut best = (o[0] - at[0]).hypot(o[1] - at[1]);
+            for &(_, hp) in handles.iter().skip(1) {
+                let s = m.to_screen(hp);
+                best = best.min((s[0] - at[0]).hypot(s[1] - at[1]));
+                best = best.min(dist_to_segment(at, o, s));
+            }
+            (best <= pick_radius).then_some((sel, best))
+        })
+        .collect();
+    rotations.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let border_radius = (pick_radius * 0.85).max(5.0);
+    let mut border_warps: Vec<(Selection, f32)> = Vec::new();
+    let mut interior_warps: Vec<(Selection, f32)> = Vec::new();
+    for (_, name, w) in model.warps().iter() {
+        let sel = Selection::Warp(name.to_owned());
+        if !allow(&sel) {
+            continue;
+        }
+        let Some(shape) = Shape::of_at(model, name, radius_world, values) else {
+            continue;
+        };
+        let g = shape.world_points();
+        let (rows, cols) = (w.rows as usize, w.columns as usize);
+        if g.len() < (rows + 1) * (cols + 1) {
+            continue;
+        }
+        let mut ring = Vec::new();
+        ring.extend((0..=cols).map(|c| g[c]));
+        ring.extend((1..=rows).map(|r| g[r * (cols + 1) + cols]));
+        ring.extend((0..cols).rev().map(|c| g[rows * (cols + 1) + c]));
+        ring.extend((1..rows).rev().map(|r| g[r * (cols + 1)]));
+        let screen_ring: Vec<[f32; 2]> = ring.iter().map(|&p| m.to_screen(p)).collect();
+        let mut edge_dist = f32::INFINITY;
+        for i in 0..screen_ring.len() {
+            let a = screen_ring[i];
+            let b = screen_ring[(i + 1) % screen_ring.len()];
+            edge_dist = edge_dist.min(dist_to_segment(at, a, b));
+        }
+        if edge_dist <= border_radius {
+            border_warps.push((sel, edge_dist));
+        } else if inside(&ring, world) {
+            interior_warps.push((sel, polygon_area(&ring)));
+        }
+    }
+    border_warps.sort_by(|a, b| a.1.total_cmp(&b.1));
+    interior_warps.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let mut out = Vec::new();
+    for (sel, _) in rotations {
+        out.push((sel, true));
+    }
+    for (sel, _) in border_warps {
+        out.push((sel, true));
+    }
+    for (sel, _) in interior_warps {
+        out.push((sel, false));
+    }
+    out
+}
+
 /// [`pick_deformer_at`] with an explicit screen pick radius.
 pub fn pick_deformer_at_with_radius(
     model: &Model,
@@ -387,38 +485,13 @@ pub fn pick_deformer_at_with_radius(
     pick_radius: f32,
     values: &dyn Fn(ParameterId) -> f32,
 ) -> Option<String> {
-    let world = m.to_model(at);
-    let origin = model
-        .rotations()
-        .iter()
-        .filter_map(|(_, name, _)| {
-            let shape = Shape::of_at(model, name, radius_world, values)?;
-            let (_, o) = shape.handles().into_iter().next()?;
-            let s = m.to_screen(o);
-            let d = (s[0] - at[0]).hypot(s[1] - at[1]);
-            (d <= pick_radius).then(|| (name.to_owned(), d))
+    pick_deformers_all_at(model, m, at, radius_world, pick_radius, values, &|_| true)
+        .into_iter()
+        .next()
+        .map(|(sel, _)| match sel {
+            crate::view::Selection::Warp(n) | crate::view::Selection::Rotation(n) => n,
+            _ => unreachable!(),
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((name, _)) = origin {
-        return Some(name);
-    }
-    model
-        .warps()
-        .iter()
-        .filter_map(|(_, name, w)| {
-            let shape = Shape::of_at(model, name, radius_world, values)?;
-            let g = shape.world_points();
-            let (rows, cols) = (w.rows as usize, w.columns as usize);
-            // The outline of the grid, walked around.
-            let mut ring = Vec::new();
-            ring.extend((0..=cols).map(|c| g[c]));
-            ring.extend((1..=rows).map(|r| g[r * (cols + 1) + cols]));
-            ring.extend((0..cols).rev().map(|c| g[rows * (cols + 1) + c]));
-            ring.extend((1..rows).rev().map(|r| g[r * (cols + 1)]));
-            inside(&ring, world).then(|| (name.to_owned(), polygon_area(&ring)))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(n, _)| n)
 }
 
 impl DeformerTool {
@@ -432,7 +505,9 @@ impl DeformerTool {
             *self = Self {
                 deformer: name.map(str::to_owned),
                 grid: self.grid,
+                grid_auto: self.grid_auto,
                 proportional: self.proportional,
+                tuning: self.tuning,
                 ..Self::default()
             };
         }
