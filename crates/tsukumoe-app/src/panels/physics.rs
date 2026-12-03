@@ -14,8 +14,8 @@ use tsukumoe_core::model::Model;
 use tsukumoe_core::physics::{ChainJoint, Channel, Particle, PendulumGroup, PhysicsChain, Range};
 use tsukumoe_core::playback::{CurveTarget, Segment};
 use tsukumoe_ui::{
-    Icon, Variant, button, checkbox, form_row, hint, icon_button, number_edit, section_header,
-    slider, tr,
+    Arg, Icon, Variant, button, checkbox, form_row, hint, icon_button, number_edit, section_header,
+    slider, tr, tr_args,
 };
 
 use crate::physics_preset::{self as preset, HEAD_INPUTS, Preset, feel_of};
@@ -49,6 +49,7 @@ struct Test {
 
 pub enum Out {
     Command(Command, String),
+    Error(String),
 }
 
 /// A name for a new group that no group of the kind has.
@@ -198,6 +199,10 @@ fn io_tables(
                 .map(|(_, n, _)| n.to_owned())
         });
     let mut changed = false;
+    let muted = tsukumoe_ui::Theme::get(&ctx).colors.text_muted;
+    let tag = |ui: &mut Ui, text: String| {
+        ui.label(egui::RichText::new(text).small().color(muted));
+    };
     section_header(ui, &t("physics-inputs"));
     let mut remove = None;
     for (i, input) in inputs.iter_mut().enumerate() {
@@ -205,6 +210,7 @@ fn io_tables(
             ui.horizontal_wrapped(|ui| {
                 changed |= param_combo(ui, model, &mut input.parameter, &t("physics-parameter"));
                 changed |= channel_combo(ui, &ctx, &mut input.channel);
+                tag(ui, t("physics-weight"));
                 changed |= field(ui, &mut input.weight, 0.0..=1000.0, &t("physics-weight"));
                 changed |= checkbox(ui, &mut input.reflect, &t("physics-reflect")).changed();
                 if icon_button(ui, Icon::Trash, &t("physics-row-delete"), Variant::Ghost).clicked()
@@ -238,6 +244,7 @@ fn io_tables(
             ui.horizontal_wrapped(|ui| {
                 changed |= param_combo(ui, model, &mut output.parameter, &t("physics-parameter"));
                 changed |= channel_combo(ui, &ctx, &mut output.channel);
+                tag(ui, t("physics-particle"));
                 egui::ComboBox::from_id_salt("particle")
                     .selected_text(output.particle.to_string())
                     .width(48.0)
@@ -255,7 +262,9 @@ fn io_tables(
                     })
                     .response
                     .accessible_name(t("physics-particle"));
+                tag(ui, t("physics-scale"));
                 changed |= field(ui, &mut output.scale, -1000.0..=1000.0, &t("physics-scale"));
+                tag(ui, t("physics-weight"));
                 changed |= field(ui, &mut output.weight, 0.0..=1000.0, &t("physics-weight"));
                 changed |= checkbox(ui, &mut output.reflect, &t("physics-reflect")).changed();
                 if icon_button(ui, Icon::Trash, &t("physics-row-delete"), Variant::Ghost).clicked()
@@ -372,6 +381,7 @@ fn pendulum(
     let mut any_changed = false;
     let mut any_active = false;
     let mut any_stopped = false;
+    let theme = tsukumoe_ui::Theme::get(&ctx);
     for (value, key) in [
         (&mut feel.sway, "physics-sway"),
         (&mut feel.stickiness, "physics-stickiness"),
@@ -379,14 +389,19 @@ fn pendulum(
     ] {
         form_row(ui, &t(key), |ui| {
             ui.horizontal(|ui| {
-                let r = slider(ui, value, 0.0..=1.0, &t(key));
+                let r = ui
+                    .allocate_ui(
+                        egui::vec2((ui.available_width() - 46.0).max(40.0), theme.metrics.control),
+                        |ui| slider(ui, value, 0.0..=1.0, &t(key)),
+                    )
+                    .inner;
                 any_changed |= r.changed();
                 any_active |= r.dragged() || r.has_focus();
                 any_stopped |= done(&r);
                 ui.label(
                     egui::RichText::new(format!("{:.0}%", *value * 100.0))
                         .monospace()
-                        .color(tsukumoe_ui::Theme::get(&ctx).colors.text_muted),
+                        .color(theme.colors.text_muted),
                 );
             });
         });
@@ -438,22 +453,32 @@ fn pendulum(
         changed |= range_row(ui, &ctx, &t("physics-position-range"), &mut position);
         changed |= range_row(ui, &ctx, &t("physics-angle-range"), &mut angle);
         section_header(ui, &t("physics-particles"));
+        let muted = theme.colors.text_muted;
+        let tag = |ui: &mut Ui, text: String| {
+            ui.label(egui::RichText::new(text).small().color(muted));
+        };
         let mut remove = None;
         let count = particles.len();
         for (i, p) in particles.iter_mut().enumerate() {
             ui.push_id(("particle", i), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(i.to_string());
+                    ui.label(format!("#{i}"));
+                    tag(ui, t("physics-x"));
                     changed |= field(ui, &mut p.position[0], -1.0e6..=1.0e6, &t("physics-x"));
+                    tag(ui, t("physics-y"));
                     changed |= field(ui, &mut p.position[1], -1.0e6..=1.0e6, &t("physics-y"));
+                    tag(ui, t("physics-mobility"));
                     changed |= field(ui, &mut p.mobility, 0.0..=1.0, &t("physics-mobility"));
+                    tag(ui, t("physics-delay"));
                     changed |= field(ui, &mut p.delay, 0.0..=10.0, &t("physics-delay"));
+                    tag(ui, t("physics-acceleration"));
                     changed |= field(
                         ui,
                         &mut p.acceleration,
                         0.0..=100.0,
                         &t("physics-acceleration"),
                     );
+                    tag(ui, t("physics-radius"));
                     changed |= field(ui, &mut p.radius, 0.0..=1000.0, &t("physics-radius"));
                     ui.add_enabled_ui(count > 1, |ui| {
                         if icon_button(ui, Icon::Trash, &t("physics-row-delete"), Variant::Ghost)
@@ -479,7 +504,7 @@ fn pendulum(
                 radius: 10.0,
             });
             particles.push(Particle {
-                position: [last.position[0], last.position[1] + last.radius.max(1.0)],
+                position: [last.position[0], last.position[1] - last.radius.max(1.0)],
                 ..last
             });
             changed = true;
@@ -516,14 +541,21 @@ fn chain(ui: &mut Ui, model: &Model, c: &PhysicsChain, focus: Option<&str>) -> O
     }
     changed |= io_tables(ui, model, &mut inputs, &mut outputs, joints.len(), focus);
     section_header(ui, &t("physics-joints"));
+    let muted = tsukumoe_ui::Theme::get(&ctx).colors.text_muted;
+    let tag = |ui: &mut Ui, text: String| {
+        ui.label(egui::RichText::new(text).small().color(muted));
+    };
     let mut remove = None;
     let count = joints.len();
     for (i, j) in joints.iter_mut().enumerate() {
         ui.push_id(("joint", i), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(i.to_string());
+                ui.label(format!("#{i}"));
+                tag(ui, t("physics-length"));
                 changed |= field(ui, &mut j.length, 0.0..=1.0e4, &t("physics-length"));
+                tag(ui, t("physics-stiffness"));
                 changed |= field(ui, &mut j.stiffness, 0.0..=1.0, &t("physics-stiffness"));
+                tag(ui, t("physics-damping"));
                 changed |= field(ui, &mut j.damping, 0.0..=1.0, &t("physics-damping"));
                 ui.add_enabled_ui(count > 1, |ui| {
                     if icon_button(ui, Icon::Trash, &t("physics-row-delete"), Variant::Ghost)
@@ -783,7 +815,6 @@ fn test_row(
                     },
                 };
                 outs.push(Out::Command(command, format!("physics_rename: {name}")));
-                view.physics.selected = Some((kind, trimmed.to_owned()));
             }
         }
         let motion_target = view
@@ -793,11 +824,21 @@ fn test_row(
             .filter(|m| model.motions().find(m).is_some())
             .or_else(|| model.motions().iter().next().map(|(_, m, _)| m.to_owned()));
         ui.add_enabled_ui(motion_target.is_some(), |ui| {
-            if button(ui, &t("physics-bake"), Variant::Secondary).clicked()
+            let mut r = button(ui, &t("physics-bake"), Variant::Secondary);
+            if let Some(motion) = &motion_target {
+                r = r.on_hover_text(tr_args(
+                    &ctx,
+                    "physics-bake-target",
+                    &[("name", Arg::from(motion.as_str()))],
+                ));
+            }
+            if r.clicked()
                 && let Some(motion) = &motion_target
-                && let Ok(cmd) = bake_to_motion(model, motion)
             {
-                outs.push(Out::Command(cmd, format!("physics_bake: {motion}")));
+                match bake_to_motion(model, motion) {
+                    Ok(cmd) => outs.push(Out::Command(cmd, format!("physics_bake: {motion}"))),
+                    Err(err) => outs.push(Out::Error(err)),
+                }
             }
         });
     });
@@ -810,8 +851,18 @@ fn test_row(
                 .find(n)
                 .and_then(|id| model.parameters().get(id))
             {
-                let swing = (p.max - p.default).min(p.default - p.min).max(0.0) * 0.8;
-                let value = p.default + swing * (time * 2.4 + i as f32 * 1.3).sin();
+                let up = (p.max - p.default).max(0.0);
+                let down = (p.default - p.min).max(0.0);
+                let phase = (time * 2.4 + i as f32 * 1.3).sin();
+                let value = if up > 1e-6 && down > 1e-6 {
+                    p.default + up.min(down) * 0.8 * phase
+                } else if up > 1e-6 {
+                    p.default + up * 0.8 * (0.5 + 0.5 * phase)
+                } else if down > 1e-6 {
+                    p.default - down * 0.8 * (0.5 + 0.5 * phase)
+                } else {
+                    p.default
+                };
                 view.set_param(n, p, value);
             }
         }
@@ -848,7 +899,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         view.physics.feel_draft = None;
     }
     let st = &mut view.physics;
-    let deleted = ui.horizontal_wrapped(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let shown = st
             .selected
             .as_ref()
@@ -889,7 +940,6 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
             ));
             st.selected = Some((Kind::Chain, name));
         }
-        let mut deleted = false;
         if let Some((kind, name)) = st.selected.clone()
             && icon_button(ui, Icon::Trash, &t("physics-delete"), Variant::Ghost).clicked()
         {
@@ -898,15 +948,8 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
                 Kind::Chain => Command::RemovePhysicsChain { name: name.clone() },
             };
             outs.push(Out::Command(command, format!("physics_remove: {name}")));
-            st.selected = None;
-            st.feel_draft = None;
-            deleted = true;
         }
-        deleted
     });
-    if deleted.inner {
-        stop_test(model, view);
-    }
     let Some((kind, name)) = view.physics.selected.clone() else {
         hint(ui, t("physics-empty"));
         return outs;
@@ -1055,7 +1098,10 @@ mod tests {
             .state()
             .outs
             .iter()
-            .map(|Out::Command(c, _)| c.clone())
+            .filter_map(|o| match o {
+                Out::Command(c, _) => Some(c.clone()),
+                Out::Error(_) => None,
+            })
             .next()
             .unwrap();
         h.state_mut().model.apply(c).unwrap();

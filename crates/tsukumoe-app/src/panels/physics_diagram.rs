@@ -108,6 +108,13 @@ pub fn show(ui: &mut Ui, particles: &[Particle], work: &mut Option<Work>) -> Opt
             theme.colors.text
         };
         painter.add(Shape::circle_filled(*p, DOT, fill));
+        painter.text(
+            *p + vec2(DOT + 3.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            i.to_string(),
+            egui::FontId::monospace(10.0),
+            theme.colors.text_muted,
+        );
     }
     if dragging.is_none() && hover.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);

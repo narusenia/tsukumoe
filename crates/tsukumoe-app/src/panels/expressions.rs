@@ -283,16 +283,13 @@ fn toolbar(ui: &mut Ui, model: &Model, view: &mut ViewState, st: &mut State, out
                         },
                         format!("expression_rename: {name}"),
                     ));
-                    st.name = Some(trimmed.to_owned());
                 }
             }
             if icon_button(ui, Icon::Trash, &t("expressions-delete"), Variant::Ghost).clicked() {
-                st.stop(model, view);
                 outs.push(Out::Command(
                     Command::RemoveExpression { name: name.clone() },
                     format!("expression_remove: {name}"),
                 ));
-                st.name = None;
             }
         }
     });
@@ -332,7 +329,7 @@ fn items(ui: &mut Ui, model: &Model, name: &str, expression: &Expression, outs: 
             continue;
         };
         ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(param);
                 let mut blend = item.blend;
                 egui::ComboBox::from_id_salt("blend")
@@ -400,30 +397,42 @@ fn actions(
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
     ui.horizontal_wrapped(|ui| {
-        let focus = view
-            .param_focus
-            .clone()
-            .filter(|f| model.parameters().find(f).is_some());
-        let has = |f: &str| {
-            model
-                .parameters()
-                .find(f)
-                .is_some_and(|id| expression.parameters.iter().any(|p| p.parameter == id))
-        };
-        ui.add_enabled_ui(focus.as_deref().is_some_and(|f| !has(f)), |ui| {
-            if button(ui, &t("expressions-add-item"), Variant::Secondary).clicked()
-                && let Some(f) = &focus
-            {
-                outs.push(Out::Command(
-                    Command::SetExpressionParameter {
-                        expression: name.to_owned(),
-                        parameter: f.clone(),
-                        blend: ExpressionBlend::Add,
-                        value: 0.0,
-                    },
-                    format!("expression_item: {f}"),
-                ));
-            }
+        let mut available: Vec<String> = model
+            .parameters()
+            .iter()
+            .filter(|(id, _, _)| !expression.parameters.iter().any(|p| p.parameter == *id))
+            .map(|(_, n, _)| n.to_owned())
+            .collect();
+        if let Some(focus) = view.param_focus.as_deref()
+            && let Some(pos) = available.iter().position(|n| n == focus)
+        {
+            let first = available.remove(pos);
+            available.insert(0, first);
+        }
+        let add_btn = ui
+            .add_enabled_ui(!available.is_empty(), |ui| {
+                button(ui, &t("expressions-add-item"), Variant::Secondary)
+            })
+            .inner;
+        egui::Popup::from_toggle_button_response(&add_btn).show(|ui| {
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for param in &available {
+                        if tsukumoe_ui::menu_item(ui, param, None).clicked() {
+                            outs.push(Out::Command(
+                                Command::SetExpressionParameter {
+                                    expression: name.to_owned(),
+                                    parameter: param.clone(),
+                                    blend: ExpressionBlend::Add,
+                                    value: 0.0,
+                                },
+                                format!("expression_item: {param}"),
+                            ));
+                            ui.close();
+                        }
+                    }
+                });
         });
         if button(ui, &t("expressions-capture"), Variant::Secondary).clicked() {
             let commands = capture(model, view, name);
@@ -478,6 +487,9 @@ fn actions(
                         if tsukumoe_ui::checkbox(ui, &mut on, other).changed() {
                             if on {
                                 st.overlays.push((other.clone(), 1.0));
+                                if !st.previewing() {
+                                    st.start(model, view, expression);
+                                }
                             } else if let Some(i) = existing {
                                 st.overlays.remove(i);
                             }

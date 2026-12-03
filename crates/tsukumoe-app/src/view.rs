@@ -527,7 +527,7 @@ impl ViewState {
     }
 
     pub fn reset_params(&mut self) {
-        self.params.clear();
+        self.params.retain(|k, _| self.locked_params.contains(k));
         self.touch();
     }
 

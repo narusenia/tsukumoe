@@ -20,7 +20,23 @@ use crate::view::ViewState;
 
 /// A drag snaps to a key diamond within this many points.
 const PAD_SNAP: f32 = 9.0;
-const PAD_INSET: f32 = 12.0;
+const PAD_INSET: f32 = 24.0;
+
+/// Formats a pad axis tick cleanly without redundant trailing decimals.
+fn format_tick(v: f32) -> String {
+    if (v - v.round()).abs() < 1e-3 {
+        let r = v.round();
+        // Avoid "-0".
+        if r == 0.0 {
+            "0".to_owned()
+        } else {
+            format!("{r:.0}")
+        }
+    } else {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
 
 pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let mut outs = Vec::new();
@@ -72,7 +88,9 @@ fn show_inner(
     );
     // The keys of the selected element.
     let value = view.param(name, p);
-    let keys = param_ops::primary(model, name, selection).map(|(_, k)| k);
+    let primary = param_ops::primary(model, name, selection);
+    let primary_element = primary.as_ref().map(|(e, _)| e.clone());
+    let keys = primary.map(|(_, k)| k);
     let range = p.max - p.min;
     let on_key = keys
         .as_deref()
@@ -137,7 +155,7 @@ fn show_inner(
             .collect::<Vec<_>>()
             .join("  ");
         hint(ui, format!("{}{}", if on { "\u{25c6} " } else { "" }, text));
-        if let Some(element) = param_ops::elements(selection).pop() {
+        if let Some(element) = primary_element.as_ref() {
             ui.horizontal(|ui| {
                 let mut set_keys = |list: Vec<f32>| {
                     outs.push(Out::Op((
@@ -160,7 +178,7 @@ fn show_inner(
                 }
             });
             // Direct comma-separated key list editor (detaches from shared bindings if changed).
-            let elem_tag = match &element {
+            let elem_tag = match element {
                 ElementRef::Mesh { name } => ("m", name.as_str()),
                 ElementRef::Deformer { name } => ("d", name.as_str()),
                 ElementRef::Glue { name } => ("g", name.as_str()),
@@ -182,35 +200,38 @@ fn show_inner(
             if r.lost_focus() {
                 ui.data_mut(|d| d.remove::<String>(draft_id));
                 let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let parsed: Option<Vec<f32>> = (!escaped)
-                    .then(|| {
-                        draft
-                            .split([',', ' '])
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|s| s.parse::<f32>().ok())
-                            .collect()
-                    })
-                    .flatten();
-                if let Some(parsed) = parsed
-                    && !parsed.is_empty()
-                    && parsed
-                        .iter()
-                        .all(|v| v.is_finite() && *v >= p.min && *v <= p.max)
-                {
-                    outs.push(Out::Op((
-                        Command::SetParameterKeys {
-                            parameter: name.to_owned(),
-                            element: element.clone(),
-                            keys: parsed,
-                        },
-                        format!("set_parameter_keys: {name}"),
-                    )));
+                let trimmed = draft.trim();
+                if !escaped && trimmed != formatted {
+                    let parsed: Option<Vec<f32>> = trimmed
+                        .split([',', ' '])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.parse::<f32>().ok())
+                        .collect();
+                    if let Some(mut parsed) = parsed
+                        && !parsed.is_empty()
+                        && parsed
+                            .iter()
+                            .all(|v| v.is_finite() && *v >= p.min && *v <= p.max)
+                    {
+                        parsed.sort_by(f32::total_cmp);
+                        parsed.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+                        outs.push(Out::Op((
+                            Command::SetParameterKeys {
+                                parameter: name.to_owned(),
+                                element: element.clone(),
+                                keys: parsed,
+                            },
+                            format!("set_parameter_keys: {name}"),
+                        )));
+                    } else {
+                        outs.push(Out::Error("keys-direct-invalid"));
+                    }
                 }
             }
         }
     }
-    if let Some(element) = param_ops::elements(selection).pop()
+    if let Some(element) = primary_element.or_else(|| param_ops::elements(selection).pop())
         && let Some(binding) = param_ops::binding_of(model, &element)
     {
         // With several axes: the pad (which also names the combination).
@@ -401,9 +422,9 @@ fn pad_section(
         let x = to_screen(vc, rmin).x;
         painter.line_segment([pos2(x, inner.top()), pos2(x, inner.bottom())], grid_stroke);
         painter.text(
-            pos2(x, rect.bottom() - 1.0),
+            pos2(x, rect.bottom() - 2.0),
             egui::Align2::CENTER_BOTTOM,
-            format!("{vc:.0}"),
+            format_tick(vc),
             tick_font.clone(),
             theme.colors.text_muted,
         );
@@ -412,9 +433,9 @@ fn pad_section(
         let y = to_screen(cmin, vr).y;
         painter.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], grid_stroke);
         painter.text(
-            pos2(rect.left() + 2.0, y),
+            pos2(rect.left() + 3.0, y),
             egui::Align2::LEFT_CENTER,
-            format!("{vr:.0}"),
+            format_tick(vr),
             tick_font.clone(),
             theme.colors.text_muted,
         );
@@ -502,7 +523,15 @@ fn paste_at(model: &Model, view: &ViewState, element: &ElementRef, key: &[usize]
         return Out::Error("mirror-err-no-source");
     };
     let center = mirror::center(model, &view.mirror_center);
-    match mirror::mirror_copy(model, source, from, element, key, center) {
+    match mirror::mirror_copy_with_tolerance(
+        model,
+        source,
+        from,
+        element,
+        key,
+        center,
+        view.tuning.mirror_tolerance,
+    ) {
         Ok(op) => Out::Op(op),
         Err(e) => Out::Error(e.key()),
     }

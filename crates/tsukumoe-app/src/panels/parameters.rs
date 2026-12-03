@@ -111,19 +111,30 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         }
     });
     text_input(ui, &mut view.param_filter, &name, &name);
-    let shown = names(model, &view.param_filter);
+    let mut shown = names(model, &view.param_filter);
+    let links: Vec<(String, String)> = view
+        .param_links
+        .iter()
+        .filter(|(a, b)| {
+            model.parameters().find(a).is_some() && model.parameters().find(b).is_some()
+        })
+        .cloned()
+        .collect();
+    // If a filter matches the second parameter of a linked pair, keep the pair
+    // visible by including the first parameter (which renders the 2D pad).
+    if !view.param_filter.trim().is_empty() {
+        for (a, b) in &links {
+            if let Some(pos) = shown.iter().position(|n| n == b)
+                && !shown.contains(a)
+            {
+                shown.insert(pos, a.clone());
+            }
+        }
+    }
     let shift = ui.input(|i| i.modifiers.shift);
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            let links: Vec<&(String, String)> = view
-                .param_links
-                .iter()
-                .filter(|(a, b)| {
-                    model.parameters().find(a).is_some() && model.parameters().find(b).is_some()
-                })
-                .collect();
-            let links: Vec<(String, String)> = links.into_iter().cloned().collect();
             let ctx = &ctx;
             let draw = |ui: &mut Ui, view: &mut ViewState, outs: &mut Vec<Out>, name: &str| {
                 if links.iter().any(|(_, b)| b == name) {
@@ -696,7 +707,7 @@ fn name_label(
                 Icon::RotateCcw,
                 &tr(&ctx, "param-reset"),
                 None,
-                !at_default,
+                !at_default && !locked,
             )
             .clicked()
             {
@@ -875,6 +886,7 @@ fn link_row(
     let keys_a = param_ops::primary(model, a, selection).map(|(_, k)| k);
     let keys_b = param_ops::primary(model, b, selection).map(|(_, k)| k);
     let (mut va, mut vb) = (view.param(a, pa), view.param(b, pb));
+    let (locked_a, locked_b) = (view.is_param_locked(a), view.is_param_locked(b));
     let mut changed = false;
     let shift = ui.input(|i| i.modifiers.shift);
     // The names column covers the grip too, so the pad lines up with the sliders.
@@ -939,16 +951,21 @@ fn link_row(
                 .collect();
             let snap_id = response.id.with("pad-snapped");
             let was_snapped = ui.data(|d| d.get_temp::<(f32, f32)>(snap_id));
-            if (response.clicked() || response.dragged())
+            if (!locked_a || !locked_b)
+                && (response.clicked() || response.dragged())
                 && let Some(pointer) = response.interact_pointer_pos()
             {
                 let before = (va, vb);
-                va = pa.min
-                    + ((pointer.x - inner.left()) / inner.width()).clamp(0.0, 1.0)
-                        * (pa.max - pa.min);
-                vb = pb.min
-                    + ((inner.bottom() - pointer.y) / inner.height()).clamp(0.0, 1.0)
-                        * (pb.max - pb.min);
+                if !locked_a {
+                    va = pa.min
+                        + ((pointer.x - inner.left()) / inner.width()).clamp(0.0, 1.0)
+                            * (pa.max - pa.min);
+                }
+                if !locked_b {
+                    vb = pb.min
+                        + ((inner.bottom() - pointer.y) / inner.height()).clamp(0.0, 1.0)
+                            * (pb.max - pb.min);
+                }
                 let mut snapped = None;
                 if !shift {
                     // Hysteresis: slightly larger hold radius once snapped so the
@@ -968,7 +985,12 @@ fn link_row(
                             .map(|&(_, x, y)| (x, y))
                     });
                     if let Some((x, y)) = picked {
-                        (va, vb) = (x, y);
+                        if !locked_a {
+                            va = x;
+                        }
+                        if !locked_b {
+                            vb = y;
+                        }
                         snapped = Some((x, y));
                     }
                 }
@@ -1012,7 +1034,7 @@ fn link_row(
             painter.circle_filled(now, 4.5, theme.colors.accent);
             ui.vertical(|ui| {
                 let speed = |p: &Parameter| (f64::from(p.max - p.min) / 200.0).max(1e-4);
-                for (i, (v, p, name)) in [(&mut va, pa, a), (&mut vb, pb, b)]
+                for (i, (v, p, name, locked)) in [(&mut va, pa, a, locked_a), (&mut vb, pb, b, locked_b)]
                     .into_iter()
                     .enumerate()
                 {
@@ -1023,23 +1045,37 @@ fn link_row(
                         Vec2::new(NUMBER_WIDTH, m.control),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            let nr = number_or(ui, v, p.min..=p.max, speed(p), name, Some(p.default));
-                            if nr.clicked() || nr.drag_started() || nr.gained_focus() || nr.changed() {
-                                view.param_focus = Some(name.to_owned());
-                            }
-                            changed |= nr.changed();
+                            ui.add_enabled_ui(!locked, |ui| {
+                                let nr =
+                                    number_or(ui, v, p.min..=p.max, speed(p), name, Some(p.default));
+                                if nr.clicked()
+                                    || nr.drag_started()
+                                    || nr.gained_focus()
+                                    || nr.changed()
+                                {
+                                    view.param_focus = Some(name.to_owned());
+                                }
+                                changed |= nr.changed();
+                            });
                         },
                     );
                 }
             });
-            // One button puts both back.
+            // One button puts unlocked axes back.
             ui.allocate_ui_with_layout(
                 Vec2::new(RESET_WIDTH, 3.0 * m.control + 2.0 * gap),
                 egui::Layout::top_down(egui::Align::Center),
                 |ui| {
                     ui.add_space(m.control + gap);
-                    if reset_button(ui, va == pa.default && vb == pb.default) {
-                        (va, vb) = (pa.default, pb.default);
+                    let reset_disabled =
+                        (locked_a || va == pa.default) && (locked_b || vb == pb.default);
+                    if reset_button(ui, reset_disabled) {
+                        if !locked_a {
+                            va = pa.default;
+                        }
+                        if !locked_b {
+                            vb = pb.default;
+                        }
                         changed = true;
                     }
                 },

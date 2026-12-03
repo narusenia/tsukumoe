@@ -321,6 +321,7 @@ enum PanelEvent {
     Select(Selection),
     HistoryMoved,
     ErrorKey(&'static str),
+    ErrorText(String),
 }
 
 impl Editor {
@@ -332,10 +333,31 @@ impl Editor {
                     label,
                     select_bone,
                 } => {
-                    if self.submit_panel_command(ctx, command, label)
-                        && let Some(new_name) = select_bone
-                    {
-                        self.view.select_only(Selection::Bone(new_name));
+                    let rename_expr = match &command {
+                        tsukumoe_core::command::Command::RenameExpression { new_name, .. } => {
+                            Some(new_name.clone())
+                        }
+                        _ => None,
+                    };
+                    let rename_physics = match &command {
+                        tsukumoe_core::command::Command::RenamePendulum { new_name, .. } => {
+                            Some((physics::Kind::Pendulum, new_name.clone()))
+                        }
+                        tsukumoe_core::command::Command::RenamePhysicsChain {
+                            new_name, ..
+                        } => Some((physics::Kind::Chain, new_name.clone())),
+                        _ => None,
+                    };
+                    if self.submit_panel_command(ctx, command, label) {
+                        if let Some(new_name) = select_bone {
+                            self.view.select_only(Selection::Bone(new_name));
+                        }
+                        if let Some(new_name) = rename_expr {
+                            self.view.expression.name = Some(new_name);
+                        }
+                        if let Some(sel) = rename_physics {
+                            self.view.physics.selected = Some(sel);
+                        }
                     }
                 }
                 PanelEvent::Live {
@@ -415,6 +437,9 @@ impl Editor {
                 PanelEvent::HistoryMoved => self.sanitize_after_model_change(),
                 PanelEvent::ErrorKey(key) => {
                     self.toasts.push(ctx, Tone::Error, tr(ctx, key));
+                }
+                PanelEvent::ErrorText(msg) => {
+                    self.toasts.push(ctx, Tone::Error, msg);
                 }
             }
         }
@@ -501,14 +526,17 @@ impl PanelHost for Panels<'_> {
                 }
             }
             "physics" => {
-                for physics::Out::Command(command, label) in
-                    physics::show(ui, doc.dispatcher.model(), &mut editor.view)
-                {
-                    events.push(PanelEvent::Command {
-                        command,
-                        label: Some(label),
-                        select_bone: None,
-                    });
+                for out in physics::show(ui, doc.dispatcher.model(), &mut editor.view) {
+                    match out {
+                        physics::Out::Command(command, label) => {
+                            events.push(PanelEvent::Command {
+                                command,
+                                label: Some(label),
+                                select_bone: None,
+                            });
+                        }
+                        physics::Out::Error(msg) => events.push(PanelEvent::ErrorText(msg)),
+                    }
                 }
             }
             "bones" => {

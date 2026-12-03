@@ -284,117 +284,204 @@ fn drivers_section(
 ) {
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
-    tsukumoe_ui::collapsible(
-        ui,
-        "model-settings-drivers",
-        &t("model-settings-drivers"),
-        false,
-        |ui| {
-            let params: Vec<&str> = model.parameters().iter().map(|(_, n, _)| n).collect();
-            for (_, name, drv) in model.drivers().iter() {
-                let target = model.parameters().name(drv.output).unwrap_or("?");
-                ui.push_id(("driver", name), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{name} \u{2192} {target}"));
-                        if icon_button(
-                            ui,
-                            Icon::Trash,
-                            &t("model-settings-driver-remove"),
-                            Variant::Ghost,
-                        )
-                        .clicked()
-                        {
-                            outs.push(Out::Command(
-                                Command::RemoveDriver {
-                                    name: name.to_owned(),
-                                },
-                                format!("driver_remove: {name}"),
-                            ));
-                        }
-                    });
-                    let key = format!("driver.expr.{name}");
-                    if let Some(expr) = text_field(
+    let title = format!("{} ({})", t("model-settings-drivers"), model.drivers().len());
+    tsukumoe_ui::collapsible(ui, "model-settings-drivers", &title, false, |ui| {
+        let params: Vec<&str> = model.parameters().iter().map(|(_, n, _)| n).collect();
+        let param_options: Vec<(String, &str)> =
+            params.iter().map(|&n| (n.to_owned(), n)).collect();
+        for (_, name, drv) in model.drivers().iter() {
+            let target = model.parameters().name(drv.output).unwrap_or("?");
+            ui.push_id(("driver", name), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{name} \u{2192}"));
+                    let mut chosen = target.to_owned();
+                    let r = select(
                         ui,
-                        drafts,
-                        &key,
-                        &drv.expression,
-                        &t("model-settings-driver-expr"),
-                    ) {
+                        ("driver-output", name),
+                        &t("model-settings-driver-output"),
+                        &mut chosen,
+                        &param_options,
+                    );
+                    if r.changed() && chosen != target {
                         outs.push(Out::Command(
-                            Command::SetDriverExpression {
-                                name: name.to_owned(),
-                                expression: expr,
+                            Command::Batch {
+                                commands: vec![
+                                    Command::RemoveDriver {
+                                        name: name.to_owned(),
+                                    },
+                                    Command::AddDriver {
+                                        name: name.to_owned(),
+                                        output: chosen,
+                                        expression: drv.expression.clone(),
+                                    },
+                                ],
                             },
-                            format!("driver_expr: {name}"),
+                            format!("driver_output: {name}"),
+                        ));
+                    }
+                    if icon_button(
+                        ui,
+                        Icon::Trash,
+                        &t("model-settings-driver-remove"),
+                        Variant::Ghost,
+                    )
+                    .clicked()
+                    {
+                        outs.push(Out::Command(
+                            Command::RemoveDriver {
+                                name: name.to_owned(),
+                            },
+                            format!("driver_remove: {name}"),
                         ));
                     }
                 });
-            }
-            ui.add_enabled_ui(!params.is_empty(), |ui| {
-                if button(ui, &t("model-settings-driver-add"), Variant::Secondary).clicked() {
+                let key = format!("driver.expr.{name}");
+                if let Some(expr) = text_field(
+                    ui,
+                    drafts,
+                    &key,
+                    &drv.expression,
+                    &t("model-settings-driver-expr"),
+                ) {
+                    outs.push(Out::Command(
+                        Command::SetDriverExpression {
+                            name: name.to_owned(),
+                            expression: expr,
+                        },
+                        format!("driver_expr: {name}"),
+                    ));
+                }
+            });
+        }
+        let pick_id = ui.make_persistent_id("driver-add-output");
+        let mut add_output = ui
+            .data(|d| d.get_temp::<String>(pick_id))
+            .filter(|n| params.contains(&n.as_str()))
+            .or_else(|| params.first().map(|&n| n.to_owned()))
+            .unwrap_or_default();
+        ui.add_enabled_ui(!params.is_empty(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !param_options.is_empty()
+                    && select(
+                        ui,
+                        "driver-add-select",
+                        &t("model-settings-driver-output"),
+                        &mut add_output,
+                        &param_options,
+                    )
+                    .changed()
+                {
+                    ui.data_mut(|d| d.insert_temp(pick_id, add_output.clone()));
+                }
+                if button(ui, &t("model-settings-driver-add"), Variant::Secondary).clicked()
+                    && !add_output.is_empty()
+                {
                     let name = (1..)
                         .map(|n| format!("Driver{n}"))
                         .find(|cand| model.drivers().find(cand).is_none())
                         .expect("endless range");
-                    let output = params[0].to_owned();
                     outs.push(Out::Command(
                         Command::AddDriver {
                             name: name.clone(),
-                            output: output.clone(),
+                            output: add_output.clone(),
                             expression: "0.0".to_owned(),
                         },
                         format!("driver_add: {name}"),
                     ));
                 }
             });
-        },
-    );
+        });
+    });
 }
 
 fn blend_shapes_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
-    tsukumoe_ui::collapsible(
-        ui,
-        "model-settings-blend-shapes",
-        &t("model-settings-blend-shapes"),
-        false,
-        |ui| {
-            for (_, name, bs) in model.blend_shapes().iter() {
-                let param = model.parameters().name(bs.parameter).unwrap_or("?");
-                let target = match bs.target {
-                    tsukumoe_core::rig::BlendTarget::Mesh(id) => {
-                        model.meshes().name(id).unwrap_or("?")
-                    }
-                    tsukumoe_core::rig::BlendTarget::Warp(id) => {
-                        model.warps().name(id).unwrap_or("?")
-                    }
-                };
-                ui.horizontal(|ui| {
-                    ui.label(format!("{name}: {target} ({param})"));
-                    if icon_button(
+    let title = format!(
+        "{} ({})",
+        t("model-settings-blend-shapes"),
+        model.blend_shapes().len()
+    );
+    tsukumoe_ui::collapsible(ui, "model-settings-blend-shapes", &title, false, |ui| {
+        for (_, name, bs) in model.blend_shapes().iter() {
+            let param = model.parameters().name(bs.parameter).unwrap_or("?");
+            let target = match bs.target {
+                tsukumoe_core::rig::BlendTarget::Mesh(id) => {
+                    model.meshes().name(id).unwrap_or("?")
+                }
+                tsukumoe_core::rig::BlendTarget::Warp(id) => {
+                    model.warps().name(id).unwrap_or("?")
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.label(format!("{name}: {target} ({param})"));
+                if icon_button(
+                    ui,
+                    Icon::Trash,
+                    &t("model-settings-blend-shape-remove"),
+                    Variant::Ghost,
+                )
+                .clicked()
+                {
+                    outs.push(Out::Command(
+                        Command::RemoveBlendShape {
+                            name: name.to_owned(),
+                        },
+                        format!("blend_shape_remove: {name}"),
+                    ));
+                }
+            });
+        }
+        let meshes: Vec<&str> = model.meshes().iter().map(|(_, n, _)| n).collect();
+        let params: Vec<&str> = model.parameters().iter().map(|(_, n, _)| n).collect();
+        let mesh_options: Vec<(String, &str)> =
+            meshes.iter().map(|&n| (n.to_owned(), n)).collect();
+        let param_options: Vec<(String, &str)> =
+            params.iter().map(|&n| (n.to_owned(), n)).collect();
+        let mesh_id = ui.make_persistent_id("bs-add-mesh");
+        let param_id = ui.make_persistent_id("bs-add-param");
+        let mut chosen_mesh = ui
+            .data(|d| d.get_temp::<String>(mesh_id))
+            .filter(|n| meshes.contains(&n.as_str()))
+            .or_else(|| meshes.first().map(|&n| n.to_owned()))
+            .unwrap_or_default();
+        let mut chosen_param = ui
+            .data(|d| d.get_temp::<String>(param_id))
+            .filter(|n| params.contains(&n.as_str()))
+            .or_else(|| params.first().map(|&n| n.to_owned()))
+            .unwrap_or_default();
+        let ready = !chosen_mesh.is_empty() && !chosen_param.is_empty();
+        ui.add_enabled_ui(ready, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !mesh_options.is_empty()
+                    && select(
                         ui,
-                        Icon::Trash,
-                        &t("model-settings-blend-shape-remove"),
-                        Variant::Ghost,
+                        "bs-add-mesh-select",
+                        &t("model-settings-blend-shape-target"),
+                        &mut chosen_mesh,
+                        &mesh_options,
                     )
-                    .clicked()
-                    {
-                        outs.push(Out::Command(
-                            Command::RemoveBlendShape {
-                                name: name.to_owned(),
-                            },
-                            format!("blend_shape_remove: {name}"),
-                        ));
-                    }
-                });
-            }
-            let first_mesh = model.meshes().iter().next();
-            let first_param = model.parameters().iter().next();
-            ui.add_enabled_ui(first_mesh.is_some() && first_param.is_some(), |ui| {
+                    .changed()
+                {
+                    ui.data_mut(|d| d.insert_temp(mesh_id, chosen_mesh.clone()));
+                }
+                if !param_options.is_empty()
+                    && select(
+                        ui,
+                        "bs-add-param-select",
+                        &t("model-settings-blend-shape-parameter"),
+                        &mut chosen_param,
+                        &param_options,
+                    )
+                    .changed()
+                {
+                    ui.data_mut(|d| d.insert_temp(param_id, chosen_param.clone()));
+                }
                 if button(ui, &t("model-settings-blend-shape-add"), Variant::Secondary).clicked()
-                    && let (Some((_, mesh_name, mesh)), Some((_, param_name, p))) =
-                        (first_mesh, first_param)
+                    && let Some(mid) = model.meshes().find(&chosen_mesh)
+                    && let Some(mesh) = model.meshes().get(mid)
+                    && let Some(pid) = model.parameters().find(&chosen_param)
+                    && let Some(p) = model.parameters().get(pid)
                 {
                     let name = (1..)
                         .map(|n| format!("BlendShape{n}"))
@@ -404,9 +491,9 @@ fn blend_shapes_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
                         Command::AddBlendShape {
                             name: name.clone(),
                             target: tsukumoe_core::command::ElementRef::Mesh {
-                                name: mesh_name.to_owned(),
+                                name: chosen_mesh.clone(),
                             },
-                            parameter: param_name.to_owned(),
+                            parameter: chosen_param.clone(),
                             keys: vec![p.min, p.max],
                             weights: vec![0.0, 1.0],
                             deltas: vec![[0.0, 0.0]; mesh.positions.len()],
@@ -415,60 +502,109 @@ fn blend_shapes_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
                     ));
                 }
             });
-        },
-    );
+        });
+    });
 }
 
 fn pose_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
     let ctx = ui.ctx().clone();
     let t = |k: &str| tr(&ctx, k);
-    tsukumoe_ui::collapsible(
-        ui,
-        "model-settings-pose",
-        &t("model-settings-pose"),
-        false,
-        |ui| {
-            let parts: Vec<&str> = model.parts().iter().map(|(_, n, _)| n).collect();
-            let mut spec = model.pose().map(|pose| tsukumoe_core::command::PoseSpec {
-                fade_in: pose.fade_in,
-                groups: pose
-                    .groups
-                    .iter()
-                    .map(|g| {
-                        g.iter()
-                            .filter_map(|e| {
-                                Some(tsukumoe_core::command::PoseEntrySpec {
-                                    part: model.parts().name(e.part)?.to_owned(),
-                                    linked: e
-                                        .linked
-                                        .iter()
-                                        .filter_map(|&l| model.parts().name(l).map(str::to_owned))
-                                        .collect(),
-                                })
+    let group_count = model.pose().map_or(0, |p| p.groups.len());
+    let title = format!("{} ({group_count})", t("model-settings-pose"));
+    tsukumoe_ui::collapsible(ui, "model-settings-pose", &title, false, |ui| {
+        let parts: Vec<&str> = model.parts().iter().map(|(_, n, _)| n).collect();
+        let mut spec = model.pose().map(|pose| tsukumoe_core::command::PoseSpec {
+            fade_in: pose.fade_in,
+            groups: pose
+                .groups
+                .iter()
+                .map(|g| {
+                    g.iter()
+                        .filter_map(|e| {
+                            Some(tsukumoe_core::command::PoseEntrySpec {
+                                part: model.parts().name(e.part)?.to_owned(),
+                                linked: e
+                                    .linked
+                                    .iter()
+                                    .filter_map(|&l| model.parts().name(l).map(str::to_owned))
+                                    .collect(),
                             })
-                            .collect()
-                    })
-                    .collect(),
+                        })
+                        .collect()
+                })
+                .collect(),
+        });
+        let mut changed = false;
+        if let Some(s) = spec.as_mut() {
+            form_row(ui, &t("expressions-fade-in"), |ui| {
+                if let Some(v) = tsukumoe_ui::number_edit(
+                    ui,
+                    s.fade_in,
+                    0.0..=10.0,
+                    0.05,
+                    &t("expressions-fade-in"),
+                ) {
+                    s.fade_in = v;
+                    changed = true;
+                }
             });
-            let mut changed = false;
-            if let Some(s) = spec.as_mut() {
-                form_row(ui, &t("expressions-fade-in"), |ui| {
-                    if let Some(v) = tsukumoe_ui::number_edit(
-                        ui,
-                        s.fade_in,
-                        0.0..=10.0,
-                        0.05,
-                        &t("expressions-fade-in"),
-                    ) {
-                        s.fade_in = v;
-                        changed = true;
-                    }
-                });
-                let mut remove_group = None;
-                for (gi, group) in s.groups.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        let summary: Vec<&str> = group.iter().map(|e| e.part.as_str()).collect();
-                        ui.label(format!("#{}: {}", gi + 1, summary.join(", ")));
+            let mut remove_group = None;
+            for (gi, group) in s.groups.iter_mut().enumerate() {
+                ui.push_id(("pose-group", gi), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("#{}:", gi + 1));
+                        let mut remove_entry = None;
+                        for (ei, entry) in group.iter().enumerate() {
+                            ui.label(&entry.part);
+                            if icon_button(
+                                ui,
+                                Icon::Close,
+                                &t("model-settings-pose-remove-part"),
+                                Variant::Ghost,
+                            )
+                            .clicked()
+                            {
+                                remove_entry = Some(ei);
+                            }
+                        }
+                        if let Some(ei) = remove_entry {
+                            group.remove(ei);
+                            changed = true;
+                            if group.is_empty() {
+                                remove_group = Some(gi);
+                            }
+                        }
+                        let unused: Vec<&str> = parts
+                            .iter()
+                            .copied()
+                            .filter(|p| !group.iter().any(|e| e.part == *p))
+                            .collect();
+                        if !unused.is_empty() {
+                            let add_btn = icon_button(
+                                ui,
+                                Icon::Plus,
+                                &t("model-settings-pose-add-part"),
+                                Variant::Ghost,
+                            );
+                            egui::Popup::from_toggle_button_response(&add_btn).show(|ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(200.0)
+                                    .show(ui, |ui| {
+                                        for part in &unused {
+                                            if tsukumoe_ui::menu_item(ui, part, None).clicked() {
+                                                group.push(
+                                                    tsukumoe_core::command::PoseEntrySpec {
+                                                        part: (*part).to_owned(),
+                                                        linked: Vec::new(),
+                                                    },
+                                                );
+                                                changed = true;
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            });
+                        }
                         if icon_button(
                             ui,
                             Icon::Trash,
@@ -480,37 +616,37 @@ fn pose_section(ui: &mut Ui, model: &Model, outs: &mut Vec<Out>) {
                             remove_group = Some(gi);
                         }
                     });
-                }
-                if let Some(gi) = remove_group {
-                    s.groups.remove(gi);
-                    changed = true;
-                }
-                if s.groups.is_empty() {
-                    spec = None;
-                }
+                });
             }
-            ui.add_enabled_ui(!parts.is_empty(), |ui| {
-                if button(ui, &t("model-settings-pose-add-group"), Variant::Secondary).clicked() {
-                    let entry = tsukumoe_core::command::PoseEntrySpec {
-                        part: parts[0].to_owned(),
-                        linked: Vec::new(),
-                    };
-                    let s = spec.get_or_insert_with(|| tsukumoe_core::command::PoseSpec {
-                        fade_in: 0.5,
-                        groups: Vec::new(),
-                    });
-                    s.groups.push(vec![entry]);
-                    changed = true;
-                }
-            });
-            if changed {
-                outs.push(Out::Command(
-                    Command::SetPose { pose: spec },
-                    "settings_pose".to_owned(),
-                ));
+            if let Some(gi) = remove_group {
+                s.groups.remove(gi);
+                changed = true;
             }
-        },
-    );
+            if s.groups.is_empty() {
+                spec = None;
+            }
+        }
+        ui.add_enabled_ui(!parts.is_empty(), |ui| {
+            if button(ui, &t("model-settings-pose-add-group"), Variant::Secondary).clicked() {
+                let entry = tsukumoe_core::command::PoseEntrySpec {
+                    part: parts[0].to_owned(),
+                    linked: Vec::new(),
+                };
+                let s = spec.get_or_insert_with(|| tsukumoe_core::command::PoseSpec {
+                    fade_in: 0.5,
+                    groups: Vec::new(),
+                });
+                s.groups.push(vec![entry]);
+                changed = true;
+            }
+        });
+        if changed {
+            outs.push(Out::Command(
+                Command::SetPose { pose: spec },
+                "settings_pose".to_owned(),
+            ));
+        }
+    });
 }
 
 pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {

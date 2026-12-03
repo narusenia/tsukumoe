@@ -155,7 +155,16 @@ pub fn paste(model: &Model, view: &ViewState, element: &ElementRef) -> Result<Op
     let at = keyed::values(model, view);
     let to = key_here(model, element, &at).ok_or("param-err-not-on-key")?;
     let center = center(model, &view.mirror_center);
-    mirror_copy(model, source, from, element, &to, center).map_err(|e| e.key())
+    mirror_copy_with_tolerance(
+        model,
+        source,
+        from,
+        element,
+        &to,
+        center,
+        view.tuning.mirror_tolerance,
+    )
+    .map_err(|e| e.key())
 }
 
 /// The command that gives the keyform of `target` at `to` the mirror image of
@@ -167,6 +176,27 @@ pub fn mirror_copy(
     target: &ElementRef,
     to: &[usize],
     center: f32,
+) -> Result<Op, MirrorError> {
+    mirror_copy_with_tolerance(
+        model,
+        source,
+        from,
+        target,
+        to,
+        center,
+        crate::options::Tuning::default().mirror_tolerance,
+    )
+}
+
+/// Like [`mirror_copy`], with an explicit vertex pairing `tolerance`.
+pub fn mirror_copy_with_tolerance(
+    model: &Model,
+    source: &ElementRef,
+    from: &[usize],
+    target: &ElementRef,
+    to: &[usize],
+    center: f32,
+    tolerance: f32,
 ) -> Result<Op, MirrorError> {
     let label = |a: &str, b: &str| format!("mirror_copy: {a} -> {b}");
     match (source, target) {
@@ -190,12 +220,7 @@ pub fn mirror_copy(
                 to: space_of(model, dst.parent)?,
                 center,
             };
-            let pairs = pair(
-                &mv,
-                &src.positions,
-                &dst.positions,
-                crate::options::Tuning::default().mirror_tolerance,
-            )?;
+            let pairs = pair(&mv, &src.positions, &dst.positions, tolerance)?;
             let mut positions = vec![[0.0; 2]; dst.positions.len()];
             for (j, &i) in pairs.iter().enumerate() {
                 positions[j] = mv.point(kf.positions[i])?;
@@ -484,7 +509,7 @@ pub fn paste_form(
 ) -> Result<Op, &'static str> {
     let (source, from) = view.mirror_source.as_ref().ok_or("mirror-err-no-source")?;
     let at = keyed::values(model, view);
-    let to = key_here(model, element, &at).ok_or("mirror-err-off-key")?;
+    let to = key_here(model, element, &at).ok_or("param-err-not-on-key")?;
     copy_form(model, source, from, element, &to, weight).map_err(|e| e.key())
 }
 
