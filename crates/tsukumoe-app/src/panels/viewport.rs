@@ -609,7 +609,7 @@ impl Viewport {
             .unwrap_or_default(),
             Tool::Deformer => (|| {
                 let name = deformer.deformer()?;
-                let radius = (mapper.view[2] - mapper.view[0]) * 0.05;
+                let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
                 let shape = deformer_tool::Shape::of_at(model, name, radius, &at)?;
                 // Dragging a rotation's origin moves the axis and corrects what hangs
                 // from it: preview all of it, exactly as it would be committed.
@@ -874,7 +874,7 @@ impl Viewport {
         };
         let model = doc.dispatcher.model();
         // Rotation handles are a twentieth of the view wide.
-        let radius = (mapper.view[2] - mapper.view[0]) * 0.05;
+        let radius = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
         let name = tool.deformer().map(str::to_owned);
         // The parameter values the picture shows: shapes are taken at them.
         let param_at = crate::keyed::values(model, view);

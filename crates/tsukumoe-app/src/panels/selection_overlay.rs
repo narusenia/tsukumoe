@@ -361,8 +361,9 @@ pub fn paint_badge(painter: &Painter, theme: &Theme, m: &Mapper, bounds: [f32; 4
         return;
     }
     let c = &theme.colors;
-    let corner = m.to_screen([bounds[2], bounds[3]]);
-    let center = pos2(corner[0], corner[1]);
+    let a = m.to_screen([bounds[0], bounds[1]]);
+    let b = m.to_screen([bounds[2], bounds[3]]);
+    let center = pos2(a[0].max(b[0]), a[1].min(b[1]));
     let text = count.to_string();
     let galley = painter.layout_no_wrap(
         text,

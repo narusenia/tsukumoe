@@ -406,7 +406,7 @@ pub fn pick_deformer_at_with_radius(
         .warps()
         .iter()
         .filter_map(|(_, name, w)| {
-            let shape = Shape::of(model, name, radius_world)?;
+            let shape = Shape::of_at(model, name, radius_world, values)?;
             let g = shape.world_points();
             let (rows, cols) = (w.rows as usize, w.columns as usize);
             // The outline of the grid, walked around.

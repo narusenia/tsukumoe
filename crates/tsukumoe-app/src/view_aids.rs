@@ -154,7 +154,7 @@ impl ViewAids {
     /// The step moves snap to in `mapper`'s view, if snapping is on.
     pub fn snap_step(&self, mapper: &Mapper) -> Option<f32> {
         self.snap
-            .then(|| self.step(mapper.view[2] - mapper.view[0], mapper.size[0]))
+            .then(|| self.step((mapper.view[2] - mapper.view[0]).abs(), mapper.size[0]))
     }
 
     /// A point after snapping: to a guide within a few points of it, else to
@@ -164,8 +164,8 @@ impl ViewAids {
             return p;
         };
         let per_point = [
-            (mapper.view[2] - mapper.view[0]) / mapper.size[0].max(1.0),
-            (mapper.view[3] - mapper.view[1]) / mapper.size[1].max(1.0),
+            (mapper.view[2] - mapper.view[0]).abs() / mapper.size[0].max(1.0),
+            (mapper.view[3] - mapper.view[1]).abs() / mapper.size[1].max(1.0),
         ];
         let one = |v: f32, guides: &[f32], tolerance: f32| {
             guides
@@ -190,8 +190,8 @@ impl ViewAids {
         };
         let (a, b) = (mapper.to_model(from), mapper.to_model(to));
         let per_point = [
-            (mapper.view[2] - mapper.view[0]) / mapper.size[0].max(1.0),
-            (mapper.view[3] - mapper.view[1]) / mapper.size[1].max(1.0),
+            (mapper.view[2] - mapper.view[0]).abs() / mapper.size[0].max(1.0),
+            (mapper.view[3] - mapper.view[1]).abs() / mapper.size[1].max(1.0),
         ];
         let one = |start: f32, end: f32, guides: &[f32], tolerance: f32| {
             guides

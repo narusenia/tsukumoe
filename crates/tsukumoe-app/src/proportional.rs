@@ -46,7 +46,7 @@ impl Default for Proportional {
 impl Proportional {
     /// Model length of one screen point in the view `m` shows.
     fn per_point(m: &Mapper) -> f32 {
-        (m.view[2] - m.view[0]) / m.size[0].max(1e-6)
+        (m.view[2] - m.view[0]).abs() / m.size[0].max(1e-6)
     }
 
     /// The radius as a length in model space, for the view `m` shows.
