@@ -281,7 +281,7 @@ impl Viewport {
         self.navigate(ui, &response, rect, view, radius_wheel);
         self.drag_parameters(ui, &response, doc, view, drag);
         // A shape being dragged is drawn as it will be committed, before it is.
-        let live = self.live_preview(rect, doc, view, mesh, deformer, size);
+        let live = self.live_preview(rect, doc, view, mesh, deformer, bone, size);
         if let Some(scene) = &mut self.scene
             && scene.set_previews(&live)
         {
@@ -620,6 +620,7 @@ impl Viewport {
     }
 
     /// The drag in progress as a [`Preview`], from the active tool's state.
+    #[allow(clippy::too_many_arguments)]
     fn live_preview(
         &self,
         rect: Rect,
@@ -627,6 +628,7 @@ impl Viewport {
         view: &ViewState,
         mesh: &MeshTool,
         deformer: &DeformerTool,
+        bone: &BoneTool,
         size: (u32, u32),
     ) -> Vec<Preview> {
         if self.scene.is_none() {
@@ -677,7 +679,12 @@ impl Viewport {
                 ]))
             })()
             .unwrap_or_default(),
-            Tool::Bone => Vec::new(),
+            Tool::Bone => (|| {
+                let space = bone_tool::space_of(model, bone.mesh.as_deref(), &at);
+                let (name, base) = bone.preview_base(model, &space, &mapper, &at)?;
+                Some(lift(vec![Preview::Bone { name, base }]))
+            })()
+            .unwrap_or_default(),
         }
     }
 
@@ -1406,9 +1413,10 @@ impl Viewport {
                 .view(fit_view(self.camera_bounds(), size.0, size.1)),
         };
         let model = doc.dispatcher.model();
-        tool.follow(model, view.last_mesh(), view.last_bone());
+        tool.sync_selection(model, view.selection(), view.last_mesh(), view.last_bone());
         let at = crate::keyed::values(model, view);
         let space = bone_tool::space_of(model, tool.mesh.as_deref(), &at);
+        let radius_world = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
         let joints = bone_tool::joints(model, &space, &at);
         let (modifiers, escape, space_down) = ui.input(|i| {
             (
@@ -1423,36 +1431,79 @@ impl Viewport {
         let primary = PointerButton::Primary;
         let tool_input = !drag.modifier_down(modifiers) && !space_down;
         if escape {
-            tool.cancel();
+            if tool.is_dragging_bone() || tool.stroke().is_some() {
+                tool.cancel();
+            } else if tool.mode == Mode::Add {
+                tool.bone = None;
+                view.clear_selection();
+                view.touch();
+            }
         }
+        let hit_radius = tool.tuning.vertex_radius.max(bone_tool::PICK_RADIUS);
         let clicked = tool_input && response.clicked_by(primary);
-        let picked = now.and_then(|p| bone_tool::pick_joint(&joints, &mapper, p));
-        let target = tool.mesh.clone().zip(tool.bone.clone());
+        let picked = now.and_then(|p| bone_tool::pick_joint_with_radius(&joints, &mapper, p, hit_radius));
         let mut stroke_vertices = None;
         match tool.mode {
             Mode::Bones => {
+                // Delete / Backspace deletes the selected bone when not editing text.
+                if !ui.ctx().text_edit_focused()
+                    && let Some(active_bone) = tool.bone.clone()
+                    && ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                    })
+                {
+                    ops.push(Ok((
+                        tsukumoe_core::command::Command::RemoveBone {
+                            name: active_bone.clone(),
+                        },
+                        format!("bone_remove: {active_bone}"),
+                    )));
+                    tool.bone = None;
+                    view.clear_selection();
+                }
                 if tool_input
                     && response.hovered()
                     && !response.dragged()
                     && let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
-                    && bone_tool::pick_joint(&joints, &mapper, hover).is_some()
                 {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                    let on_rot = tool
+                        .bone
+                        .as_deref()
+                        .and_then(|b| {
+                            bone_tool::rotation_handle(model, &space, b, radius_world, &at, None)
+                        })
+                        .is_some_and(|(_, h)| {
+                            let s = mapper.to_screen(h);
+                            (s[0] - hover[0]).hypot(s[1] - hover[1]) <= hit_radius
+                        });
+                    if on_rot {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    } else if bone_tool::pick_joint_with_radius(&joints, &mapper, hover, hit_radius)
+                        .is_some()
+                    {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                    }
                 }
                 if tool_input
                     && response.drag_started_by(primary)
-                    && let Some(at) = pressed
+                    && let Some(pt) = pressed
                 {
-                    tool.press_joint(&joints, &mapper, at);
+                    if !tool.press_rotation_handle(model, &space, &mapper, radius_world, pt, &at)
+                        && tool.press_joint(&joints, &mapper, pt)
+                        && let Some(name) = tool.dragged_bone_name().map(str::to_owned)
+                    {
+                        view.select_only(Selection::Bone(name));
+                    }
                 }
                 if response.dragged_by(primary)
-                    && let Some(at) = now
+                    && let Some(pt) = now
                 {
-                    let at = match pressed {
-                        Some(from) => view.aids.snap_drag(&mapper, from, at),
-                        None => at,
+                    let pt = match pressed.filter(|_| tool.dragged_joint().is_some()) {
+                        Some(from) => view.aids.snap_drag(&mapper, from, pt),
+                        None => pt,
                     };
-                    tool.drag_to(at);
+                    tool.drag_to(pt);
                 }
                 if response.drag_stopped_by(primary)
                     && let Some(made) = tool.release_joint(model, &space, &mapper, &at)
@@ -1461,7 +1512,10 @@ impl Viewport {
                 }
                 if clicked && let Some(p) = now {
                     match picked {
-                        Some(name) => view.select_only(Selection::Bone(name)),
+                        Some(name) => {
+                            tool.bone = Some(name.clone());
+                            view.select_only(Selection::Bone(name));
+                        }
                         None if modifiers.shift => match BoneTool::add_command(
                             model,
                             &space,
@@ -1471,15 +1525,45 @@ impl Viewport {
                             &at,
                         ) {
                             Ok((name, op)) => {
+                                tool.bone = Some(name.clone());
                                 view.select_only(Selection::Bone(name));
                                 ops.push(Ok(op));
                             }
                             Err(e) => ops.push(Err(e)),
                         },
                         None => {
+                            tool.bone = None;
                             view.clear_selection();
                             view.touch();
                         }
+                    }
+                }
+            }
+            Mode::Add => {
+                if tool_input && response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
+                if clicked && let Some(p) = now {
+                    match picked {
+                        Some(name) => {
+                            tool.bone = Some(name.clone());
+                            view.select_only(Selection::Bone(name));
+                        }
+                        None => match BoneTool::add_command(
+                            model,
+                            &space,
+                            &mapper,
+                            mapper.to_screen(view.aids.snap_point(&mapper, mapper.to_model(p))),
+                            tool.bone.as_deref(),
+                            &at,
+                        ) {
+                            Ok((name, op)) => {
+                                tool.bone = Some(name.clone());
+                                view.select_only(Selection::Bone(name));
+                                ops.push(Ok(op));
+                            }
+                            Err(e) => ops.push(Err(e)),
+                        },
                     }
                 }
             }
@@ -1501,21 +1585,28 @@ impl Viewport {
                 if tool_input && response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
-                if clicked && let Some(name) = picked.clone() {
+                // Only switch bone when clicking a *different* joint; clicking near the
+                // active bone paints weights instead of blocking the stroke.
+                let switch_bone = clicked
+                    && picked
+                        .as_deref()
+                        .is_some_and(|n| tool.bone.as_deref() != Some(n));
+                if switch_bone && let Some(name) = picked.clone() {
+                    tool.bone = Some(name.clone());
                     view.select_only(Selection::Bone(name));
-                } else if let Some((mesh, bone)) = &target {
+                } else if let Some((mesh, bone)) = tool.mesh.clone().zip(tool.bone.clone()) {
                     let on_screen: Vec<[f32; 2]> = scene
-                        .drawn_positions(mesh)
+                        .drawn_positions(&mesh)
                         .unwrap_or_default()
                         .into_iter()
                         .map(|p| mapper.to_screen(p))
                         .collect();
-                    let painting = tool_input
-                        && (response.drag_started_by(primary)
-                            || response.dragged_by(primary)
-                            || response.clicked_by(primary));
-                    if painting && let Some(p) = now {
-                        tool.stamp(model, mesh, bone, &on_screen, p);
+                    if tool_input && let Some(p) = now {
+                        if response.drag_started_by(primary) || response.clicked_by(primary) {
+                            tool.stamp(model, &mesh, &bone, &on_screen, p);
+                        } else if response.dragged_by(primary) {
+                            tool.stamp_drag(model, &mesh, &bone, &on_screen, p);
+                        }
                     }
                     if (response.drag_stopped_by(primary) || response.clicked_by(primary))
                         && let Some(op) = tool.release_stroke()
@@ -1526,6 +1617,67 @@ impl Viewport {
                 }
             }
         }
+        // Right-click menu on a bone in the viewport (Edit / Add modes).
+        if matches!(tool.mode, Mode::Bones | Mode::Add) {
+            if response.secondary_clicked()
+                && let Some(p) = now
+                && let Some(hit) = bone_tool::pick_joint_with_radius(&joints, &mapper, p, hit_radius)
+            {
+                tool.bone = Some(hit.clone());
+                view.select_only(Selection::Bone(hit));
+            }
+            let active_bone = tool.bone.clone();
+            let ctx = ui.ctx().clone();
+            response.context_menu(|ui| {
+                let Some(bone_name) = &active_bone else {
+                    ui.close();
+                    return;
+                };
+                let has_parent = model
+                    .bones()
+                    .find(bone_name)
+                    .and_then(|id| model.bones().get(id))
+                    .is_some_and(|b| b.parent.is_some());
+                if tsukumoe_ui::menu_item_icon(
+                    ui,
+                    tsukumoe_ui::Icon::Unlink,
+                    &tr(&ctx, "bone-unparent"),
+                    None,
+                    has_parent,
+                )
+                .clicked()
+                {
+                    let cmd = bone_tool::reparent_preserving_world(model, bone_name, None, &at)
+                        .unwrap_or(tsukumoe_core::command::Command::SetBoneParent {
+                            name: bone_name.clone(),
+                            parent: None,
+                        });
+                    ops.push(Ok((cmd, format!("bone_parent: {bone_name}"))));
+                    ui.close();
+                }
+                if tsukumoe_ui::menu_item_icon(
+                    ui,
+                    tsukumoe_ui::Icon::Trash,
+                    &tr(&ctx, "bones-delete"),
+                    None,
+                    true,
+                )
+                .clicked()
+                {
+                    ops.push(Ok((
+                        tsukumoe_core::command::Command::RemoveBone {
+                            name: bone_name.clone(),
+                        },
+                        format!("bone_remove: {bone_name}"),
+                    )));
+                    tool.bone = None;
+                    view.clear_selection();
+                    ui.close();
+                }
+            });
+        }
+
+        let target = tool.mesh.clone().zip(tool.bone.clone());
         if tool.mode == Mode::Weights
             && let Some((mesh, bone)) = &target
         {
@@ -1566,22 +1718,86 @@ impl Viewport {
                 }
             }
         }
+        // Re-evaluate joints with any live drag override so descendants follow in real time.
+        let live_bone = tool.preview_base(model, &space, &mapper, &at);
+        let override_ref = live_bone.as_ref().map(|(n, b)| (n.as_str(), *b));
+        let drawn_joints = if override_ref.is_some() {
+            bone_tool::joints_with_override(model, &space, &at, override_ref)
+        } else {
+            joints
+        };
         bone_overlay::paint_bones(
             &painter,
             &theme,
             &mapper,
-            &joints,
+            &drawn_joints,
             tool.bone.as_deref(),
-            tool.dragged_joint(),
+            None,
         );
-        let status = format!(
-            "{} / {}",
-            tool.mesh.as_deref().unwrap_or("\u{2014}"),
-            tool.bone.as_deref().unwrap_or("\u{2014}")
+        if tool.mode == Mode::Bones
+            && let Some(active_name) = tool.bone.as_deref()
+            && let Some((o_world, h_world)) = bone_tool::rotation_handle(
+                model,
+                &space,
+                active_name,
+                radius_world,
+                &at,
+                override_ref,
+            )
+        {
+            bone_overlay::paint_rotation_handle(&painter, &theme, &mapper, o_world, h_world);
+        }
+
+        // Top context bar with mode switcher, Mesh/Bone pickers, and weight tools.
+        let mut ctx_action = None;
+        overlay::context_bar(ui.ctx(), overlay_rect, |ui| {
+            ctx_action = bone_overlay::options_inline(ui, model, tool, view);
+        });
+        if let Some(action) = ctx_action {
+            match action {
+                bone_overlay::ContextAction::NewRoot => {
+                    tool.bone = None;
+                    view.clear_selection();
+                    view.touch();
+                }
+                bone_overlay::ContextAction::AutoWeight => {
+                    if let Some(mesh) = tool.mesh.as_deref() {
+                        ops.push(bone_tool::auto_weight(model, mesh, &at));
+                    }
+                }
+                bone_overlay::ContextAction::NormalizeWeights => {
+                    if let Some(mesh) = tool.mesh.as_deref() {
+                        ops.push(bone_tool::normalize_weights(model, mesh));
+                    }
+                }
+                bone_overlay::ContextAction::ClearWeights => {
+                    if let Some(mesh) = tool.mesh.as_deref() {
+                        ops.push(bone_tool::clear_weights(model, mesh));
+                    }
+                }
+            }
+        }
+        if tool.mode == Mode::Weights {
+            overlay::flyout(ui.ctx(), overlay_rect, |ui| {
+                bone_overlay::brush_options(ui, tool);
+            });
+        }
+        let hint_key = match tool.mode {
+            Mode::Bones => "bone-hint-edit",
+            Mode::Add => "bone-hint-add",
+            Mode::Weights if target.is_none() => "bone-hint-weights-need-mesh",
+            Mode::Weights => "bone-hint-weights",
+        };
+        let place = tool
+            .bone
+            .as_deref()
+            .and_then(|b| crate::keyed::bone_place(model, b, &|id| at(id)));
+        overlay::help(
+            ui.ctx(),
+            overlay_rect,
+            &tr(ui.ctx(), hint_key),
+            place.as_ref(),
         );
-        let y_offset = if self.solo.is_some() { 30.0 } else { 0.0 };
-        overlay::status_offset(ui.ctx(), overlay_rect, &status, y_offset);
-        overlay::flyout(ui.ctx(), overlay_rect, |ui| bone_overlay::options(ui, tool));
         (ops, Vec::new())
     }
 

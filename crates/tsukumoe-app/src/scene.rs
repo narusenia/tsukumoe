@@ -5,10 +5,11 @@
 //! compiled for evaluation, one frame of its pose, and the fit of the view.
 //! Parameter values come from the view state, not from the model.
 
-use tsukumoe_core::command::RotationBase;
+use tsukumoe_core::command::{BoneBase, RotationBase};
 use tsukumoe_core::compiled::{CompiledModel, RotationKf};
 use tsukumoe_core::eval::Frame;
 use tsukumoe_core::model::Model;
+use tsukumoe_core::rig::BoneTransform;
 
 use crate::view::ViewState;
 
@@ -84,6 +85,14 @@ pub enum Preview {
         base: RotationBase,
         opacity: f32,
     },
+    /// The base transform of a bone.
+    Bone { name: String, base: BoneBase },
+    /// One keyform of a bone.
+    BoneKeyform {
+        name: String,
+        key: usize,
+        base: BoneBase,
+    },
 }
 
 /// What a preview replaced, to put back.
@@ -112,6 +121,14 @@ enum Saved {
     RotationKeyform {
         index: usize,
         kf: RotationKf,
+    },
+    Bone {
+        index: usize,
+        base: BoneTransform,
+    },
+    BoneKeyform {
+        index: usize,
+        kf: BoneTransform,
     },
 }
 
@@ -243,6 +260,12 @@ impl Scene {
                 }
                 Saved::RotationKeyform { index, kf } => {
                     self.model.rotation_kf.to_mut()[index] = kf;
+                }
+                Saved::Bone { index, base } => {
+                    self.model.bones.to_mut()[index].base = base;
+                }
+                Saved::BoneKeyform { index, kf } => {
+                    self.model.bone_kf.to_mut()[index] = kf;
                 }
             }
         }
@@ -404,6 +427,34 @@ impl Scene {
                         base: old,
                     }
                 })
+            }
+            Preview::Bone { name, base } => {
+                let i = (0..self.model.bones.len()).find(|&i| self.model.bone_name(i) == name)?;
+                let old = self.model.bones[i].base;
+                self.model.bones.to_mut()[i].base = BoneTransform {
+                    translation: base.translation,
+                    rotation_degrees: base.rotation_degrees,
+                    scale: base.scale,
+                };
+                Some(Saved::Bone {
+                    index: i,
+                    base: old,
+                })
+            }
+            Preview::BoneKeyform { name, key, base } => {
+                let i = (0..self.model.bones.len()).find(|&i| self.model.bone_name(i) == name)?;
+                let first = self.model.bones[i].keyforms.get()?.first as usize;
+                let index = first + key;
+                if index >= self.model.bone_kf.len() {
+                    return None;
+                }
+                let old = self.model.bone_kf[index];
+                self.model.bone_kf.to_mut()[index] = BoneTransform {
+                    translation: base.translation,
+                    rotation_degrees: base.rotation_degrees,
+                    scale: base.scale,
+                };
+                Some(Saved::BoneKeyform { index, kf: old })
             }
         }
     }

@@ -94,12 +94,17 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     ui.horizontal(|ui| {
         if button(ui, &t("bones-add"), Variant::Secondary).clicked() {
             let name = bone_tool::unique_name(model);
+            let translation = if picked.is_some() {
+                [0.0, -30.0]
+            } else {
+                [0.0, 0.0]
+            };
             outs.push(Out::Command(
                 Command::AddBone {
                     name: name.clone(),
                     parent: picked.clone(),
                     base: BoneBase {
-                        translation: [0.0, 0.0],
+                        translation,
                         rotation_degrees: 0.0,
                         scale: [1.0, 1.0],
                     },
@@ -133,6 +138,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
             let Some(name) = picked else {
                 return;
             };
+            ui.separator();
             fields(ui, model, view, &name, &mut outs);
         });
     outs
@@ -158,8 +164,9 @@ fn fields(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs: &m
     {
         {
             let drafts = &mut view.bones.drafts;
+            let draft_key = format!("bone.name:{name}");
             let renamed = form_row(ui, &t("bones-name"), |ui| {
-                text_field(ui, drafts, "bone.name", name, &t("bones-name"))
+                text_field(ui, drafts, &draft_key, name, &t("bones-name"))
             });
             if let Some(new_name) = renamed {
                 outs.push(Out::Command(
@@ -177,39 +184,48 @@ fn fields(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs: &m
             options.extend(names.iter().map(|n| (Some(n.clone()), n.as_str())));
             let mut value = parent.clone();
             let response = form_row(ui, &t("bones-parent"), |ui| {
-                select(ui, "bones-parent", &t("bones-parent"), &mut value, &options)
+                select(
+                    ui,
+                    ("bones-parent", name),
+                    &t("bones-parent"),
+                    &mut value,
+                    &options,
+                )
             });
             if response.changed() && value != parent {
-                outs.push(Out::Command(
-                    Command::SetBoneParent {
+                let cmd = bone_tool::reparent_preserving_world(model, name, value.clone(), &at)
+                    .unwrap_or(Command::SetBoneParent {
                         name: name.to_owned(),
                         parent: value,
-                    },
-                    format!("bone_parent: {name}"),
-                ));
+                    });
+                outs.push(Out::Command(cmd, format!("bone_parent: {name}")));
             }
 
             let mut base = BoneBase::of(&local);
             let mut changed = false;
-            let mut row =
-                |ui: &mut Ui, key: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>| {
-                    form_row(ui, &t(key), |ui| {
-                        if let Some(v) = number_edit(ui, *value, range, 0.05, &t(key)) {
-                            *value = v;
-                            changed = true;
-                        }
-                    });
-                };
-            row(ui, "bones-x", &mut base.translation[0], -1.0e6..=1.0e6);
-            row(ui, "bones-y", &mut base.translation[1], -1.0e6..=1.0e6);
+            let mut row = |ui: &mut Ui,
+                           key: &str,
+                           value: &mut f32,
+                           range: std::ops::RangeInclusive<f32>,
+                           speed: f64| {
+                form_row(ui, &t(key), |ui| {
+                    if let Some(v) = number_edit(ui, *value, range, speed, &t(key)) {
+                        *value = v;
+                        changed = true;
+                    }
+                });
+            };
+            row(ui, "bones-x", &mut base.translation[0], -1.0e6..=1.0e6, 0.5);
+            row(ui, "bones-y", &mut base.translation[1], -1.0e6..=1.0e6, 0.5);
             row(
                 ui,
                 "bones-rotation",
                 &mut base.rotation_degrees,
                 -360.0..=360.0,
+                0.5,
             );
-            row(ui, "bones-scale-x", &mut base.scale[0], -100.0..=100.0);
-            row(ui, "bones-scale-y", &mut base.scale[1], -100.0..=100.0);
+            row(ui, "bones-scale-x", &mut base.scale[0], -100.0..=100.0, 0.01);
+            row(ui, "bones-scale-y", &mut base.scale[1], -100.0..=100.0, 0.01);
             if changed {
                 outs.push(edit(model, view, name, base));
             }

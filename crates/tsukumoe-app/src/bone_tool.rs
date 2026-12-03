@@ -38,9 +38,11 @@ const STAMP: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// Place and move joints.
+    /// Select, move, and rotate joints.
     #[default]
     Bones,
+    /// Click directly on canvas to place a bone chain.
+    Add,
     /// Paint the weights of the picked bone on the picked mesh.
     Weights,
 }
@@ -88,8 +90,20 @@ pub type Weights = Vec<Vec<(String, f32)>>;
 enum Drag {
     /// A joint is being moved, from where the press began.
     Joint { name: String, start: [f32; 2] },
+    /// A bone's rotation handle is being dragged around its screen origin.
+    Rotate {
+        name: String,
+        origin_screen: [f32; 2],
+        start_angle: f32,
+        orig_rotation: f32,
+        flipped_x: bool,
+    },
     /// A stroke is painting `weights` on `mesh`.
-    Stroke { mesh: String, weights: Weights },
+    Stroke {
+        mesh: String,
+        weights: Weights,
+        last: Option<[f32; 2]>,
+    },
 }
 
 /// What the tool remembers between frames. Not saved, not in the history.
@@ -154,8 +168,13 @@ pub fn local_at(
 }
 
 /// Where bone `id` puts a point of its own space, in the space the roots are
-/// in: the chain of parents applied.
-pub fn world_of(model: &Model, id: BoneId, at: &dyn Fn(ParameterId) -> f32) -> Option<Affine> {
+/// in: the chain of parents applied, with an optional temporary transform override.
+pub fn world_of_with_override(
+    model: &Model,
+    id: BoneId,
+    at: &dyn Fn(ParameterId) -> f32,
+    override_bone: Option<(&str, BoneBase)>,
+) -> Option<Affine> {
     let mut chain = vec![id];
     while let Some(parent) = model.bones().get(*chain.last()?)?.parent {
         if chain.contains(&parent) {
@@ -165,9 +184,23 @@ pub fn world_of(model: &Model, id: BoneId, at: &dyn Fn(ParameterId) -> f32) -> O
     }
     let mut world = Affine::default();
     for &bone in chain.iter().rev() {
-        world = world.then_after(&Affine::from_bone(&local_at(model, bone, at)?));
+        let local = match override_bone {
+            Some((ov_name, base)) if model.bones().name(bone) == Some(ov_name) => BoneTransform {
+                translation: base.translation,
+                rotation_degrees: base.rotation_degrees,
+                scale: base.scale,
+            },
+            _ => local_at(model, bone, at)?,
+        };
+        world = world.then_after(&Affine::from_bone(&local));
     }
     Some(world)
+}
+
+/// Where bone `id` puts a point of its own space, in the space the roots are
+/// in: the chain of parents applied.
+pub fn world_of(model: &Model, id: BoneId, at: &dyn Fn(ParameterId) -> f32) -> Option<Affine> {
+    world_of_with_override(model, id, at, None)
 }
 
 /// The space the bones of `mesh` are in: its parent deformer's space as the
@@ -179,13 +212,19 @@ pub fn space_of(model: &Model, mesh: Option<&str>, at: &dyn Fn(ParameterId) -> f
     Space::of_at(model, parent, at).unwrap_or(Space::Drawing)
 }
 
-/// Every bone with the point its joint is at, in the drawing space.
-pub fn joints(model: &Model, space: &Space, at: &dyn Fn(ParameterId) -> f32) -> Vec<Joint> {
+/// Every bone with the point its joint is at, in the drawing space, optionally
+/// overriding one bone's local transform (e.g. during a live drag so descendants follow).
+pub fn joints_with_override(
+    model: &Model,
+    space: &Space,
+    at: &dyn Fn(ParameterId) -> f32,
+    override_bone: Option<(&str, BoneBase)>,
+) -> Vec<Joint> {
     model
         .bones()
         .iter()
         .filter_map(|(id, name, bone)| {
-            let origin = world_of(model, id, at)?.apply([0.0, 0.0]);
+            let origin = world_of_with_override(model, id, at, override_bone)?.apply([0.0, 0.0]);
             Some(Joint {
                 name: name.to_owned(),
                 parent: bone
@@ -196,6 +235,88 @@ pub fn joints(model: &Model, space: &Space, at: &dyn Fn(ParameterId) -> f32) -> 
             })
         })
         .collect()
+}
+
+/// Every bone with the point its joint is at, in the drawing space.
+pub fn joints(model: &Model, space: &Space, at: &dyn Fn(ParameterId) -> f32) -> Vec<Joint> {
+    joints_with_override(model, space, at, None)
+}
+
+/// Returns `(origin_world, handle_world)` for the active bone's rotation gizmo,
+/// placing the handle along the bone's local +X direction at distance `radius_world`.
+pub fn rotation_handle(
+    model: &Model,
+    space: &Space,
+    name: &str,
+    radius_world: f32,
+    at: &dyn Fn(ParameterId) -> f32,
+    override_bone: Option<(&str, BoneBase)>,
+) -> Option<(Point, Point)> {
+    let id = model.bones().find(name)?;
+    let world = world_of_with_override(model, id, at, override_bone)?;
+    let o_local = world.apply([0.0, 0.0]);
+    let x_local = world.apply([1.0, 0.0]);
+    let o_world = pt(space.to_world(p64(o_local)));
+    let x_world = pt(space.to_world(p64(x_local)));
+    let dx = x_world[0] - o_world[0];
+    let dy = x_world[1] - o_world[1];
+    let len = dx.hypot(dy);
+    let (ux, uy) = if len > 1e-6 {
+        (dx / len, dy / len)
+    } else {
+        (1.0, 0.0)
+    };
+    Some((o_world, [o_world[0] + ux * radius_world, o_world[1] + uy * radius_world]))
+}
+
+/// Command(s) to change `name`'s parent to `new_parent` while keeping its world
+/// transform unchanged (when the bone has no keyforms).
+pub fn reparent_preserving_world(
+    model: &Model,
+    name: &str,
+    new_parent: Option<String>,
+    at: &dyn Fn(ParameterId) -> f32,
+) -> Option<Command> {
+    let id = model.bones().find(name)?;
+    let bone = model.bones().get(id)?;
+    let reparent = Command::SetBoneParent {
+        name: name.to_owned(),
+        parent: new_parent.clone(),
+    };
+    if bone.keyforms.is_some() {
+        return Some(reparent);
+    }
+    let world = world_of(model, id, at)?;
+    let new_local = match new_parent.as_deref().and_then(|p| model.bones().find(p)) {
+        Some(pid) => {
+            let parent_inv = world_of(model, pid, at)?.inverse()?;
+            parent_inv.then_after(&world)
+        }
+        None => world,
+    };
+    let origin = new_local.apply([0.0, 0.0]);
+    let x_axis = new_local.apply([1.0, 0.0]);
+    let y_axis = new_local.apply([0.0, 1.0]);
+    let vx = [x_axis[0] - origin[0], x_axis[1] - origin[1]];
+    let vy = [y_axis[0] - origin[0], y_axis[1] - origin[1]];
+    let sx = vx[0].hypot(vx[1]).max(1e-4);
+    let sy = vy[0].hypot(vy[1]).max(1e-4);
+    let cross = vx[0] * vy[1] - vx[1] * vy[0];
+    let sy = if cross < 0.0 { -sy } else { sy };
+    let rot = vx[1].atan2(vx[0]).to_degrees();
+    Some(Command::Batch {
+        commands: vec![
+            reparent,
+            Command::SetBoneBase {
+                name: name.to_owned(),
+                base: BoneBase {
+                    translation: origin,
+                    rotation_degrees: rot,
+                    scale: [sx, sy],
+                },
+            },
+        ],
+    })
 }
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -303,9 +424,14 @@ impl BoneTool {
     /// committed.
     pub fn stroke(&self) -> Option<(&str, &Weights)> {
         match &self.drag {
-            Some(Drag::Stroke { mesh, weights }) => Some((mesh.as_str(), weights)),
+            Some(Drag::Stroke { mesh, weights, .. }) => Some((mesh.as_str(), weights)),
             _ => None,
         }
+    }
+
+    /// True while a joint move or rotation drag is active.
+    pub fn is_dragging_bone(&self) -> bool {
+        matches!(self.drag, Some(Drag::Joint { .. } | Drag::Rotate { .. }))
     }
 
     /// Follows the selection: a mesh or bone chosen last becomes the target.
@@ -333,15 +459,77 @@ impl BoneTool {
         }
     }
 
+    /// Syncs with the live viewport selection: clears `self.bone` when the user
+    /// explicitly cleared the selection (`None`), while keeping `self.bone` when
+    /// a mesh is selected so weight painting stays bound to both.
+    pub fn sync_selection(
+        &mut self,
+        model: &Model,
+        selection: Option<&crate::view::Selection>,
+        last_mesh: Option<String>,
+        last_bone: Option<String>,
+    ) {
+        if selection.is_none() {
+            self.bone = None;
+        }
+        self.follow(model, last_mesh, last_bone);
+    }
+
     pub fn cancel(&mut self) {
         self.drag = None;
         self.pointer = None;
     }
 
+    /// A press that starts dragging the rotation handle of `self.bone` if `screen`
+    /// is within reach.
+    pub fn press_rotation_handle(
+        &mut self,
+        model: &Model,
+        space: &Space,
+        mapper: &Mapper,
+        radius_world: f32,
+        screen: [f32; 2],
+        at: &dyn Fn(ParameterId) -> f32,
+    ) -> bool {
+        let Some(name) = self.bone.clone() else {
+            return false;
+        };
+        let Some((o_world, h_world)) =
+            rotation_handle(model, space, &name, radius_world, at, None)
+        else {
+            return false;
+        };
+        let h_screen = mapper.to_screen(h_world);
+        let hit_radius = self.tuning.vertex_radius.max(PICK_RADIUS);
+        if dist(h_screen, screen) > hit_radius {
+            return false;
+        }
+        let Some(id) = model.bones().find(&name) else {
+            return false;
+        };
+        let Some(local) = local_at(model, id, at) else {
+            return false;
+        };
+        let o_screen = mapper.to_screen(o_world);
+        let start_angle = (screen[1] - o_screen[1]).atan2(screen[0] - o_screen[0]);
+        let flipped_x = mapper.view[2] < mapper.view[0];
+        self.drag = Some(Drag::Rotate {
+            name,
+            origin_screen: o_screen,
+            start_angle,
+            orig_rotation: local.rotation_degrees,
+            flipped_x,
+        });
+        self.pointer = Some(screen);
+        true
+    }
+
     /// A press that starts dragging the joint under `screen`, if any.
     pub fn press_joint(&mut self, joints: &[Joint], mapper: &Mapper, screen: [f32; 2]) -> bool {
-        match pick_joint(joints, mapper, screen) {
+        let radius = self.tuning.vertex_radius.max(PICK_RADIUS);
+        match pick_joint_with_radius(joints, mapper, screen, radius) {
             Some(name) => {
+                self.bone = Some(name.clone());
                 self.drag = Some(Drag::Joint {
                     name,
                     start: screen,
@@ -353,14 +541,71 @@ impl BoneTool {
         }
     }
 
+    /// The name of the bone currently being dragged (move or rotate).
+    pub fn dragged_bone_name(&self) -> Option<&str> {
+        match &self.drag {
+            Some(Drag::Joint { name, .. } | Drag::Rotate { name, .. }) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn drag_to(&mut self, screen: [f32; 2]) {
         if self.drag.is_some() {
             self.pointer = Some(screen);
         }
     }
 
-    /// The end of a joint drag: the command that moves it, or nothing when the
-    /// pointer did not move enough to be a drag.
+    /// Live preview `(bone_name, BoneBase)` while moving or rotating a bone.
+    pub fn preview_base(
+        &self,
+        model: &Model,
+        space: &Space,
+        mapper: &Mapper,
+        at: &dyn Fn(ParameterId) -> f32,
+    ) -> Option<(String, BoneBase)> {
+        let end = self.pointer?;
+        match &self.drag {
+            Some(Drag::Joint { name, start }) => {
+                if dist(*start, end) < DRAG_THRESHOLD {
+                    return None;
+                }
+                let id = model.bones().find(name)?;
+                let bone = model.bones().get(id)?;
+                let keep = local_at(model, id, at)?;
+                let world = mapper.to_model(end);
+                let base = base_at(model, space, bone.parent, world, keep, at)?;
+                Some((name.clone(), base))
+            }
+            Some(Drag::Rotate {
+                name,
+                origin_screen,
+                start_angle,
+                orig_rotation,
+                flipped_x,
+            }) => {
+                let id = model.bones().find(name)?;
+                let keep = local_at(model, id, at)?;
+                let cur_angle = (end[1] - origin_screen[1]).atan2(end[0] - origin_screen[0]);
+                // Screen y goes down while model y goes up, so clockwise screen delta is negative model angle.
+                let mut delta = -(cur_angle - *start_angle).to_degrees();
+                if *flipped_x {
+                    delta = -delta;
+                }
+                Some((
+                    name.clone(),
+                    BoneBase {
+                        translation: keep.translation,
+                        rotation_degrees: *orig_rotation + delta,
+                        scale: keep.scale,
+                    },
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// The end of a joint move or rotation drag: the command that commits it, or
+    /// nothing when the pointer did not move enough.
     pub fn release_joint(
         &mut self,
         model: &Model,
@@ -368,22 +613,24 @@ impl BoneTool {
         mapper: &Mapper,
         at: &dyn Fn(ParameterId) -> f32,
     ) -> Option<Result<Op, ToolError>> {
-        let Some(Drag::Joint { name, start }) = self.drag.take() else {
-            return None;
-        };
-        let end = self.pointer.take()?;
-        if dist(start, end) < DRAG_THRESHOLD {
+        let preview = self.preview_base(model, space, mapper, at);
+        let was_joint = matches!(self.drag, Some(Drag::Joint { .. } | Drag::Rotate { .. }));
+        if !was_joint {
             return None;
         }
-        let id = model.bones().find(&name)?;
-        let bone = model.bones().get(id)?;
-        let keep = local_at(model, id, at)?;
-        let world = mapper.to_model(end);
-        Some(
-            base_at(model, space, bone.parent, world, keep, at)
-                .ok_or(ToolError::Bone("bone-err-space"))
-                .and_then(|base| set_command(model, &name, base, at)),
-        )
+        let was_rotate = matches!(self.drag, Some(Drag::Rotate { .. }));
+        self.drag = None;
+        self.pointer = None;
+        let (name, base) = preview?;
+        let res = set_command(model, &name, base, at).map(|(cmd, label)| {
+            let label = if was_rotate {
+                format!("bone_rotate: {name}")
+            } else {
+                label
+            };
+            (cmd, label)
+        });
+        Some(res)
     }
 
     /// A click on empty ground: a new bone there, under `parent`.
@@ -414,9 +661,7 @@ impl BoneTool {
         Ok((name.clone(), (command, format!("bone_add: {name}"))))
     }
 
-    /// Starts or continues a stroke: a stamp of the brush at `screen` on the
-    /// weights of `mesh`, which are taken from the model on the first stamp.
-    /// `vertices` are the mesh's vertices on screen.
+    /// Starts or continues a stroke: stamps the brush directly at `screen`.
     pub fn stamp(
         &mut self,
         model: &Model,
@@ -433,39 +678,205 @@ impl BoneTool {
             self.drag = Some(Drag::Stroke {
                 mesh: mesh.to_owned(),
                 weights,
+                last: None,
             });
         }
         let brush = self.brush;
         let neighbours = neighbours_of(model, mesh);
-        if let Some(Drag::Stroke { weights, .. }) = &mut self.drag {
+        if let Some(Drag::Stroke { weights, last, .. }) = &mut self.drag {
             paint(weights, bone, vertices, &neighbours, screen, &brush);
+            *last = Some(screen);
         }
+    }
+
+    /// Interactive drag stamping: stamps only when the pointer has moved by at
+    /// least `spacing = (radius * 0.25).max(3.0)` since the previous stamp (and
+    /// interpolates intermediate stamps on fast drags). Prevents infinite
+    /// per-frame stamping while holding the pointer still.
+    pub fn stamp_drag(
+        &mut self,
+        model: &Model,
+        mesh: &str,
+        bone: &str,
+        vertices: &[[f32; 2]],
+        screen: [f32; 2],
+    ) {
+        let fresh = !matches!(&self.drag, Some(Drag::Stroke { mesh: m, .. }) if m == mesh);
+        if fresh {
+            self.stamp(model, mesh, bone, vertices, screen);
+            return;
+        }
+        let step = (self.brush.radius * 0.25).max(3.0);
+        let Some(Drag::Stroke {
+            weights,
+            last: Some(prev),
+            ..
+        }) = &mut self.drag
+        else {
+            self.stamp(model, mesh, bone, vertices, screen);
+            return;
+        };
+        let d = dist(*prev, screen);
+        if d < step {
+            return;
+        }
+        let brush = self.brush;
+        let neighbours = neighbours_of(model, mesh);
+        let count = ((d / step).floor() as usize).clamp(1, 16);
+        let from = *prev;
+        for i in 1..=count {
+            let t = i as f32 / count as f32;
+            let p = [
+                from[0] + (screen[0] - from[0]) * t,
+                from[1] + (screen[1] - from[1]) * t,
+            ];
+            paint(weights, bone, vertices, &neighbours, p, &brush);
+        }
+        *prev = screen;
     }
 
     /// The end of a stroke: the command that sets the weights it painted.
     pub fn release_stroke(&mut self) -> Option<Op> {
-        let Some(Drag::Stroke { mesh, weights }) = self.drag.take() else {
+        let Some(Drag::Stroke { mesh, weights, .. }) = self.drag.take() else {
             return None;
         };
-        let influences = weights
+        Some(influences_op(&mesh, &weights, "bone_weights"))
+    }
+}
+
+fn influences_op(mesh: &str, weights: &Weights, prefix: &str) -> Op {
+    let influences = weights
+        .iter()
+        .map(|v| {
+            v.iter()
+                .map(|(bone, weight)| BoneWeight {
+                    bone: bone.clone(),
+                    weight: *weight,
+                })
+                .collect()
+        })
+        .collect();
+    (
+        Command::SetMeshInfluences {
+            name: mesh.to_owned(),
+            influences,
+        },
+        format!("{prefix}: {mesh}"),
+    )
+}
+
+fn point_segment_dist_sq(p: Point, a: Point, b: Point) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    if len2 <= 1e-10 {
+        let dx = p[0] - a[0];
+        let dy = p[1] - a[1];
+        return dx * dx + dy * dy;
+    }
+    let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0);
+    let q = [a[0] + ab[0] * t, a[1] + ab[1] * t];
+    let dx = p[0] - q[0];
+    let dy = p[1] - q[1];
+    dx * dx + dy * dy
+}
+
+/// Assigns smooth inverse-distance-squared weights to `mesh` from all bones in
+/// `model`, normalized to 1.0 per vertex (top `MAX_BONES`).
+pub fn auto_weight(
+    model: &Model,
+    mesh: &str,
+    at: &dyn Fn(ParameterId) -> f32,
+) -> Result<Op, ToolError> {
+    let m = model
+        .meshes()
+        .find(mesh)
+        .and_then(|id| model.meshes().get(id))
+        .ok_or(ToolError::Bone("bone-err-missing"))?;
+    let bone_positions: Vec<(BoneId, String, Option<BoneId>, Point)> = model
+        .bones()
+        .iter()
+        .filter_map(|(id, name, b)| {
+            let p = world_of(model, id, at)?.apply([0.0, 0.0]);
+            Some((id, name.to_owned(), b.parent, p))
+        })
+        .collect();
+    if bone_positions.is_empty() {
+        return Err(ToolError::Bone("bone-err-no-bones"));
+    }
+    // Build a segment for each bone (from itself to its first child, or a point if leaf).
+    let segments: Vec<(String, Point, Point)> = bone_positions
+        .iter()
+        .map(|(id, name, _, pos)| {
+            let tip = bone_positions
+                .iter()
+                .find(|(_, _, parent, _)| *parent == Some(*id))
+                .map_or(*pos, |(_, _, _, cp)| *cp);
+            (name.clone(), *pos, tip)
+        })
+        .collect();
+    // Scale epsilon to the mesh extent so weighting works identically at any model scale.
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in &m.positions {
+        min_x = min_x.min(p[0]);
+        min_y = min_y.min(p[1]);
+        max_x = max_x.max(p[0]);
+        max_y = max_y.max(p[1]);
+    }
+    let diag = (max_x - min_x).hypot(max_y - min_y).max(1.0);
+    let eps = (diag * 0.02).powi(2);
+    let mut weights: Weights = Vec::with_capacity(m.positions.len());
+    for &v in &m.positions {
+        let mut scores: Vec<(String, f32)> = segments
             .iter()
-            .map(|v| {
-                v.iter()
-                    .map(|(bone, weight)| BoneWeight {
-                        bone: bone.clone(),
-                        weight: *weight,
-                    })
-                    .collect()
+            .map(|(name, a, b)| {
+                let d2 = point_segment_dist_sq(v, *a, *b);
+                (name.clone(), 1.0 / (d2 + eps))
             })
             .collect();
-        Some((
-            Command::SetMeshInfluences {
-                name: mesh.clone(),
-                influences,
-            },
-            format!("bone_weights: {mesh}"),
-        ))
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scores.truncate(MAX_BONES);
+        let sum: f32 = scores.iter().map(|(_, s)| *s).sum();
+        if sum > 0.0 {
+            for (_, s) in &mut scores {
+                *s /= sum;
+            }
+            scores.retain(|(_, s)| *s >= MIN_WEIGHT);
+            let sum2: f32 = scores.iter().map(|(_, s)| *s).sum();
+            if sum2 > 0.0 {
+                for (_, s) in &mut scores {
+                    *s /= sum2;
+                }
+            }
+        }
+        weights.push(scores);
     }
+    Ok(influences_op(mesh, &weights, "bone_auto_weight"))
+}
+
+/// Normalizes every weighted vertex of `mesh` so its bone weights sum to 1.0.
+pub fn normalize_weights(model: &Model, mesh: &str) -> Result<Op, ToolError> {
+    let mut weights = weights_of(model, mesh).ok_or(ToolError::Bone("bone-err-missing"))?;
+    for v in &mut weights {
+        v.retain(|(_, w)| *w >= MIN_WEIGHT);
+        let sum: f32 = v.iter().map(|(_, w)| *w).sum();
+        if sum > 0.0 {
+            for (_, w) in v.iter_mut() {
+                *w /= sum;
+            }
+        }
+    }
+    Ok(influences_op(mesh, &weights, "bone_normalize_weights"))
+}
+
+/// Clears all bone weights from `mesh`.
+pub fn clear_weights(model: &Model, mesh: &str) -> Result<Op, ToolError> {
+    let m = model
+        .meshes()
+        .find(mesh)
+        .and_then(|id| model.meshes().get(id))
+        .ok_or(ToolError::Bone("bone-err-missing"))?;
+    let weights = vec![Vec::new(); m.positions.len()];
+    Ok(influences_op(mesh, &weights, "bone_clear_weights"))
 }
 
 /// The bone weights of every vertex of `mesh` as the model has them: one empty
@@ -883,5 +1294,99 @@ mod tests {
         tool.follow(&m, None, None);
         assert_eq!(tool.bone, None);
         assert_eq!(tool.mesh.as_deref(), Some("Skin"));
+    }
+
+    #[test]
+    fn sync_selection_clears_bone_on_none_and_stamp_drag_respects_spacing() {
+        let m = model();
+        let mut tool = BoneTool::default();
+        tool.sync_selection(
+            &m,
+            Some(&crate::view::Selection::Bone("Arm".into())),
+            Some("Skin".into()),
+            Some("Arm".into()),
+        );
+        assert_eq!(tool.bone.as_deref(), Some("Arm"));
+        // Explicit deselection clears active bone so next click makes a new root bone.
+        tool.sync_selection(&m, None, None, None);
+        assert_eq!(tool.bone, None);
+        assert_eq!(tool.mesh.as_deref(), Some("Skin"));
+
+        // Holding pointer still during stamp_drag must NOT keep accumulating weight.
+        let vertices: Vec<[f32; 2]> = [[10.0, 10.0], [20.0, 10.0], [10.0, 20.0], [90.0, 90.0]]
+            .iter()
+            .map(|&p| screen(p))
+            .collect();
+        tool.stamp(&m, "Skin", "Arm", &vertices, vertices[0]);
+        let after_first = heat(tool.stroke().unwrap().1, "Arm")[0];
+        for _ in 0..20 {
+            tool.stamp_drag(&m, "Skin", "Arm", &vertices, vertices[0]);
+        }
+        let after_still = heat(tool.stroke().unwrap().1, "Arm")[0];
+        assert!(
+            (after_still - after_first).abs() < 1e-6,
+            "holding pointer still should not keep stamping: {after_first} -> {after_still}"
+        );
+    }
+
+    #[test]
+    fn rotation_handle_and_auto_weight_and_reparent_preserve_world() {
+        let mut m = model();
+        // Rotate Root by 90 degrees via handle.
+        let mut tool = BoneTool::default();
+        tool.bone = Some("Root".into());
+        let (o_w, h_w) = rotation_handle(&m, &Space::Drawing, "Root", 20.0, &zero, None).unwrap();
+        assert!(near(o_w, [10.0, 10.0]));
+        assert!(near(h_w, [30.0, 10.0]));
+        assert!(tool.press_rotation_handle(
+            &m,
+            &Space::Drawing,
+            &MAPPER,
+            20.0,
+            screen(h_w),
+            &zero,
+        ));
+        // Drag 90 deg CCW in model space (upward -> smaller screen y).
+        tool.drag_to(screen([10.0, 30.0]));
+        let (name, prev_base) = tool
+            .preview_base(&m, &Space::Drawing, &MAPPER, &zero)
+            .unwrap();
+        assert_eq!(name, "Root");
+        assert!(
+            (prev_base.rotation_degrees - 90.0).abs() < 1.0,
+            "{}",
+            prev_base.rotation_degrees
+        );
+        let (cmd, _) = tool
+            .release_joint(&m, &Space::Drawing, &MAPPER, &zero)
+            .unwrap()
+            .unwrap();
+        m.apply(cmd).unwrap();
+
+        // Reparent Arm to None: world position of Arm must remain identical!
+        let before_world = world_of(&m, m.bones().find("Arm").unwrap(), &zero)
+            .unwrap()
+            .apply([0.0, 0.0]);
+        let reparent = reparent_preserving_world(&m, "Arm", None, &zero).unwrap();
+        m.apply(reparent).unwrap();
+        let after_world = world_of(&m, m.bones().find("Arm").unwrap(), &zero)
+            .unwrap()
+            .apply([0.0, 0.0]);
+        assert!(
+            near(before_world, after_world),
+            "reparenting should preserve world pos: {before_world:?} -> {after_world:?}"
+        );
+
+        // Auto-weight assigns normalized weights summing to 1.0; clear removes them.
+        let (cmd, _) = auto_weight(&m, "Skin", &zero).unwrap();
+        m.apply(cmd).unwrap();
+        let w = weights_of(&m, "Skin").unwrap();
+        for v in &w {
+            let sum: f32 = v.iter().map(|(_, wt)| *wt).sum();
+            assert!((sum - 1.0).abs() < 1e-3, "normalized sum {sum}");
+        }
+        let (cmd, _) = clear_weights(&m, "Skin").unwrap();
+        m.apply(cmd).unwrap();
+        assert!(weights_of(&m, "Skin").unwrap().iter().all(Vec::is_empty));
     }
 }

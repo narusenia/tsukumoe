@@ -385,6 +385,14 @@ pub fn lift_preview(model: &Model, at: &dyn Fn(ParameterId) -> f32, preview: Pre
             }
             _ => Preview::Rotation { name, base },
         },
+        Preview::Bone { name, base } => match bone_place(model, &name, at) {
+            Some(Place::Key { flat, .. }) => Preview::BoneKeyform {
+                name,
+                key: flat,
+                base,
+            },
+            _ => Preview::Bone { name, base },
+        },
         other => other,
     }
 }
