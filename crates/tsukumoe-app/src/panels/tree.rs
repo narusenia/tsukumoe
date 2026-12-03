@@ -49,6 +49,12 @@ pub enum Out {
     SetPart(Selection, Option<String>),
     /// A mirror paste: the op, or a translation key for why it cannot be made.
     Mirror(Result<crate::mesh_tool::Op, &'static str>),
+    /// Activate an existing deform path and switch to the Deform Path tool.
+    SelectDeformPath(u64),
+    /// Delete a deform path by id.
+    DeleteDeformPath(u64),
+    /// Start a new deform path on `target` and switch to the Deform Path tool.
+    NewDeformPath(crate::deform_path::PathTarget),
 }
 
 /// The meshes and deformers among `items`, as command targets.
@@ -157,6 +163,17 @@ fn kind_icon(kind: Kind) -> Icon {
 /// Draws a panel. Returns what the user asked for, to be sent through the
 /// editor's dispatcher.
 pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> Vec<Out> {
+    show_in(ui, model, view, panel, None)
+}
+
+/// Like [`show`], highlighting `active_path` in the Deformers panel's deform-path list.
+pub fn show_in(
+    ui: &mut Ui,
+    model: &Model,
+    view: &mut ViewState,
+    panel: Panel,
+    active_path: Option<u64>,
+) -> Vec<Out> {
     let ctx = ui.ctx().clone();
     let theme = Theme::get(&ctx);
     let mut outs = Vec::new();
@@ -209,7 +226,12 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
         }
     }
 
+    let show_deform_paths = panel == Panel::Deformers && !view.deform_paths.is_empty();
     let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
+    if show_deform_paths {
+        let reserve = (view.deform_paths.paths.len() as f32 * (control + 2.0) + 40.0).min(170.0);
+        scroll = scroll.max_height((ui.available_height() - reserve).max(100.0));
+    }
     let force_scroll = std::mem::take(&mut view.tree_mut(panel).scroll_to_selection);
     let target_index = if force_scroll {
         view.selection()
@@ -528,6 +550,32 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                         .on_hover_text(tr(&ctx, "tree-bound"));
                     after += icon_size + 2.0;
                 }
+                // Attached deform paths: a small spline icon after the name.
+                let path_count = match row.kind {
+                    Kind::Mesh => view.deform_paths.count_for(&crate::deform_path::PathTarget::Mesh {
+                        name: row.name.clone(),
+                    }),
+                    Kind::Warp => view.deform_paths.count_for(&crate::deform_path::PathTarget::Warp {
+                        name: row.name.clone(),
+                    }),
+                    _ => 0,
+                };
+                if path_count > 0 && after + icon_size <= name_right {
+                    let at = Rect::from_center_size(
+                        pos2(after + icon_size / 2.0 - 2.0, rect.center().y),
+                        vec2(icon_size - 3.0, icon_size - 3.0),
+                    );
+                    Icon::Spline
+                        .image(theme.colors.accent, icon_size - 3.0)
+                        .paint_at(ui, at);
+                    ui.interact(at, response.id.with("path-tip"), Sense::hover())
+                        .on_hover_text(tsukumoe_ui::tr_args(
+                            &ctx,
+                            "tree-has-deform-paths",
+                            &[("count", tsukumoe_ui::Arg::from(path_count))],
+                        ));
+                    after += icon_size + 2.0;
+                }
                 if let Some(part) = &row.part {
                     let x = after;
                     if x < name_right - 16.0 {
@@ -751,8 +799,86 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     }
     view.tree_mut(panel).scroll = (shown.state.clamped_offset().y, shown.inner_rect.height());
     view.tree_mut(panel).seen = view.selection().cloned();
+    if show_deform_paths {
+        deform_paths_section(ui, view, panel, active_path, &mut outs);
+    }
     show_row_picker(&ctx, model, &mut outs);
     outs
+}
+
+/// Lists the project's deform paths at the bottom of the Deformers panel so
+/// users can jump directly to any curve or delete it.
+fn deform_paths_section(
+    ui: &mut Ui,
+    view: &ViewState,
+    panel: Panel,
+    active_path: Option<u64>,
+    outs: &mut Vec<Out>,
+) {
+    let ctx = ui.ctx().clone();
+    let filter = view.tree(panel).filter.trim();
+    let paths: Vec<(usize, &crate::deform_path::DeformPath)> = view
+        .deform_paths
+        .paths
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| filter.is_empty() || tree_model::matches(p.target.name(), filter))
+        .collect();
+    ui.separator();
+    let title = format!("{} ({})", tr(&ctx, "tree-deform-paths"), paths.len());
+    tsukumoe_ui::collapsible(ui, "deformers-deform-paths", &title, true, |ui| {
+        if paths.is_empty() {
+            hint(ui, tr(&ctx, "tree-no-matches"));
+            return;
+        }
+        let control = Theme::get(&ctx).metrics.control;
+        egui::ScrollArea::vertical()
+            .id_salt("deformers-paths-scroll")
+            .max_height(130.0)
+            .show(ui, |ui| {
+                for (index, path) in paths {
+                    ui.push_id(("deform-path-row", path.id), |ui| {
+                        ui.horizontal(|ui| {
+                            let is_active = view.tool == crate::actions::Tool::Path
+                                && active_path == Some(path.id);
+                            let label = tsukumoe_ui::tr_args(
+                                &ctx,
+                                "tree-deform-path-row",
+                                &[
+                                    ("index", tsukumoe_ui::Arg::from(index + 1)),
+                                    ("target", tsukumoe_ui::Arg::from(path.target.name())),
+                                    ("points", tsukumoe_ui::Arg::from(path.points.len())),
+                                ],
+                            );
+                            let row_w = (ui.available_width() - control - 4.0).max(60.0);
+                            let r = ui
+                                .allocate_ui(vec2(row_w, control), |ui| {
+                                    tsukumoe_ui::selectable_row(
+                                        ui,
+                                        is_active,
+                                        Some(Icon::Spline),
+                                        &label,
+                                    )
+                                })
+                                .inner;
+                            if r.clicked() {
+                                outs.push(Out::SelectDeformPath(path.id));
+                            }
+                            if icon_button(
+                                ui,
+                                Icon::Trash,
+                                &tr(&ctx, "path-delete"),
+                                Variant::Ghost,
+                            )
+                            .clicked()
+                            {
+                                outs.push(Out::DeleteDeformPath(path.id));
+                            }
+                        });
+                    });
+                }
+            });
+    });
 }
 
 /// A key the panel handles while it has the keyboard.
@@ -1417,6 +1543,25 @@ fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel, outs: 
                 name: new_name,
                 parent,
             }));
+        }
+        if panel == Panel::Deformers {
+            let path_target = match view.selection() {
+                Some(Selection::Mesh(n)) if model.meshes().find(n).is_some() => {
+                    Some(crate::deform_path::PathTarget::Mesh { name: n.clone() })
+                }
+                Some(Selection::Warp(n)) if model.warps().find(n).is_some() => {
+                    Some(crate::deform_path::PathTarget::Warp { name: n.clone() })
+                }
+                _ => None,
+            };
+            ui.add_enabled_ui(path_target.is_some(), |ui| {
+                if icon_button(ui, Icon::Spline, &tr(&ctx, "path-new"), Variant::Secondary)
+                    .clicked()
+                    && let Some(target) = path_target
+                {
+                    outs.push(Out::NewDeformPath(target));
+                }
+            });
         }
         let toggle = |on: bool| if on { Variant::Primary } else { Variant::Ghost };
         for &kind in panel.kinds() {

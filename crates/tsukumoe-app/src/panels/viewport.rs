@@ -103,9 +103,17 @@ pub struct Viewport {
     active_until: Instant,
     scroll: Scroll,
     drag_owner: DragOwner,
+    /// Last Select-mode plain click `(screen_pos, picked)` so repeated clicks at
+    /// the same spot cycle overlapping candidates while moving to a new spot
+    /// always picks the hovered topmost candidate.
+    last_select_click: Option<([f32; 2], Selection)>,
     pub error: Option<String>,
     /// What the select tool's right-click menu asked of the tree; the editor sends it.
     pub menu_outs: Vec<tree::Out>,
+    /// Deform-path drags that produced a model command, applied by the editor together with undo tracking.
+    pub path_releases: Vec<crate::deform_path::PathRelease>,
+    /// Snapshot of `view.deform_paths` before a pure path edit (add/insert/delete/Alt-drag) this frame.
+    pub path_local_before: Option<crate::deform_path::DeformPaths>,
 }
 
 impl Viewport {
@@ -137,8 +145,11 @@ impl Viewport {
             active_until: Instant::now(),
             scroll: Scroll::Zoom,
             drag_owner: DragOwner::None,
+            last_select_click: None,
             error: None,
             menu_outs: Vec::new(),
+            path_releases: Vec::new(),
+            path_local_before: None,
         })
     }
 
@@ -471,9 +482,10 @@ impl Viewport {
                 view.grid_live_cancel = true;
             }
         }
-        // Clear any leftover Select lasso path when not in Select tool.
+        // Clear any leftover Select state when not in Select tool.
         if view.tool != Tool::Select {
             ui.data_mut(|d| d.remove_temp::<Vec<[f32; 2]>>(response.id.with("select-lasso")));
+            self.last_select_click = None;
         }
         let (ops, mut actions) = match view.tool {
             Tool::Mesh => self.mesh_tool_frame(
@@ -856,7 +868,7 @@ impl Viewport {
     /// switches to the matching edit tool on double-click.
     #[allow(clippy::too_many_arguments)]
     fn select_tool_frame(
-        &self,
+        &mut self,
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
@@ -1029,7 +1041,14 @@ impl Viewport {
             deformer.cancel();
         }
 
-        // Hover cursor & highlight.
+        let same_spot_at = |pt: [f32; 2], sel: Option<&Selection>| {
+            self.last_select_click.as_ref().is_some_and(|(c, last)| {
+                (c[0] - pt[0]).hypot(c[1] - pt[1]) <= 6.0 && sel == Some(last)
+            })
+        };
+
+        // Hover cursor & highlight: uses the exact same pick rule as clicking so
+        // what hover highlights is always what a plain click selects.
         if let Some(at) = response.hover_pos() {
             let pt = [at.x, at.y];
             let on_active_handle = active_shape.as_ref().is_some_and(|s| {
@@ -1038,13 +1057,14 @@ impl Viewport {
             });
             if on_active_handle && tool_input && !response.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::Move);
-            } else if let Some(hit) =
-                select_candidates(model, scene, view, &mapper, pt, radius, &param_at)
-                    .into_iter()
-                    .next()
-            {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                view.set_hover(&ctx, hit);
+            } else {
+                let hits = select_candidates(model, scene, view, &mapper, pt, radius, &param_at);
+                if let Some(hit) =
+                    resolve_select_pick(&hits, view.selection(), same_spot_at(pt, view.selection()))
+                {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    view.set_hover(&ctx, hit);
+                }
             }
         }
 
@@ -1063,6 +1083,7 @@ impl Viewport {
                 _ => None,
             };
             view.select_only(hit);
+            self.last_select_click = None;
             if let Some(tool) = next_tool {
                 view.tool = tool;
             }
@@ -1096,28 +1117,27 @@ impl Viewport {
                 != deformer_tool::Hit::Nothing
         {
             deformer.click(shape, &mapper, p, modifiers.shift);
+            self.last_select_click = None;
             return (ops, actions);
         }
         let hits = select_candidates(model, scene, view, &mapper, p, radius, &param_at);
         if hits.is_empty() {
+            self.last_select_click = None;
             if !modifiers.shift {
                 view.clear_selection();
             }
             return (ops, actions);
         }
         if modifiers.shift {
+            self.last_select_click = None;
             view.toggle(hits[0].clone());
             return (ops, actions);
         }
-        // Repeated plain clicks over overlapping items cycle through the stack.
-        let picked = match view.selection() {
-            Some(cur) if hits.len() > 1 => match hits.iter().position(|h| h == cur) {
-                Some(i) => hits[(i + 1) % hits.len()].clone(),
-                None => hits[0].clone(),
-            },
-            _ => hits[0].clone(),
-        };
-        view.select_only(picked);
+        let same_spot = same_spot_at(p, view.selection());
+        let picked = resolve_select_pick(&hits, view.selection(), same_spot)
+            .expect("hits is non-empty");
+        view.select_only(picked.clone());
+        self.last_select_click = Some((p, picked));
         (ops, actions)
     }
 
@@ -1902,7 +1922,7 @@ impl Viewport {
     /// The deform path tool for one frame: pointer input, live preview, overlay, and top context bar.
     #[allow(clippy::too_many_arguments)]
     fn path_tool_frame(
-        &self,
+        &mut self,
         ui: &Ui,
         response: &egui::Response,
         rect: Rect,
@@ -1913,7 +1933,7 @@ impl Viewport {
         tool: &mut PathTool,
         size: (u32, u32),
     ) -> (Vec<Result<Op, ToolError>>, Vec<&'static str>) {
-        let mut ops = Vec::new();
+        let ops = Vec::new();
         let Some(scene) = &self.scene else {
             return (ops, Vec::new());
         };
@@ -1929,6 +1949,7 @@ impl Viewport {
         };
         let model = doc.dispatcher.model();
         let target = resolve_path_target(model, view);
+        let paths_before = view.deform_paths.clone();
 
         // Keep `active_path` aligned with the active target.
         if let Some(t) = &target {
@@ -1958,6 +1979,9 @@ impl Viewport {
             );
         });
         if bar_changed {
+            if view.deform_paths != paths_before {
+                self.path_local_before = Some(paths_before.clone());
+            }
             view.touch();
         }
 
@@ -2127,13 +2151,16 @@ impl Viewport {
                     };
                     tool.drag_to(pt);
                 }
-                if response.drag_stopped_by(primary) {
-                    let (changed, op) = tool.release(&mut view.deform_paths, &space, &mapper);
-                    if changed {
+                if response.drag_stopped_by(primary)
+                    && let Some(release) = tool.release(&space, &mapper)
+                {
+                    if release.op.is_some() {
+                        // Editor commits the model op first, and updates `view.deform_paths`
+                        // + undo delta only when the command succeeds.
+                        self.path_releases.push(release);
+                    } else if let Some(path) = view.deform_paths.get_mut(release.path_id) {
+                        path.points = release.after_points;
                         view.touch();
-                    }
-                    if let Some(op) = op {
-                        ops.push(op);
                     }
                 }
                 if tool_input
@@ -2175,6 +2202,10 @@ impl Viewport {
                     }
                 }
             }
+        }
+
+        if view.deform_paths != paths_before && self.path_local_before.is_none() {
+            self.path_local_before = Some(paths_before);
         }
 
         path_overlay::paint(
@@ -2844,6 +2875,29 @@ fn collect_inactive_deformers(
     out
 }
 
+/// Chooses which candidate in `hits` Select mode hovers and picks.
+///
+/// Always returns `hits[0]` when moving to a new position so hover and click
+/// never disagree; cycles through overlapping candidates only on repeated plain
+/// clicks at the same spot.
+fn resolve_select_pick(
+    hits: &[Selection],
+    current: Option<&Selection>,
+    same_spot: bool,
+) -> Option<Selection> {
+    if hits.is_empty() {
+        return None;
+    }
+    if same_spot
+        && hits.len() > 1
+        && let Some(cur) = current
+        && let Some(i) = hits.iter().position(|h| h == cur)
+    {
+        return Some(hits[(i + 1) % hits.len()].clone());
+    }
+    Some(hits[0].clone())
+}
+
 /// Ordered candidate selections under `at` (screen points) respecting `view.select_filter`.
 fn select_candidates(
     model: &Model,
@@ -3171,5 +3225,37 @@ mod tests {
         // synthetic_row builds rows for Warp even without Parts panel visibility.
         assert!(synthetic_row(&m, &Selection::Warp("W".into())).is_some());
         assert!(synthetic_row(&m, &Selection::Mesh("M".into())).is_some());
+    }
+
+    #[test]
+    fn resolve_select_pick_matches_hover_and_cycles_only_at_same_spot() {
+        let hits = vec![
+            Selection::Mesh("Hair".into()),
+            Selection::Mesh("Face".into()),
+            Selection::Warp("HeadWarp".into()),
+        ];
+        // Moving to a new spot while another overlapping item is selected must
+        // pick the topmost candidate (`hits[0]`), matching what hover highlights.
+        assert_eq!(
+            resolve_select_pick(&hits, Some(&Selection::Mesh("Face".into())), false),
+            Some(Selection::Mesh("Hair".into()))
+        );
+        assert_eq!(
+            resolve_select_pick(&hits, Some(&Selection::Warp("HeadWarp".into())), false),
+            Some(Selection::Mesh("Hair".into()))
+        );
+        // Repeated clicks at the exact same spot cycle through the stack.
+        assert_eq!(
+            resolve_select_pick(&hits, Some(&Selection::Mesh("Hair".into())), true),
+            Some(Selection::Mesh("Face".into()))
+        );
+        assert_eq!(
+            resolve_select_pick(&hits, Some(&Selection::Mesh("Face".into())), true),
+            Some(Selection::Warp("HeadWarp".into()))
+        );
+        assert_eq!(
+            resolve_select_pick(&hits, Some(&Selection::Warp("HeadWarp".into())), true),
+            Some(Selection::Mesh("Hair".into()))
+        );
     }
 }

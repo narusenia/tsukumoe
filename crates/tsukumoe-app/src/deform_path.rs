@@ -17,7 +17,7 @@ use tsukumoe_core::deformer_space::Space;
 use tsukumoe_core::elements::{ParameterId, Point};
 use tsukumoe_core::model::Model;
 
-use crate::mesh_tool::{Mapper, Op, ToolError};
+use crate::mesh_tool::{Mapper, Op};
 use crate::scene::Preview;
 
 /// Where deform paths are stored inside the project archive/folder.
@@ -146,6 +146,30 @@ impl DeformPaths {
 
     pub fn retain_existing(&mut self, model: &Model) {
         self.paths.retain(|p| p.target.exists(model));
+    }
+
+    pub fn rename_mesh(&mut self, from: &str, to: &str) {
+        for p in &mut self.paths {
+            if let PathTarget::Mesh { name } = &mut p.target
+                && name == from
+            {
+                to.clone_into(name);
+            }
+        }
+    }
+
+    pub fn rename_warp(&mut self, from: &str, to: &str) {
+        for p in &mut self.paths {
+            if let PathTarget::Warp { name } = &mut p.target
+                && name == from
+            {
+                to.clone_into(name);
+            }
+        }
+    }
+
+    pub fn count_for(&self, target: &PathTarget) -> usize {
+        self.paths.iter().filter(|p| &p.target == target).count()
     }
 }
 
@@ -409,6 +433,19 @@ pub struct PathTool {
     pub tuning: crate::options::Tuning,
 }
 
+/// Result of releasing a deform-path control-point drag.
+///
+/// The caller applies `after_points` to [`DeformPaths`] only after `op` (when
+/// present) succeeds on the model, so off-key refusals never desynchronize the
+/// curve from the mesh/warp and undo/redo can restore `before_points` in lockstep.
+#[derive(Clone, Debug)]
+pub struct PathRelease {
+    pub path_id: u64,
+    pub before_points: Vec<Point>,
+    pub after_points: Vec<Point>,
+    pub op: Option<Op>,
+}
+
 impl PathTool {
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
@@ -602,21 +639,15 @@ impl PathTool {
         })
     }
 
-    /// Finishes the drag: updates the stored path control points and returns the
-    /// model command (if `deform` was active and the pointer moved past threshold).
-    pub fn release(
-        &mut self,
-        paths: &mut DeformPaths,
-        space: &Space,
-        mapper: &Mapper,
-    ) -> (bool, Option<Result<Op, ToolError>>) {
-        let Some(d) = self.drag.take() else {
-            return (false, None);
-        };
+    /// Finishes the drag without mutating `DeformPaths`, returning the before/after
+    /// control points and optional model command (when `deform` was active and the
+    /// pointer moved past threshold).
+    pub fn release(&mut self, space: &Space, mapper: &Mapper) -> Option<PathRelease> {
+        let d = self.drag.take()?;
         if (d.now_screen[0] - d.start_screen[0]).hypot(d.now_screen[1] - d.start_screen[1])
             < DRAG_THRESHOLD
         {
-            return (false, None);
+            return None;
         }
         let from_w = mapper.to_model(d.start_screen);
         let to_w = mapper.to_model(d.now_screen);
@@ -630,33 +661,33 @@ impl PathTool {
                 }
             }
         }
-        let path_changed = if let Some(path) = paths.get_mut(d.path_id) {
-            path.points = next.clone();
-            true
+        let op = if d.deform && !d.orig_stored.is_empty() {
+            let deformed = apply_bindings(&next, &d.orig_stored, &d.bindings);
+            Some(match d.target {
+                PathTarget::Mesh { name } => (
+                    Command::SetMeshPositions {
+                        name: name.clone(),
+                        positions: deformed,
+                    },
+                    format!("path_deform_mesh: {name}"),
+                ),
+                PathTarget::Warp { name } => (
+                    Command::SetWarpBasePoints {
+                        name: name.clone(),
+                        points: deformed,
+                    },
+                    format!("path_deform_warp: {name}"),
+                ),
+            })
         } else {
-            false
+            None
         };
-        if !d.deform || d.orig_stored.is_empty() {
-            return (path_changed, None);
-        }
-        let deformed = apply_bindings(&next, &d.orig_stored, &d.bindings);
-        let op = match d.target {
-            PathTarget::Mesh { name } => (
-                Command::SetMeshPositions {
-                    name: name.clone(),
-                    positions: deformed,
-                },
-                format!("path_deform_mesh: {name}"),
-            ),
-            PathTarget::Warp { name } => (
-                Command::SetWarpBasePoints {
-                    name: name.clone(),
-                    points: deformed,
-                },
-                format!("path_deform_warp: {name}"),
-            ),
-        };
-        (path_changed, Some(Ok(op)))
+        Some(PathRelease {
+            path_id: d.path_id,
+            before_points: d.orig_points,
+            after_points: next,
+            op,
+        })
     }
 }
 

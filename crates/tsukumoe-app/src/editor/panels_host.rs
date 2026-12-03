@@ -9,9 +9,7 @@ use super::*;
 impl Editor {
     /// The menu as shown now, from [`menu::MENU`] and the editor's state.
     pub fn menu_entries(&self, ctx: &Context) -> Vec<menu::Entry> {
-        let (can_undo, can_redo) = self.doc.as_ref().map_or((false, false), |d| {
-            (d.dispatcher.can_undo(), d.dispatcher.can_redo())
-        });
+        let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
         let state = menu::State {
             has_doc: self.doc.is_some(),
             can_undo,
@@ -59,8 +57,8 @@ impl Editor {
         let name = self.doc.as_ref().map(|d| (d.name().to_owned(), d.dirty()));
         let workspace = self.workspace;
         let has_doc = self.doc.is_some();
-        let can_undo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_undo());
-        let can_redo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_redo());
+        let can_undo = self.can_undo();
+        let can_redo = self.can_redo();
         let with_key = |label_key: &str, action: &str| {
             let base = t(label_key);
             match self.keymap.shortcut_text(&ctx, action) {
@@ -313,6 +311,8 @@ enum PanelEvent {
     Parameter(parameters::Out),
     Timeline(timeline::Out),
     MeshOp(Result<crate::mesh_tool::Op, crate::mesh_tool::ToolError>),
+    PathDeform(crate::deform_path::PathRelease),
+    PathLocalEdit(crate::deform_path::DeformPaths),
     DeformerOpacity(String, f32),
     MoveAxis(String, [f32; 2]),
     FitWarp(String),
@@ -377,6 +377,12 @@ impl Editor {
                 PanelEvent::Parameter(out) => self.apply_parameter_out(ctx, out),
                 PanelEvent::Timeline(out) => self.apply_timeline_out(ctx, out),
                 PanelEvent::MeshOp(op) => self.apply_mesh_op(ctx, op),
+                PanelEvent::PathDeform(release) => {
+                    self.apply_path_deform(ctx, release);
+                }
+                PanelEvent::PathLocalEdit(before) => {
+                    self.record_path_local_edit(before);
+                }
                 PanelEvent::DeformerOpacity(name, opacity) => {
                     self.set_deformer_opacity(ctx, &name, opacity);
                 }
@@ -579,7 +585,13 @@ impl PanelHost for Panels<'_> {
                 if !editor.view.atlas.is_loaded() {
                     editor.view.atlas = Atlas::load(&ctx, &doc.project().files);
                 }
-                for out in tree::show(ui, doc.dispatcher.model(), &mut editor.view, panel) {
+                for out in tree::show_in(
+                    ui,
+                    doc.dispatcher.model(),
+                    &mut editor.view,
+                    panel,
+                    editor.path_tool.active_path,
+                ) {
                     events.push(PanelEvent::Tree(out));
                 }
             }
@@ -694,7 +706,15 @@ impl PanelHost for Panels<'_> {
                             &editor.keymap,
                         );
                         let menu_outs = std::mem::take(&mut vp.menu_outs);
+                        let path_releases = std::mem::take(&mut vp.path_releases);
+                        let path_local_before = vp.path_local_before.take();
                         editor.viewport_hovered = response.hovered();
+                        if let Some(before) = path_local_before {
+                            events.push(PanelEvent::PathLocalEdit(before));
+                        }
+                        for release in path_releases {
+                            events.push(PanelEvent::PathDeform(release));
+                        }
                         for op in ops {
                             events.push(PanelEvent::MeshOp(op));
                         }

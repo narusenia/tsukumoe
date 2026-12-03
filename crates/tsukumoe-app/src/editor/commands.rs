@@ -237,9 +237,12 @@ impl Editor {
                 if renamed && was_selected {
                     self.view.select_only(tree_ops::renamed(kind, &to));
                 }
-                // Anything outside the editor that names it (the runtime API, a .tmod) is
-                // left as it was: say so, once.
                 if renamed {
+                    match kind {
+                        tree_model::Kind::Mesh => self.view.deform_paths.rename_mesh(&from, &to),
+                        tree_model::Kind::Warp => self.view.deform_paths.rename_warp(&from, &to),
+                        _ => {}
+                    }
                     let text = tr(ctx, "tree-rename-external");
                     self.toasts.push(ctx, Tone::Neutral, text);
                 }
@@ -286,6 +289,50 @@ impl Editor {
                     let label = format!("tree_set_part: {}", selection_name(&item));
                     self.submit_labeled(ctx, command, Some(label));
                 }
+            }
+            tree::Out::SelectDeformPath(id) => {
+                if let Some(path) = self.view.deform_paths.get(id).cloned() {
+                    let sel = match path.target {
+                        crate::deform_path::PathTarget::Mesh { name } => Selection::Mesh(name),
+                        crate::deform_path::PathTarget::Warp { name } => Selection::Warp(name),
+                    };
+                    self.view.select_only(sel);
+                    self.path_tool.active_path = Some(id);
+                    self.path_tool.selected_points.clear();
+                    self.path_tool.mode = if path.points.len() >= 2 {
+                        crate::deform_path::PathMode::Edit
+                    } else {
+                        crate::deform_path::PathMode::Add
+                    };
+                    self.view.tool = Tool::Path;
+                    self.view.touch();
+                }
+            }
+            tree::Out::DeleteDeformPath(id) => {
+                let before = self.view.deform_paths.clone();
+                if self.view.deform_paths.remove(id) {
+                    self.record_path_local_edit(before);
+                    self.path_tool.sanitize(&self.view.deform_paths);
+                    self.view.touch();
+                }
+            }
+            tree::Out::NewDeformPath(target) => {
+                let sel = match &target {
+                    crate::deform_path::PathTarget::Mesh { name } => Selection::Mesh(name.clone()),
+                    crate::deform_path::PathTarget::Warp { name } => Selection::Warp(name.clone()),
+                };
+                let before = self.view.deform_paths.clone();
+                let id = self
+                    .view
+                    .deform_paths
+                    .add_path(target, self.path_tool.default_width);
+                self.record_path_local_edit(before);
+                self.view.select_only(sel);
+                self.path_tool.active_path = Some(id);
+                self.path_tool.selected_points.clear();
+                self.path_tool.mode = crate::deform_path::PathMode::Add;
+                self.view.tool = Tool::Path;
+                self.view.touch();
             }
         }
     }

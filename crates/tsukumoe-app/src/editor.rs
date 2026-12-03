@@ -72,6 +72,13 @@ enum LiveOwner {
     MeshGrid(String),
 }
 
+/// Stored before/after control points of one deform-path edit tied to a model command.
+type PathDelta = (
+    u64,
+    Vec<tsukumoe_core::elements::Point>,
+    Vec<tsukumoe_core::elements::Point>,
+);
+
 pub struct Editor {
     pub doc: Option<Document>,
     pub workspace: Workspace,
@@ -121,6 +128,17 @@ pub struct Editor {
     aids_saved: crate::view_aids::ViewAids,
     /// The deform paths as the project has them, to write only on a change.
     paths_saved: crate::deform_path::DeformPaths,
+    /// Per-command deform-path point deltas aligned with `doc.dispatcher.log()`
+    /// so undo, redo, and history jumps restore curve control points in lockstep
+    /// with mesh/warp deformations.
+    path_deltas: Vec<Option<PathDelta>>,
+    /// Last observed `doc.dispatcher.cursor()` for replaying `path_deltas`.
+    last_history_cursor: usize,
+    /// Undo stack for pure deform-path edits (point placement/insertion/deletion/Alt-drag)
+    /// that did not emit a model command, tagged with the dispatcher cursor at edit time.
+    path_local_undo: Vec<(usize, crate::deform_path::DeformPaths)>,
+    /// Redo stack for pure deform-path edits.
+    path_local_redo: Vec<(usize, crate::deform_path::DeformPaths)>,
     pub pie_config: PieConfig,
     /// Whether the system draws the menus (macOS), leaving only the tabs here.
     pub native_menu: bool,
@@ -215,6 +233,10 @@ impl Editor {
             path_tool: crate::deform_path::PathTool::default(),
             aids_saved: Default::default(),
             paths_saved: Default::default(),
+            path_deltas: Vec::new(),
+            last_history_cursor: 0,
+            path_local_undo: Vec::new(),
+            path_local_redo: Vec::new(),
             pie_config,
             native_menu: false,
             pie: None,
@@ -434,7 +456,17 @@ impl Editor {
             doc.dispatcher.submit_labeled(command, label)
         };
         match applied {
-            Ok(()) => true,
+            Ok(()) => {
+                if !amend {
+                    let cursor = doc.dispatcher.cursor();
+                    self.path_deltas.truncate(cursor.saturating_sub(1));
+                    self.path_deltas.push(None);
+                    self.last_history_cursor = cursor;
+                    self.path_local_undo.retain(|(c, _)| *c <= cursor);
+                    self.path_local_redo.clear();
+                }
+                true
+            }
             Err(e) => {
                 self.toasts.push(ctx, Tone::Error, e);
                 false
@@ -477,7 +509,74 @@ impl Editor {
         self.palette.open_at(at);
     }
 
+    /// Applies a deform-path drag that carries a model command, mutating
+    /// `view.deform_paths` and recording its undo delta only when the command succeeds.
+    pub fn apply_path_deform(
+        &mut self,
+        ctx: &Context,
+        release: crate::deform_path::PathRelease,
+    ) -> bool {
+        let Some((command, label)) = release.op else {
+            return false;
+        };
+        if !self.submit_labeled(ctx, command, Some(label)) {
+            return false;
+        }
+        if let Some(path) = self.view.deform_paths.get_mut(release.path_id) {
+            path.points = release.after_points.clone();
+            self.view.touch();
+        }
+        if let Some(idx) = self.last_history_cursor.checked_sub(1)
+            && let Some(slot) = self.path_deltas.get_mut(idx)
+        {
+            *slot = Some((release.path_id, release.before_points, release.after_points));
+        }
+        self.path_local_redo.clear();
+        true
+    }
+
+    /// Records a pure deform-path edit (add/insert/delete/Alt-drag) for local Ctrl+Z/Ctrl+Y.
+    pub fn record_path_local_edit(&mut self, before: crate::deform_path::DeformPaths) {
+        let cursor = self
+            .doc
+            .as_ref()
+            .map_or(0, |d| d.dispatcher.cursor());
+        self.path_local_undo.push((cursor, before));
+        self.path_local_redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        let cursor = doc.dispatcher.cursor();
+        doc.dispatcher.can_undo()
+            || (self.view.tool == Tool::Path
+                && self.path_local_undo.last().is_some_and(|(c, _)| *c == cursor))
+    }
+
+    pub fn can_redo(&self) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        let cursor = doc.dispatcher.cursor();
+        doc.dispatcher.can_redo()
+            || (self.view.tool == Tool::Path
+                && self.path_local_redo.last().is_some_and(|(c, _)| *c == cursor))
+    }
+
     pub fn undo(&mut self) -> bool {
+        if self.view.tool == Tool::Path
+            && let Some(cursor) = self.doc.as_ref().map(|d| d.dispatcher.cursor())
+            && self.path_local_undo.last().is_some_and(|(c, _)| *c == cursor)
+            && let Some((_, prev)) = self.path_local_undo.pop()
+        {
+            self.path_local_redo
+                .push((cursor, std::mem::replace(&mut self.view.deform_paths, prev)));
+            self.path_tool.sanitize(&self.view.deform_paths);
+            self.view.touch();
+            return true;
+        }
         let changed = self.doc.as_mut().is_some_and(|d| d.dispatcher.undo());
         if changed {
             self.sanitize_after_model_change();
@@ -486,6 +585,17 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.view.tool == Tool::Path
+            && let Some(cursor) = self.doc.as_ref().map(|d| d.dispatcher.cursor())
+            && self.path_local_redo.last().is_some_and(|(c, _)| *c == cursor)
+            && let Some((_, next)) = self.path_local_redo.pop()
+        {
+            self.path_local_undo
+                .push((cursor, std::mem::replace(&mut self.view.deform_paths, next)));
+            self.path_tool.sanitize(&self.view.deform_paths);
+            self.view.touch();
+            return true;
+        }
         let changed = self.doc.as_mut().is_some_and(|d| d.dispatcher.redo());
         if changed {
             self.sanitize_after_model_change();
@@ -503,6 +613,28 @@ impl Editor {
         let Some(doc) = self.doc.as_ref() else {
             return;
         };
+        let cursor = doc.dispatcher.cursor();
+        let prev = self.last_history_cursor;
+        if cursor < prev {
+            for idx in (cursor..prev).rev() {
+                if let Some(Some((path_id, before_pts, _))) = self.path_deltas.get(idx)
+                    && let Some(path) = self.view.deform_paths.get_mut(*path_id)
+                {
+                    path.points = before_pts.clone();
+                    self.view.touch();
+                }
+            }
+        } else if cursor > prev {
+            for idx in prev..cursor {
+                if let Some(Some((path_id, _, after_pts))) = self.path_deltas.get(idx)
+                    && let Some(path) = self.view.deform_paths.get_mut(*path_id)
+                {
+                    path.points = after_pts.clone();
+                    self.view.touch();
+                }
+            }
+        }
+        self.last_history_cursor = cursor;
         let model = doc.dispatcher.model();
         let exists = |s: &Selection| match s {
             Selection::Part(n) => model.parts().find(n).is_some(),

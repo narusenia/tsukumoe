@@ -1661,3 +1661,135 @@ fn panel_destructive_removals_require_confirmation() {
             .is_none()
     );
 }
+
+#[test]
+fn deform_path_undo_redo_restores_both_mesh_and_curve_and_tree_can_select_it() {
+    let (mut editor, _fake, ctx) = with_fake(None);
+    editor.open(&fixture()).unwrap();
+    let mesh_name = "TestHair".to_owned();
+    let orig_positions = vec![[0.0, 0.0], [2.0, 0.0], [1.0, 2.0]];
+    editor.submit(
+        &ctx,
+        tsukumoe_core::command::Command::AddPart {
+            name: "TestPart".into(),
+            parent: None,
+        },
+    );
+    editor.submit(
+        &ctx,
+        tsukumoe_core::command::Command::AddMesh {
+            name: mesh_name.clone(),
+            part: "TestPart".into(),
+            positions: orig_positions.clone(),
+            uvs: orig_positions.clone(),
+            indices: vec![0, 1, 2],
+        },
+    );
+
+    // Create a deform path via Deformers panel Out::NewDeformPath.
+    editor.apply_tree_out(
+        &ctx,
+        tree::Out::NewDeformPath(crate::deform_path::PathTarget::Mesh {
+            name: mesh_name.clone(),
+        }),
+    );
+    assert_eq!(editor.view.tool, Tool::Path);
+    let path_id = editor.path_tool.active_path.expect("active path set");
+    let before_pts = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+    let after_pts = vec![[0.0, 0.0], [1.0, 1.5], [2.0, 0.0]];
+    editor.view.deform_paths.get_mut(path_id).unwrap().points = before_pts.clone();
+
+    let moved_positions: Vec<[f32; 2]> = orig_positions
+        .iter()
+        .map(|p| [p[0], p[1] + 0.5])
+        .collect();
+    let applied = editor.apply_path_deform(
+        &ctx,
+        crate::deform_path::PathRelease {
+            path_id,
+            before_points: before_pts.clone(),
+            after_points: after_pts.clone(),
+            op: Some((
+                tsukumoe_core::command::Command::SetMeshPositions {
+                    name: mesh_name.clone(),
+                    positions: moved_positions.clone(),
+                },
+                format!("path_deform_mesh: {mesh_name}"),
+            )),
+        },
+    );
+    assert!(applied);
+    assert_eq!(
+        editor.view.deform_paths.get(path_id).unwrap().points,
+        after_pts
+    );
+
+    // Undo reverts BOTH mesh vertices and curve control points in lockstep.
+    assert!(editor.undo());
+    let mesh_after_undo = editor
+        .doc
+        .as_ref()
+        .unwrap()
+        .dispatcher
+        .model()
+        .meshes()
+        .get(
+            editor
+                .doc
+                .as_ref()
+                .unwrap()
+                .dispatcher
+                .model()
+                .meshes()
+                .find(&mesh_name)
+                .unwrap(),
+        )
+        .unwrap()
+        .positions
+        .clone();
+    assert_eq!(mesh_after_undo, orig_positions);
+    assert_eq!(
+        editor.view.deform_paths.get(path_id).unwrap().points,
+        before_pts
+    );
+
+    // Redo restores BOTH mesh vertices and curve control points.
+    assert!(editor.redo());
+    let mesh_after_redo = editor
+        .doc
+        .as_ref()
+        .unwrap()
+        .dispatcher
+        .model()
+        .meshes()
+        .get(
+            editor
+                .doc
+                .as_ref()
+                .unwrap()
+                .dispatcher
+                .model()
+                .meshes()
+                .find(&mesh_name)
+                .unwrap(),
+        )
+        .unwrap()
+        .positions
+        .clone();
+    assert_eq!(mesh_after_redo, moved_positions);
+    assert_eq!(
+        editor.view.deform_paths.get(path_id).unwrap().points,
+        after_pts
+    );
+
+    // Selecting the path from the Deformers panel switches to Tool::Path and activates it.
+    editor.view.tool = Tool::Select;
+    editor.path_tool.active_path = None;
+    editor.apply_tree_out(&ctx, tree::Out::SelectDeformPath(path_id));
+    assert_eq!(editor.view.tool, Tool::Path);
+    assert_eq!(editor.path_tool.active_path, Some(path_id));
+    assert_eq!(
+        editor.view.selection(),
+        Some(&Selection::Mesh(mesh_name))
+    );
+}

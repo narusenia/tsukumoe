@@ -931,3 +931,6 @@ history-word-shape = shape
 history-word-synthesize = synthesize
 history-word-uv = UV
 history-word-weld = weld
+tree-deform-paths = Deform paths
+tree-deform-path-row = #{ $index } { $target } ({ $points } pts)
+tree-has-deform-paths = { $count } deform paths attached

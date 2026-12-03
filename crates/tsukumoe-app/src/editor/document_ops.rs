@@ -46,6 +46,10 @@ impl Editor {
         self.aids_saved = aids;
         self.view.deform_paths = deform_paths.clone();
         self.paths_saved = deform_paths;
+        self.path_deltas.clear();
+        self.last_history_cursor = 0;
+        self.path_local_undo.clear();
+        self.path_local_redo.clear();
         self.load_tree_views();
         self.mesh_tool = MeshTool::default();
         self.deformer_tool = DeformerTool::default();

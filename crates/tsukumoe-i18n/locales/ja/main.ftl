@@ -927,3 +927,6 @@ history-word-shape = シェイプ
 history-word-synthesize = 自動生成
 history-word-uv = UV
 history-word-weld = 結合
+tree-deform-paths = 変形パス
+tree-deform-path-row = #{ $index } { $target }（{ $points } 点）
+tree-has-deform-paths = 変形パス { $count } 本
