@@ -185,13 +185,18 @@ pub fn show(
     let size = vec2(ui.available_width(), ui.available_height().max(60.0));
     let (outer, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let rect = Rect::from_min_max(pos2(outer.left() + LABEL_WIDTH, outer.top()), outer.max);
-    let (lo, hi) = value_range(model, &curve);
+    super::timeline::wheel(ui, view, &response, rect);
+    let (lo, hi) = view
+        .timeline
+        .drag_range
+        .unwrap_or_else(|| value_range(model, &curve));
     let plane = Plane {
         rect,
         lo,
-        span: hi - lo,
+        span: (hi - lo).max(1e-4),
     };
-    let x_of = |time: f32| rect.left() + view.timeline.x_of(time);
+    let (zoom, scroll) = (view.timeline.zoom, view.timeline.scroll);
+    let x_of = |time: f32| rect.left() + (time - scroll) * zoom;
     let painter = ui.painter_at(outer);
     painter.rect_filled(outer, 0.0, theme.colors.surface);
     let y_step = crate::view_aids::nice_step(hi - lo, (rect.height() / 36.0).clamp(2.0, 8.0));
@@ -276,6 +281,11 @@ pub fn show(
         ));
     }
 
+    if response.dragged_by(egui::PointerButton::Middle) {
+        let dx = response.drag_delta().x;
+        view.timeline.scroll = (view.timeline.scroll - dx / view.timeline.zoom).max(0.0);
+        return;
+    }
     let Some(p) = response.interact_pointer_pos() else {
         return;
     };
@@ -284,7 +294,7 @@ pub fn show(
         plane.value_at(p.y),
     );
     let near = |q: Pos2| (q - p).length() <= HANDLE_HIT;
-    if response.drag_started() {
+    if response.drag_started_by(egui::PointerButton::Primary) {
         let key = (0..curve.key_count()).find(|&k| near(key_pos(k)));
         let control = controls.iter().find(|c| near(c.2));
         if let Some(k) = key {
@@ -306,39 +316,61 @@ pub fn show(
             st.segment = Some(k.min(curve.segments.len().saturating_sub(1)));
             st.work = Some((ci, curve.clone()));
             st.drag = Some(Drag::Keys);
+            st.drag_range = Some((lo, hi));
         } else if let Some(&(s, c, _)) = control {
             let st = &mut view.timeline;
             st.segment = Some(s);
             st.work = Some((ci, curve.clone()));
             st.drag = Some(Drag::Control(s, c));
+            st.drag_range = Some((lo, hi));
         }
     }
-    if response.dragged() {
+    if response.dragged_by(egui::PointerButton::Primary) {
         let st = &mut view.timeline;
         match (st.drag, st.work.as_mut()) {
             (Some(Drag::Keys), Some((_, work))) => {
                 if let Some([kt, kv]) = st.key.and_then(|k| work.key(k)) {
                     let picked = st.picked.clone();
                     move_picked(work, &picked, time - kt, value - kv);
+                    st.apply = true;
                 }
             }
             (Some(Drag::Control(s, c)), Some((_, work))) => {
                 let _ = work.move_control(s, c, [time, value]);
+                st.apply = true;
             }
             _ => {}
         }
     }
-    if response.drag_stopped() {
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
         view.timeline.drag = None;
+        view.timeline.drag_range = None;
     }
-    if response.clicked() {
-        // A click on empty plane moves the playhead and picks the segment under it.
+    if response.clicked_by(egui::PointerButton::Primary) {
+        let key = (0..curve.key_count()).find(|&k| near(key_pos(k)));
         let st = &mut view.timeline;
-        st.seek(time);
-        st.playing = false;
-        st.segment = (0..curve.segments.len())
-            .find(|&s| time < curve.segments[s].end()[0])
-            .or(curve.segments.len().checked_sub(1));
+        if let Some(k) = key {
+            if ui.input(|i| i.modifiers.shift) {
+                if let Some(at) = st.picked.iter().position(|x| *x == k) {
+                    st.picked.remove(at);
+                    st.key = st.picked.last().copied();
+                } else {
+                    st.picked.push(k);
+                    st.key = Some(k);
+                }
+            } else {
+                st.picked = vec![k];
+                st.key = Some(k);
+            }
+            st.segment = Some(k.min(curve.segments.len().saturating_sub(1)));
+        } else {
+            // A click on empty plane moves the playhead and picks the segment under it.
+            st.seek(time);
+            st.playing = false;
+            st.segment = (0..curve.segments.len())
+                .find(|&s| time < curve.segments[s].end()[0])
+                .or(curve.segments.len().checked_sub(1));
+        }
     }
 }
 

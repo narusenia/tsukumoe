@@ -45,8 +45,11 @@ pub struct State {
     /// The keys picked in the curve editor (`key` is the main one).
     pub picked: Vec<usize>,
     pub(super) drag: Option<super::curve_editor::Drag>,
+    /// Locked vertical value range while dragging in the curve editor so the
+    /// y-axis does not auto-rescale under the pointer.
+    pub(super) drag_range: Option<(f32, f32)>,
     /// The playhead moved or the motion changed: the parameters follow.
-    apply: bool,
+    pub(super) apply: bool,
     scrubbing: bool,
     /// The UI pass number on which [`tick`] already advanced playback.
     last_tick_pass: Option<u64>,
@@ -66,6 +69,7 @@ impl Default for State {
             segment: None,
             picked: Vec::new(),
             drag: None,
+            drag_range: None,
             apply: false,
             scrubbing: false,
             last_tick_pass: None,
@@ -96,6 +100,7 @@ impl State {
         self.segment = None;
         self.picked.clear();
         self.drag = None;
+        self.drag_range = None;
         self.playing = false;
         self.time = 0.0;
         self.apply = true;
@@ -324,10 +329,17 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
         return outs;
     };
     actions_row(ui, model, view, &name, &motion, &mut outs);
-    // The curve editor takes the lower part when a curve is picked.
+    // The curve editor takes the lower part when a curve is picked, leaving
+    // room at the bottom for `key_fields` when a key is selected.
     let editor = view.timeline.curve.filter(|i| *i < motion.curves.len());
-    let avail = ui.available_height();
-    let editor_height = editor.map_or(0.0, |_| (avail * 0.5).clamp(120.0, 340.0).min(avail * 0.7));
+    let has_key_fields = view.timeline.curve.zip(view.timeline.key).is_some();
+    let fields_height = if has_key_fields {
+        Theme::get(&ctx).metrics.control + ui.spacing().item_spacing.y + 4.0
+    } else {
+        0.0
+    };
+    let avail = (ui.available_height() - fields_height).max(80.0);
+    let editor_height = editor.map_or(0.0, |_| (avail * 0.5).clamp(110.0, 340.0).min(avail * 0.65));
     ui.scope(|ui| {
         ui.set_max_height((avail - editor_height).max(40.0));
         body(ui, model, view, &name, &motion, &mut outs);
@@ -340,7 +352,13 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState) -> Vec<Out> {
     let fields_active = key_fields(ui, view, &motion);
     commit_work(ui, view, &name, &motion, fields_active, &mut outs);
     if std::mem::take(&mut view.timeline.apply) {
-        apply_playhead(model, &motion, view);
+        let mut live_motion = motion.clone();
+        if let Some((wi, work_curve)) = &view.timeline.work
+            && let Some(slot) = live_motion.curves.get_mut(*wi)
+        {
+            *slot = work_curve.clone();
+        }
+        apply_playhead(model, &live_motion, view);
     }
     outs
 }
@@ -400,8 +418,9 @@ fn toolbar(ui: &mut Ui, model: &Model, view: &mut ViewState, outs: &mut Vec<Out>
             }
             if r.lost_focus() {
                 ui.data_mut(|d| d.remove::<String>(rename_id));
+                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 let trimmed = draft.trim();
-                if !trimmed.is_empty() && trimmed != name {
+                if !escaped && !trimmed.is_empty() && trimmed != name {
                     outs.push(Out::Command(
                         Command::RenameMotion {
                             name: name.clone(),
@@ -409,7 +428,7 @@ fn toolbar(ui: &mut Ui, model: &Model, view: &mut ViewState, outs: &mut Vec<Out>
                         },
                         format!("motion_rename: {name}"),
                     ));
-                    view.timeline.select_motion(Some(trimmed.to_owned()));
+                    view.timeline.motion = Some(trimmed.to_owned());
                 }
             }
             if icon_button(ui, Icon::Trash, &t("timeline-delete"), Variant::Ghost).clicked() {
@@ -502,10 +521,12 @@ fn actions_row(
             let mut fi = curve.fade_in.unwrap_or(0.0);
             let mut fo = curve.fade_out.unwrap_or(0.0);
             let mut fade_changed = false;
+            tsukumoe_ui::hint(ui, t("timeline-curve-fade-in"));
             if let Some(v) = number_edit(ui, fi, 0.0..=60.0, 0.05, &t("timeline-curve-fade-in")) {
                 fi = v;
                 fade_changed = true;
             }
+            tsukumoe_ui::hint(ui, t("timeline-curve-fade-out"));
             if let Some(v) = number_edit(ui, fo, 0.0..=60.0, 0.05, &t("timeline-curve-fade-out")) {
                 fo = v;
                 fade_changed = true;
@@ -549,19 +570,7 @@ fn actions_row(
                 .and_then(|id| Some((p.as_str(), id, model.parts().get(id)?))),
             _ => None,
         };
-        let target_info = if let Some((f, p)) = param {
-            let id = model.parameters().find(f).expect("checked");
-            let has = motion
-                .curves
-                .iter()
-                .any(|c| c.target == CurveTarget::Parameter(id));
-            Some((
-                MotionTarget::Parameter { name: f.to_owned() },
-                f.to_owned(),
-                view.param(f, p),
-                has,
-            ))
-        } else if let Some((p_name, id, part_def)) = part {
+        let target_info = if let Some((p_name, id, part_def)) = part {
             let has = motion
                 .curves
                 .iter()
@@ -578,13 +587,25 @@ fn actions_row(
                 val,
                 has,
             ))
+        } else if let Some((f, p)) = param {
+            let id = model.parameters().find(f).expect("checked");
+            let has = motion
+                .curves
+                .iter()
+                .any(|c| c.target == CurveTarget::Parameter(id));
+            Some((
+                MotionTarget::Parameter { name: f.to_owned() },
+                f.to_owned(),
+                view.param(f, p),
+                has,
+            ))
         } else {
             None
         };
-        ui.add_enabled_ui(target_info.is_some(), |ui| {
+        let can_add = target_info.as_ref().is_some_and(|(_, _, _, has)| !has);
+        ui.add_enabled_ui(can_add, |ui| {
             if button(ui, &t("timeline-add-curve"), Variant::Secondary).clicked()
-                && let Some((target, label, _, has)) = &target_info
-                && !has
+                && let Some((target, label, _, _)) = &target_info
             {
                 outs.push(Out::Command(
                     Command::AddMotionCurve {
@@ -594,6 +615,8 @@ fn actions_row(
                     format!("motion_curve_add: {label}"),
                 ));
             }
+        });
+        ui.add_enabled_ui(target_info.is_some(), |ui| {
             if button(ui, &t("timeline-key-here"), Variant::Secondary).clicked()
                 && let Some((target, label, value, _)) = &target_info
             {
@@ -604,21 +627,42 @@ fn actions_row(
             }
         });
         let selected = view.timeline.curve.zip(view.timeline.key);
+        let delete_key = !ui.ctx().text_edit_focused()
+            && ui.rect_contains_pointer(ui.max_rect())
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+            });
         ui.add_enabled_ui(selected.is_some(), |ui| {
-            if button(ui, &t("timeline-key-delete"), Variant::Secondary).clicked()
+            if (button(ui, &t("timeline-key-delete"), Variant::Secondary).clicked() || delete_key)
                 && let Some((ci, ki)) = selected
                 && let Some(curve) = motion.curves.get(ci)
             {
                 let mut curve = curve.clone();
-                match curve.remove_key(ki) {
-                    Ok(()) => {
-                        outs.push(Out::Command(
-                            set_curve(name, ci, &curve),
-                            format!("motion_key_remove: {name}"),
-                        ));
-                        view.timeline.key = None;
+                let mut to_remove = if view.timeline.picked.len() > 1 {
+                    view.timeline.picked.clone()
+                } else {
+                    vec![ki]
+                };
+                to_remove.sort_unstable();
+                to_remove.dedup();
+                to_remove.reverse();
+                let mut ok = true;
+                for idx in to_remove {
+                    if curve.remove_key(idx).is_err() {
+                        ok = false;
+                        break;
                     }
-                    Err(_) => outs.push(Out::Error("timeline-error-last-key")),
+                }
+                if ok {
+                    outs.push(Out::Command(
+                        set_curve(name, ci, &curve),
+                        format!("motion_key_remove: {name}"),
+                    ));
+                    view.timeline.key = None;
+                    view.timeline.picked.clear();
+                } else {
+                    outs.push(Out::Error("timeline-error-last-key"));
                 }
             }
         });
@@ -832,28 +876,38 @@ fn pointer(
         let i = ((y - rect.top() - RULER_HEIGHT) / LANE_HEIGHT).floor();
         (i >= 0.0 && (i as usize) < curves.len()).then_some(i as usize)
     };
-    if response.drag_started() && p.x >= track.left() {
-        // A key under the pointer is picked; anything else moves the playhead.
-        let hit = lane_of(p.y).and_then(|i| {
+    let (zoom, scroll) = (st.zoom, st.scroll);
+    let hit_key = |pt: Pos2| {
+        lane_of(pt.y).and_then(|i| {
             let lane_y = rect.top() + RULER_HEIGHT + LANE_HEIGHT * (i as f32 + 0.5);
             (0..curves[i].key_count())
                 .find(|&k| {
-                    let x = track.left() + st.x_of(curves[i].key(k).expect("in range")[0]);
-                    (x - p.x).abs() <= KEY_HIT && (lane_y - p.y).abs() <= LANE_HEIGHT / 2.0
+                    let t = curves[i].key(k).expect("in range")[0];
+                    let x = track.left() + (t - scroll) * zoom;
+                    (x - pt.x).abs() <= KEY_HIT && (lane_y - pt.y).abs() <= LANE_HEIGHT / 2.0
                 })
                 .map(|k| (i, k))
-        });
-        match hit {
+        })
+    };
+    if response.dragged_by(egui::PointerButton::Middle) {
+        let dx = response.drag_delta().x;
+        st.scroll = (st.scroll - dx / st.zoom).max(0.0);
+        return;
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) && p.x >= track.left() {
+        // A key under the pointer is picked; anything else moves the playhead.
+        match hit_key(p) {
             Some((i, k)) => {
                 st.curve = Some(i);
                 st.key = Some(k);
+                st.picked = vec![k];
                 st.work = Some((i, curves[i].clone()));
                 st.scrubbing = false;
             }
             None => st.scrubbing = true,
         }
     }
-    if response.dragged() && p.x >= track.left() - 1.0 {
+    if response.dragged_by(egui::PointerButton::Primary) && p.x >= track.left() - 1.0 {
         let time = st.time_at(p.x - track.left()).max(0.0);
         if st.scrubbing {
             st.seek(time);
@@ -862,23 +916,35 @@ fn pointer(
             let lo = k
                 .checked_sub(1)
                 .and_then(|b| curve.key(b))
-                .map_or(0.0, |b| b[0]);
-            let hi = curve.key(k + 1).map_or(f32::MAX, |a| a[0]);
+                .map_or(0.0, |b| b[0] + 1e-4);
+            let hi = curve.key(k + 1).map_or(f32::MAX, |a| (a[0] - 1e-4).max(lo));
             let value = curve.key(k).map_or(0.0, |v| v[1]);
             let _ = curve.move_key(k, time.clamp(lo, hi), value);
+            st.apply = true;
         }
     }
-    if response.drag_stopped() {
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
         st.scrubbing = false;
     }
-    if response.clicked() && p.x >= track.left() {
-        // A click on the ruler or a lane moves the playhead and picks a lane.
-        let time = st.time_at(p.x - track.left()).max(0.0);
-        st.seek(time);
-        st.playing = false;
-        if let Some(i) = lane_of(p.y) {
+    if response.clicked_by(egui::PointerButton::Primary) && p.x >= track.left() {
+        if let Some((i, k)) = hit_key(p) {
             st.curve = Some(i);
-            st.key = None;
+            st.key = Some(k);
+            st.picked = vec![k];
+            if let Some([kt, _]) = curves[i].key(k) {
+                st.seek(kt);
+                st.playing = false;
+            }
+        } else {
+            // A click on the ruler or empty lane moves the playhead and picks a lane.
+            let time = st.time_at(p.x - track.left()).max(0.0);
+            st.seek(time);
+            st.playing = false;
+            if let Some(i) = lane_of(p.y) {
+                st.curve = Some(i);
+                st.key = None;
+                st.picked.clear();
+            }
         }
     }
     if response.double_clicked()
@@ -898,12 +964,12 @@ fn pointer(
     }
 }
 
-/// Ctrl / Cmd and the wheel zoom the time axis; the wheel alone scrolls it.
-fn wheel(ui: &Ui, view: &mut ViewState, response: &egui::Response, track: Rect) {
+/// Ctrl / Cmd and the wheel zoom the time axis; horizontal scroll or Shift + wheel scrolls it.
+pub(super) fn wheel(ui: &Ui, view: &mut ViewState, response: &egui::Response, track: Rect) {
     if !response.hovered() {
         return;
     }
-    let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+    let (zoom, scroll, shift) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta, i.modifiers.shift));
     let st = &mut view.timeline;
     if (zoom - 1.0).abs() > f32::EPSILON
         && let Some(p) = response.hover_pos()
@@ -913,6 +979,8 @@ fn wheel(ui: &Ui, view: &mut ViewState, response: &egui::Response, track: Rect) 
         st.scroll = anchor - (p.x - track.left()) / st.zoom;
     } else if scroll.x != 0.0 {
         st.scroll -= scroll.x / st.zoom;
+    } else if shift && scroll.y != 0.0 {
+        st.scroll -= scroll.y / st.zoom;
     }
     st.scroll = st.scroll.max(0.0);
 }
