@@ -793,20 +793,36 @@ impl Viewport {
             return (ops, actions);
         };
         let ctx = ui.ctx().clone();
-        // Top context bar: filter between All / Mesh / Deformer / Bone.
+        // Top context bar: icon filter buttons for All / Mesh / Deformer / Bone.
         overlay::context_bar(&ctx, overlay_rect, |ui| {
-            for (filter, key) in [
-                (SelectFilter::All, "select-filter-all"),
-                (SelectFilter::Mesh, "select-filter-mesh"),
-                (SelectFilter::Deformer, "select-filter-deformer"),
-                (SelectFilter::Bone, "select-filter-bone"),
+            for (filter, icon, key) in [
+                (
+                    SelectFilter::All,
+                    tsukumoe_ui::Icon::MousePointer,
+                    "select-filter-all",
+                ),
+                (
+                    SelectFilter::Mesh,
+                    tsukumoe_ui::Icon::Image,
+                    "select-filter-mesh",
+                ),
+                (
+                    SelectFilter::Deformer,
+                    tsukumoe_ui::Icon::Grid,
+                    "select-filter-deformer",
+                ),
+                (
+                    SelectFilter::Bone,
+                    tsukumoe_ui::Icon::Bone,
+                    "select-filter-bone",
+                ),
             ] {
                 let variant = if view.select_filter == filter {
                     tsukumoe_ui::Variant::Primary
                 } else {
                     tsukumoe_ui::Variant::Ghost
                 };
-                if tsukumoe_ui::button(ui, &tr(&ctx, key), variant).clicked() {
+                if tsukumoe_ui::icon_button(ui, icon, &tr(&ctx, key), variant).clicked() {
                     view.select_filter = filter;
                 }
             }
