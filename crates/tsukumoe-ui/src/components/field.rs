@@ -159,7 +159,7 @@ pub fn number_edit(
     speed: f64,
     name: &str,
 ) -> Option<f32> {
-    let draft_id = ui.make_persistent_id(("number-draft", name));
+    let draft_id = ui.next_auto_id().with(("number-draft", name));
     let draft = ui.data(|d| d.get_temp::<f32>(draft_id));
     let mut shown = draft.unwrap_or(value);
     let response = number(ui, &mut shown, range, speed, name);

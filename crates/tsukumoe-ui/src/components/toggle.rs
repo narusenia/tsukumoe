@@ -74,10 +74,25 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: &str) -> Response {
     let t = Theme::get(ui.ctx());
     let m = t.metrics;
     let font = TextStyle::Body.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-    let size = vec2(m.icon + m.gap + galley.size().x, m.control.max(m.icon));
+    let avail = ui.available_width();
+    let galley = if !ui.layout().main_dir().is_horizontal()
+        && avail.is_finite()
+        && avail > m.icon + m.gap + 24.0
+    {
+        ui.painter().layout(
+            text.to_owned(),
+            font,
+            Color32::PLACEHOLDER,
+            (avail - m.icon - m.gap).max(24.0),
+        )
+    } else {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+    };
+    let size = vec2(
+        m.icon + m.gap + galley.size().x,
+        m.control.max(m.icon).max(galley.size().y + 4.0),
+    );
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *checked = !*checked;
@@ -94,7 +109,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: &str) -> Response {
         vec2(m.icon, m.icon),
     );
     let (fill, stroke) = match (enabled, *checked, response.hovered()) {
-        (false, _, _) => (c.control, c.border),
+        (false, _, _) => (c.control, c.border_strong),
         (_, true, _) => (c.accent, c.accent),
         (_, false, true) => (c.control_hover, c.border_strong),
         _ => (c.control, c.border_strong),
@@ -108,12 +123,13 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: &str) -> Response {
         StrokeKind::Inside,
     );
     if *checked {
-        let tint = if enabled { c.accent_text } else { c.disabled };
+        // egui already applies `disabled_alpha` inside disabled scopes, so avoid double-fading.
+        let tint = if enabled { c.accent_text } else { c.text_muted };
         Icon::Check
             .image(tint, m.icon - 2.0)
             .paint_at(ui, boxed.shrink(1.0));
     }
-    let color = if enabled { c.text } else { c.disabled };
+    let color = if enabled { c.text } else { c.text_muted };
     let pos = egui::pos2(
         boxed.right() + m.gap,
         rect.center().y - galley.size().y / 2.0,
@@ -131,10 +147,25 @@ pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
     let t = Theme::get(ui.ctx());
     let m = t.metrics;
     let font = TextStyle::Body.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
-    let size = vec2(m.icon + m.gap + galley.size().x, m.control.max(m.icon));
+    let avail = ui.available_width();
+    let galley = if !ui.layout().main_dir().is_horizontal()
+        && avail.is_finite()
+        && avail > m.icon + m.gap + 24.0
+    {
+        ui.painter().layout(
+            text.to_owned(),
+            font,
+            Color32::PLACEHOLDER,
+            (avail - m.icon - m.gap).max(24.0),
+        )
+    } else {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+    };
+    let size = vec2(
+        m.icon + m.gap + galley.size().x,
+        m.control.max(m.icon).max(galley.size().y + 4.0),
+    );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, text));
@@ -144,17 +175,17 @@ pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
     let c = &t.colors;
     let center = egui::pos2(rect.left() + m.icon / 2.0, rect.center().y);
     let (fill, stroke) = match (enabled, response.hovered()) {
-        (false, _) => (c.control, c.border),
+        (false, _) => (c.control, c.border_strong),
         (_, true) => (c.control_hover, c.border_strong),
         _ => (c.control, c.border_strong),
     };
     let painter = ui.painter();
     painter.circle(center, m.icon / 2.0, fill, Stroke::new(1.0, stroke));
     if selected {
-        let dot = if enabled { c.accent } else { c.disabled };
+        let dot = if enabled { c.accent } else { c.text_muted };
         painter.circle_filled(center, m.icon / 2.0 - 3.5, dot);
     }
-    let color = if enabled { c.text } else { c.disabled };
+    let color = if enabled { c.text } else { c.text_muted };
     let pos = egui::pos2(
         rect.left() + m.icon + m.gap,
         rect.center().y - galley.size().y / 2.0,

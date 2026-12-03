@@ -87,6 +87,7 @@ pub fn selectable_row(ui: &mut Ui, selected: bool, icon: Option<Icon>, text: &st
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), m.control), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, text));
+    response.clone().on_hover_cursor(CursorIcon::PointingHand);
     let c = &t.colors;
     let painter = ui.painter();
     if selected {
@@ -99,6 +100,14 @@ pub fn selectable_row(ui: &mut Ui, selected: bool, icon: Option<Icon>, text: &st
     } else if response.hovered() {
         painter.rect_filled(rect, m.radius, c.control_hover);
     }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            m.radius,
+            Stroke::new(1.5, c.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let mut x = rect.left() + m.pad;
     let color = if selected { c.text } else { c.text_muted };
     if let Some(icon) = icon {
@@ -110,9 +119,13 @@ pub fn selectable_row(ui: &mut Ui, selected: bool, icon: Option<Icon>, text: &st
         x += m.icon + m.gap + 2.0;
     }
     let font = TextStyle::Body.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    let text_max = (rect.right() - x - m.pad).max(16.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, Color32::PLACEHOLDER),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(text_max);
+    let galley = ui.painter().layout_job(job);
     let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
     let color = if response.hovered() || selected {
         c.text
@@ -184,6 +197,12 @@ pub fn collapsible<R>(
     );
     let open = open != response.clicked();
     ui.data_mut(|d| d.insert_temp(id, open));
-    let inner = open.then(|| add_contents(ui));
+    let inner = open.then(|| {
+        let out = ui
+            .indent(id.with("body"), |ui| add_contents(ui))
+            .inner;
+        ui.add_space(m.gap);
+        out
+    });
     (response, inner)
 }

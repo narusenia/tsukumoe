@@ -368,19 +368,19 @@ fn pad_section(
         let Some(key) = ui.data(|d| d.get_temp::<Vec<usize>>(target_id)) else {
             return;
         };
-        if ui.button(t("mirror-source")).clicked() {
+        if tsukumoe_ui::menu_item(ui, &t("mirror-source"), None).clicked() {
             view.mirror_source = Some((element.clone(), key.clone()));
             ui.close();
         }
-        if ui.button(t("form-paste")).clicked() {
+        if tsukumoe_ui::menu_item(ui, &t("form-paste"), None).clicked() {
             outs.push(paste_direct_at(model, view, element, &key, 1.0));
             ui.close();
         }
-        if ui.button(t("form-blend")).clicked() {
+        if tsukumoe_ui::menu_item(ui, &t("form-blend"), None).clicked() {
             outs.push(paste_direct_at(model, view, element, &key, 0.5));
             ui.close();
         }
-        if ui.button(t("mirror-paste")).clicked() {
+        if tsukumoe_ui::menu_item(ui, &t("mirror-paste"), None).clicked() {
             outs.push(paste_at(model, view, element, &key));
             ui.close();
         }

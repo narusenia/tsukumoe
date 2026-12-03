@@ -75,7 +75,10 @@ impl Toasts {
         let mut dismiss = None;
         let area = Area::new(Id::unique("tsukumoe-ui-toasts"))
             .order(Order::Tooltip)
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-t.metrics.pad, -t.metrics.pad))
+            .anchor(
+                Align2::RIGHT_BOTTOM,
+                vec2(-t.metrics.pad, -(t.metrics.pad + 28.0)),
+            )
             .show(ctx, |ui| {
                 ui.set_max_width(360.0);
                 ui.spacing_mut().item_spacing.y = t.metrics.gap;
@@ -94,9 +97,20 @@ impl Toasts {
                         .corner_radius(t.metrics.radius)
                         .inner_margin(Margin::symmetric(t.metrics.pad as i8, 6))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
+                            let text_max =
+                                (360.0 - t.metrics.pad * 2.0 - t.metrics.icon - t.metrics.control - t.metrics.gap * 3.0)
+                                    .max(120.0);
+                            ui.horizontal_top(|ui| {
                                 ui.add(toast.tone.icon().image(color, t.metrics.icon));
-                                ui.label(RichText::new(&toast.text).color(t.colors.text));
+                                ui.scope(|ui| {
+                                    ui.set_max_width(text_max);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&toast.text).color(t.colors.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
                                 if icon_button(
                                     ui,
                                     Icon::Close,
@@ -186,15 +200,30 @@ pub fn dialog_sized<R>(
     Some(modal.inner)
 }
 
+/// Applies flat full-width menu row styling inside a local scope.
+fn menu_row_scope<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        v.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        v.widgets.hovered.bg_stroke = Stroke::NONE;
+        v.widgets.active.bg_stroke = Stroke::NONE;
+        add(ui)
+    })
+    .inner
+}
+
 /// A menu entry with an optional shortcut text on the right. Use inside
 /// `ui.menu_button`, a context menu or a popup.
 pub fn menu_item(ui: &mut Ui, text: &str, shortcut: Option<&str>) -> Response {
-    let mut button =
-        egui::Button::new(text).min_size(vec2(160.0, Theme::get(ui.ctx()).metrics.control));
+    let mut button = egui::Button::new(text)
+        .min_size(vec2(160.0, Theme::get(ui.ctx()).metrics.control))
+        .frame_when_inactive(false);
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(shortcut);
     }
-    ui.add(button)
+    menu_row_scope(ui, |ui| ui.add(button))
 }
 
 /// [`menu_item`] with an icon before the text, in the text color; `None` keeps the
@@ -209,11 +238,12 @@ pub fn menu_item_icon(
 ) -> Response {
     let t = Theme::get(ui.ctx());
     let mut button = egui::Button::image_and_text(menu_icon(ui, icon.into(), enabled), text)
-        .min_size(vec2(160.0, t.metrics.control));
+        .min_size(vec2(160.0, t.metrics.control))
+        .frame_when_inactive(false);
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(shortcut);
     }
-    ui.add_enabled(enabled, button)
+    menu_row_scope(ui, |ui| ui.add_enabled(enabled, button))
 }
 
 /// A sub-menu entry laid out like [`menu_item_icon`].
@@ -223,8 +253,17 @@ pub fn menu_sub_icon<R>(
     text: &str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    use egui::containers::menu::SubMenuButton;
+    let t = Theme::get(ui.ctx());
     let image = menu_icon(ui, icon.into(), true);
-    ui.menu_image_text_button(image, text, add_contents)
+    let button = egui::Button::image_and_text(image, text)
+        .right_text(SubMenuButton::arrow_atom(None))
+        .min_size(vec2(160.0, t.metrics.control))
+        .frame_when_inactive(false);
+    let (response, inner) = menu_row_scope(ui, |ui| {
+        SubMenuButton::from_button(button).ui(ui, add_contents)
+    });
+    egui::InnerResponse::new(inner.map(|i| i.inner), response)
 }
 
 /// A sub-menu that stays open when its own contents are clicked (a filter field, a
@@ -236,13 +275,18 @@ pub fn menu_sub_stay_open<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     use egui::containers::menu::{MenuConfig, SubMenuButton};
+    let t = Theme::get(ui.ctx());
     let image = menu_icon(ui, icon.into(), true);
-    let button =
-        egui::Button::image_and_text(image, text).right_text(SubMenuButton::arrow_atom(None));
+    let button = egui::Button::image_and_text(image, text)
+        .right_text(SubMenuButton::arrow_atom(None))
+        .min_size(vec2(160.0, t.metrics.control))
+        .frame_when_inactive(false);
     let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    let (_, inner) = SubMenuButton::from_button(button)
-        .config(config)
-        .ui(ui, add_contents);
+    let (_, inner) = menu_row_scope(ui, |ui| {
+        SubMenuButton::from_button(button)
+            .config(config)
+            .ui(ui, add_contents)
+    });
     inner.map(|i| i.inner)
 }
 
@@ -275,12 +319,13 @@ pub fn menu_item_checked(
         egui::Color32::TRANSPARENT
     };
     let image = crate::icons::Icon::Check.image(color, t.metrics.icon);
-    let mut button =
-        egui::Button::image_and_text(image, text).min_size(vec2(160.0, t.metrics.control));
+    let mut button = egui::Button::image_and_text(image, text)
+        .min_size(vec2(160.0, t.metrics.control))
+        .frame_when_inactive(false);
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(shortcut);
     }
-    let response = ui.add(button);
+    let response = menu_row_scope(ui, |ui| ui.add(button));
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, on, text));
     response
 }

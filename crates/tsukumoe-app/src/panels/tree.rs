@@ -919,7 +919,9 @@ pub fn row_menu(
     if row.kind == Kind::Part || row.expandable {
         ui.separator();
         menu_sub_icon(ui, Icon::ListTree, &tr(&ctx, "tree-children"), |ui| {
-            if row.kind == Kind::Part && ui.button(tr(&ctx, "tree-select-children")).clicked() {
+            if row.kind == Kind::Part
+                && tsukumoe_ui::menu_item(ui, &tr(&ctx, "tree-select-children"), None).clicked()
+            {
                 let meshes = tree_model::meshes_under_part(model, &row.name);
                 if !meshes.is_empty() {
                     view.select_meshes(meshes);
@@ -928,12 +930,12 @@ pub fn row_menu(
             }
             if row.expandable {
                 let key = row.key();
-                if ui.button(tr(&ctx, "tree-open-children")).clicked() {
+                if tsukumoe_ui::menu_item(ui, &tr(&ctx, "tree-open-children"), None).clicked() {
                     view.tree_mut(panel)
                         .set_subtree_open(model, panel, &key, true);
                     ui.close();
                 }
-                if ui.button(tr(&ctx, "tree-close-children")).clicked() {
+                if tsukumoe_ui::menu_item(ui, &tr(&ctx, "tree-close-children"), None).clicked() {
                     view.tree_mut(panel)
                         .set_subtree_open(model, panel, &key, false);
                     ui.close();

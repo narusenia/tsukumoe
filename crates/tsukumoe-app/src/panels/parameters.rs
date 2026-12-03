@@ -589,14 +589,18 @@ fn link_button(ui: &mut Ui, model: &Model, view: &ViewState, name: &str, outs: &
             .map(|(_, n, _)| n.to_owned())
             .filter(|n| n != name && !view.param_links.iter().any(|(a, b)| a == n || b == n))
             .collect();
-        for other in free {
-            if ui.button(&other).clicked() {
-                let mut links = view.param_links.clone();
-                links.push((name.to_owned(), other));
-                outs.push(Out::Links(links));
-                ui.close();
-            }
-        }
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .show(ui, |ui| {
+                for other in free {
+                    if tsukumoe_ui::menu_item(ui, &other, None).clicked() {
+                        let mut links = view.param_links.clone();
+                        links.push((name.to_owned(), other));
+                        outs.push(Out::Links(links));
+                        ui.close();
+                    }
+                }
+            });
     });
 }
 
@@ -749,18 +753,24 @@ fn name_label(
                 .filter(|g| p.group.as_ref() != Some(g))
                 .collect();
             if !groups.is_empty() {
-                ui.menu_button(tr(&ctx, "param-move-to-group"), |ui| {
-                    for group in groups {
-                        if ui.button(&group).clicked() {
-                            outs.extend(param_ops::move_to_group(model, name, &group).map(Out::Op));
-                            ui.close();
-                        }
-                    }
+                tsukumoe_ui::menu_sub_icon(ui, None, &tr(&ctx, "param-move-to-group"), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for group in groups {
+                                if tsukumoe_ui::menu_item(ui, &group, None).clicked() {
+                                    outs.extend(
+                                        param_ops::move_to_group(model, name, &group).map(Out::Op),
+                                    );
+                                    ui.close();
+                                }
+                            }
+                        });
                 });
             }
             ui.separator();
         }
-        if ui.button(tr(&ctx, "param-keyforms-pick")).clicked() {
+        if tsukumoe_ui::menu_item(ui, &tr(&ctx, "param-keyforms-pick"), None).clicked() {
             view.param_source = Some(name.to_owned());
             ui.close();
         }
@@ -775,7 +785,7 @@ fn name_label(
                 "param-keyforms-put",
                 &[("name", Arg::from(source.as_str()))],
             );
-            if ui.button(label).clicked() {
+            if tsukumoe_ui::menu_item(ui, &label, None).clicked() {
                 outs.push(Out::Op((
                     Command::MoveParameterKeyforms {
                         from: source.clone(),
@@ -789,31 +799,39 @@ fn name_label(
         }
         let linked = view.param_links.iter().any(|(a, b)| a == name || b == name);
         if linked {
-            if ui.button(tr(&ctx, "param-unlink")).clicked() {
+            if tsukumoe_ui::menu_item_icon(ui, Icon::Unlink, &tr(&ctx, "param-unlink"), None, true)
+                .clicked()
+            {
                 let mut links = view.param_links.clone();
                 links.retain(|(a, b)| a != name && b != name);
                 outs.push(Out::Links(links));
                 ui.close();
             }
         } else {
-            ui.menu_button(tr(&ctx, "param-link"), |ui| {
-                let free: Vec<String> = model
-                    .parameters()
-                    .iter()
-                    .map(|(_, n, _)| n.to_owned())
-                    .filter(|n| {
-                        n != name && !view.param_links.iter().any(|(a, b)| a == n || b == n)
-                    })
-                    .collect();
-                for other in free {
-                    if ui.button(&other).clicked() {
-                        let mut links = view.param_links.clone();
-                        links.push((name.to_owned(), other));
-                        outs.push(Out::Links(links));
-                        ui.close();
-                    }
-                }
-            });
+            let free: Vec<String> = model
+                .parameters()
+                .iter()
+                .map(|(_, n, _)| n.to_owned())
+                .filter(|n| {
+                    n != name && !view.param_links.iter().any(|(a, b)| a == n || b == n)
+                })
+                .collect();
+            if !free.is_empty() {
+                tsukumoe_ui::menu_sub_icon(ui, Icon::Link, &tr(&ctx, "param-link"), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for other in free {
+                                if tsukumoe_ui::menu_item(ui, &other, None).clicked() {
+                                    let mut links = view.param_links.clone();
+                                    links.push((name.to_owned(), other));
+                                    outs.push(Out::Links(links));
+                                    ui.close();
+                                }
+                            }
+                        });
+                });
+            }
         }
     });
 }
