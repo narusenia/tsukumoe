@@ -116,8 +116,11 @@ pub struct Editor {
     /// The deformer tool's selection and drag; view state, not model.
     pub deformer_tool: DeformerTool,
     pub bone_tool: BoneTool,
+    pub path_tool: crate::deform_path::PathTool,
     /// The view aids as the project has them, to write only on a change.
     aids_saved: crate::view_aids::ViewAids,
+    /// The deform paths as the project has them, to write only on a change.
+    paths_saved: crate::deform_path::DeformPaths,
     pub pie_config: PieConfig,
     /// Whether the system draws the menus (macOS), leaving only the tabs here.
     pub native_menu: bool,
@@ -209,7 +212,9 @@ impl Editor {
             mesh_tool: MeshTool::default(),
             deformer_tool: DeformerTool::default(),
             bone_tool: BoneTool::default(),
+            path_tool: crate::deform_path::PathTool::default(),
             aids_saved: Default::default(),
+            paths_saved: Default::default(),
             pie_config,
             native_menu: false,
             pie: None,

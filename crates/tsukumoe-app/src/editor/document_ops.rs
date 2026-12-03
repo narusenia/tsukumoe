@@ -36,16 +36,20 @@ impl Editor {
     fn install_document(&mut self, doc: Document, path: &Path) -> Result<(), String> {
         let links = doc.param_links();
         let aids = doc.view_aids();
+        let deform_paths = doc.deform_paths();
         self.doc = Some(doc);
         self.store_tree_views();
         self.view = ViewState::default();
         self.view.param_links = links;
         self.view.aids = aids.clone();
         self.aids_saved = aids;
+        self.view.deform_paths = deform_paths.clone();
+        self.paths_saved = deform_paths;
         self.load_tree_views();
         self.mesh_tool = MeshTool::default();
         self.deformer_tool = DeformerTool::default();
         self.bone_tool = BoneTool::default();
+        self.path_tool = crate::deform_path::PathTool::default();
         self.recent.push(path);
         self.persist_state()
     }
@@ -276,6 +280,16 @@ impl Editor {
                 doc.set_view_aids(&self.view.aids);
             }
             self.aids_saved = self.view.aids.clone();
+        }
+    }
+
+    /// Writes the deform paths into the project when they changed.
+    pub fn sync_deform_paths(&mut self) {
+        if self.view.deform_paths != self.paths_saved {
+            if let Some(doc) = self.doc.as_mut() {
+                doc.set_deform_paths(&self.view.deform_paths);
+            }
+            self.paths_saved = self.view.deform_paths.clone();
         }
     }
 

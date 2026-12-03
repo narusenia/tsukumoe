@@ -221,6 +221,37 @@ impl Document {
         }
     }
 
+    /// The deform paths kept with the project (editor-only helper curves; the
+    /// runtime model does not know them).
+    pub fn deform_paths(&self) -> crate::deform_path::DeformPaths {
+        self.project
+            .files
+            .get(crate::deform_path::DEFORM_PATHS_PATH)
+            .map(|b| crate::deform_path::DeformPaths::from_json(b))
+            .unwrap_or_default()
+    }
+
+    /// Stores the deform paths; empty removes the file.
+    pub fn set_deform_paths(&mut self, paths: &crate::deform_path::DeformPaths) {
+        let changed = if paths.is_empty() {
+            self.project
+                .files
+                .remove(crate::deform_path::DEFORM_PATHS_PATH)
+                .is_some()
+        } else {
+            let bytes = paths.to_json();
+            self.project.files.get(crate::deform_path::DEFORM_PATHS_PATH) != Some(&bytes) && {
+                self.project
+                    .files
+                    .insert(crate::deform_path::DEFORM_PATHS_PATH.to_owned(), bytes);
+                true
+            }
+        };
+        if changed {
+            self.extra_dirty = true;
+        }
+    }
+
     /// The view aids kept with the project (grid, guides, ...); the defaults
     /// when there are none.
     pub fn view_aids(&self) -> crate::view_aids::ViewAids {

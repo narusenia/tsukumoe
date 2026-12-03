@@ -191,6 +191,8 @@ pub struct ViewState {
     /// The grid, rulers, guides, snapping, reference image and info box. Kept
     /// with the project (`Document::view_aids`).
     pub aids: crate::view_aids::ViewAids,
+    /// Editor-only deform path curves kept with the project (`Document::deform_paths`).
+    pub deform_paths: crate::deform_path::DeformPaths,
     /// The reference image as a texture, and whether the project's copy was
     /// tried (a copy that does not decode is not tried again). Not saved here:
     /// the image lives in the project.

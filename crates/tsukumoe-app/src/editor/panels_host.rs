@@ -404,6 +404,7 @@ impl PanelHost for Panels<'_> {
         if id == "viewport" {
             editor.show_reference(&ctx);
             editor.sync_aids();
+            editor.sync_deform_paths();
         }
         let mut events = Vec::new();
         let Some(doc) = editor.doc.as_mut() else {

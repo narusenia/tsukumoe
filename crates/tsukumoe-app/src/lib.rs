@@ -10,6 +10,7 @@ pub mod atlas;
 pub mod bone_tool;
 pub mod commands;
 pub mod confirm;
+pub mod deform_path;
 pub mod deformer_ops;
 pub mod deformer_tool;
 pub mod dispatcher;
