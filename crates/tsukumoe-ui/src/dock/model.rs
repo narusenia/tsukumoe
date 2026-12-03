@@ -90,8 +90,12 @@ impl Default for Strip {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Tabs { anchor: String },
+    /// Insert into `anchor`'s tab group at `index` (supports reordering within the same group).
+    TabsAt { anchor: String, index: usize },
     Split { anchor: String, edge: Edge },
     Strip(Side),
+    /// Insert into `side`'s strip at `index` (supports reordering within the same strip).
+    StripAt { side: Side, index: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -251,7 +255,40 @@ impl Layout {
         if !self.contains(id) {
             return false;
         }
-        if let Target::Tabs { anchor } | Target::Split { anchor, .. } = &target {
+        // Reordering within the same tab group (anchor may equal id when there are >= 2 tabs).
+        if let Target::TabsAt { anchor, index } = &target {
+            if let Some(Node::Tabs { tabs, active }) = self.root.find_tabs_mut(anchor)
+                && let Some(old_pos) = tabs.iter().position(|t| t == id)
+            {
+                let item = tabs.remove(old_pos);
+                let mut insert_at = (*index).min(tabs.len() + 1);
+                if old_pos < insert_at {
+                    insert_at = insert_at.saturating_sub(1);
+                }
+                let insert_at = insert_at.min(tabs.len());
+                tabs.insert(insert_at, item);
+                *active = insert_at;
+                return true;
+            }
+        }
+        // Reordering within the same strip.
+        if let Target::StripAt { side, index } = &target {
+            let strip = self.strip_mut(*side);
+            if let Some(old_pos) = strip.panels.iter().position(|p| p == id) {
+                let item = strip.panels.remove(old_pos);
+                let mut insert_at = (*index).min(strip.panels.len() + 1);
+                if old_pos < insert_at {
+                    insert_at = insert_at.saturating_sub(1);
+                }
+                let insert_at = insert_at.min(strip.panels.len());
+                strip.panels.insert(insert_at, item);
+                return true;
+            }
+        }
+        if let Target::Tabs { anchor }
+        | Target::TabsAt { anchor, .. }
+        | Target::Split { anchor, .. } = &target
+        {
             let empty = self.root == Node::tabs(&[]);
             if !empty && (anchor == id && self.group_len(id) == 1 || !self.contains(anchor)) {
                 return false;
@@ -264,13 +301,41 @@ impl Layout {
                 self.strip_mut(side).panels.push(id.to_owned());
                 true
             }
-            Target::Tabs { anchor } => self.place_in_tabs(id, &anchor),
+            Target::StripAt { side, index } => {
+                let panels = &mut self.strip_mut(side).panels;
+                let at = index.min(panels.len());
+                panels.insert(at, id.to_owned());
+                true
+            }
+            Target::Tabs { anchor } => self.place_in_tabs(id, &anchor, None),
+            Target::TabsAt { anchor, index } => self.place_in_tabs(id, &anchor, Some(index)),
             Target::Split { anchor, edge } => self.place_in_split(id, &anchor, edge),
         };
         if !placed {
             *self = before;
         }
         placed
+    }
+
+    /// Returns a strip panel back to the dock (splitting the right side or joining
+    /// the first available tab group when the root is empty).
+    pub fn dock_panel(&mut self, id: &str) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        if self.root.find_tabs_mut(id).is_some() {
+            self.activate(id);
+            return true;
+        }
+        let anchor = self.root.visible_tabs().into_iter().last();
+        match anchor {
+            Some(anchor) => self.move_panel(id, Target::Tabs { anchor }),
+            None => {
+                self.remove(id);
+                self.root = Node::tabs(&[id]);
+                true
+            }
+        }
     }
 
     fn group_len(&self, id: &str) -> usize {
@@ -283,15 +348,16 @@ impl Layout {
         go(&self.root, id).unwrap_or(0)
     }
 
-    fn place_in_tabs(&mut self, id: &str, anchor: &str) -> bool {
+    fn place_in_tabs(&mut self, id: &str, anchor: &str, index: Option<usize>) -> bool {
         if self.root == Node::tabs(&[]) {
             self.root = Node::tabs(&[id]);
             return true;
         }
         match self.root.find_tabs_mut(anchor) {
             Some(Node::Tabs { tabs, active }) => {
-                tabs.push(id.to_owned());
-                *active = tabs.len() - 1;
+                let at = index.map_or(tabs.len(), |i| i.min(tabs.len()));
+                tabs.insert(at, id.to_owned());
+                *active = at;
                 true
             }
             _ => false,
@@ -410,6 +476,14 @@ impl Layout {
             if !strip.pinned {
                 strip.open = None;
             }
+        }
+    }
+
+    /// Closes one side's floating (unpinned) panel.
+    pub fn close_overlay(&mut self, side: Side) {
+        let strip = self.strip_mut(side);
+        if !strip.pinned {
+            strip.open = None;
         }
     }
 
@@ -714,5 +788,39 @@ mod tests {
         let before = layout.clone();
         layout.show_panel("f");
         assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn tabs_and_strips_can_be_reordered_and_returned_to_dock() {
+        let mut layout = Layout::new(Node::tabs(&["a", "b", "c"]));
+        layout.right.panels = vec!["x".into(), "y".into(), "z".into()];
+
+        assert!(layout.move_panel(
+            "a",
+            Target::TabsAt {
+                anchor: "b".into(),
+                index: 2,
+            }
+        ));
+        assert_eq!(
+            layout.root,
+            Node::Tabs {
+                tabs: vec!["b".into(), "a".into(), "c".into()],
+                active: 1,
+            }
+        );
+
+        assert!(layout.move_panel(
+            "z",
+            Target::StripAt {
+                side: Side::Right,
+                index: 0,
+            }
+        ));
+        assert_eq!(layout.right.panels, vec!["z", "x", "y"]);
+
+        assert!(layout.dock_panel("x"));
+        assert!(!layout.right.panels.contains(&"x".to_owned()));
+        assert!(layout.root.find_tabs_mut("x").is_some());
     }
 }

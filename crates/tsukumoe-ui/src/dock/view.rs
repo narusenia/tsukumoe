@@ -64,10 +64,11 @@ enum Action {
     Ratio(Vec<bool>, f32),
     Activate(String),
     Move(String, Target),
+    Dock(String),
     Toggle(Side, String),
     Pin(Side, bool),
     Width(Side, f32),
-    CloseOverlays,
+    CloseOverlay(Side),
 }
 
 struct Zone {
@@ -77,7 +78,14 @@ struct Zone {
 
 enum ZoneKind {
     Group(Vec<String>),
-    Strip(Side),
+    TabBar {
+        tabs: Vec<String>,
+        tab_rects: Vec<Rect>,
+    },
+    Strip {
+        side: Side,
+        item_rects: Vec<Rect>,
+    },
 }
 
 #[derive(Default)]
@@ -87,6 +95,8 @@ struct Frame {
 }
 
 const GAP: f32 = 4.0;
+const MIN_PANE_W: f32 = 140.0;
+const MIN_PANE_H: f32 = 90.0;
 
 /// The edge of `rect` the point is near (within a quarter), or `None` for the
 /// middle, which means "as a tab".
@@ -132,7 +142,7 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
 
     for side in [Side::Left, Side::Right] {
         let strip = layout.strip(side);
-        if strip.panels.is_empty() && !dragging {
+        if strip.panels.is_empty() {
             continue;
         }
         let rect = match side {
@@ -146,10 +156,10 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
             Side::Left => center.min.x += strip_w,
             Side::Right => center.max.x -= strip_w,
         }
-        draw_strip(ui, layout, host, side, rect, &mut frame);
+        let item_rects = draw_strip(ui, layout, host, side, rect, &mut frame);
         frame.zones.push(Zone {
             rect,
-            kind: ZoneKind::Strip(side),
+            kind: ZoneKind::Strip { side, item_rects },
         });
     }
     for side in [Side::Left, Side::Right] {
@@ -157,7 +167,7 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
         if strip.open.is_none() {
             continue;
         }
-        let w = strip.width.min(center.width() * 0.8);
+        let w = strip.width.min((center.width() * 0.8).max(80.0));
         let rect = match side {
             Side::Left => Rect::from_min_size(center.min, vec2(w, center.height())),
             Side::Right => Rect::from_min_size(
@@ -167,8 +177,8 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
         };
         if strip.pinned {
             match side {
-                Side::Left => center.min.x += w + GAP,
-                Side::Right => center.max.x -= w + GAP,
+                Side::Left => center.min.x = (center.min.x + w + GAP).min(center.max.x),
+                Side::Right => center.max.x = (center.max.x - w - GAP).max(center.min.x),
             }
             pinned_panel(ui, layout, host, side, rect, &mut frame);
         } else {
@@ -183,6 +193,25 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
         floating_panel(&ctx, layout, host, side, rect, &open, &mut frame);
     }
     if dragging {
+        // Offer empty edges as overlay drop targets without shifting the dock layout.
+        for side in [Side::Left, Side::Right] {
+            if layout.strip(side).panels.is_empty() {
+                let rect = match side {
+                    Side::Left => Rect::from_min_size(whole.min, vec2(strip_w, whole.height())),
+                    Side::Right => Rect::from_min_size(
+                        pos2(whole.right() - strip_w, whole.top()),
+                        vec2(strip_w, whole.height()),
+                    ),
+                };
+                frame.zones.push(Zone {
+                    rect,
+                    kind: ZoneKind::Strip {
+                        side,
+                        item_rects: Vec::new(),
+                    },
+                });
+            }
+        }
         handle_drop(&ctx, &mut frame);
     }
     for action in frame.actions {
@@ -190,10 +219,11 @@ pub fn show(ui: &mut Ui, layout: &mut Layout, host: &mut impl PanelHost) {
             Action::Ratio(path, r) => drop(layout.set_ratio(&path, r)),
             Action::Activate(id) => layout.activate(&id),
             Action::Move(id, target) => drop(layout.move_panel(&id, target)),
+            Action::Dock(id) => drop(layout.dock_panel(&id)),
             Action::Toggle(side, id) => layout.toggle_strip_panel(side, &id),
             Action::Pin(side, p) => layout.set_pinned(side, p),
             Action::Width(side, w) => layout.set_strip_width(side, w),
-            Action::CloseOverlays => layout.close_overlays(),
+            Action::CloseOverlay(side) => layout.close_overlay(side),
         }
     }
 }
@@ -210,36 +240,109 @@ fn handle_drop(ctx: &Context, frame: &mut Frame) {
         return;
     };
     let t = Theme::get(ctx);
-    let (shade, target) = match &zone.kind {
-        ZoneKind::Strip(side) => (zone.rect, Target::Strip(*side)),
-        ZoneKind::Group(tabs) => {
-            // Prefer an anchor other than the dragged panel itself.
-            let anchor = tabs
+    let [r, g, b, _] = t.colors.accent.to_array();
+    let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("dock-drop")));
+    let target = match &zone.kind {
+        ZoneKind::Strip { side, item_rects } => {
+            let idx = item_rects
                 .iter()
-                .find(|x| **x != dragged.0)
-                .or(tabs.first())
-                .cloned()
-                .unwrap_or_default();
-            match drop_edge(zone.rect, p) {
-                Some(edge) => (edge_rect(zone.rect, edge), Target::Split { anchor, edge }),
-                None => (zone.rect, Target::Tabs { anchor }),
+                .position(|r| p.y < r.center().y)
+                .unwrap_or(item_rects.len());
+            painter.rect_filled(
+                zone.rect,
+                t.metrics.radius,
+                Color32::from_rgba_unmultiplied(r, g, b, 45),
+            );
+            painter.rect_stroke(
+                zone.rect,
+                t.metrics.radius,
+                Stroke::new(1.0, t.colors.accent),
+                egui::StrokeKind::Inside,
+            );
+            if !item_rects.is_empty() {
+                let y = if idx == 0 {
+                    item_rects[0].top() - 1.0
+                } else if idx < item_rects.len() {
+                    (item_rects[idx - 1].bottom() + item_rects[idx].top()) / 2.0
+                } else {
+                    item_rects.last().expect("non-empty").bottom() + 1.0
+                };
+                painter.line_segment(
+                    [pos2(zone.rect.left() + 2.0, y), pos2(zone.rect.right() - 2.0, y)],
+                    Stroke::new(2.5, t.colors.accent),
+                );
+            }
+            Some(Target::StripAt { side: *side, index: idx })
+        }
+        ZoneKind::TabBar { tabs, tab_rects } => {
+            let same_solo = tabs.len() == 1 && tabs[0] == dragged.0;
+            if same_solo {
+                None
+            } else {
+                let anchor = tabs
+                    .iter()
+                    .find(|x| **x != dragged.0)
+                    .or(tabs.first())
+                    .cloned()
+                    .unwrap_or_default();
+                let idx = tab_rects
+                    .iter()
+                    .position(|r| p.x < r.center().x)
+                    .unwrap_or(tab_rects.len());
+                painter.rect_filled(
+                    zone.rect,
+                    t.metrics.radius,
+                    Color32::from_rgba_unmultiplied(r, g, b, 45),
+                );
+                let x = if tab_rects.is_empty() {
+                    zone.rect.left() + 4.0
+                } else if idx == 0 {
+                    tab_rects[0].left() + 1.0
+                } else if idx < tab_rects.len() {
+                    tab_rects[idx].left()
+                } else {
+                    tab_rects.last().expect("non-empty").right() - 1.0
+                };
+                painter.line_segment(
+                    [pos2(x, zone.rect.top() + 2.0), pos2(x, zone.rect.bottom() - 2.0)],
+                    Stroke::new(2.5, t.colors.accent),
+                );
+                Some(Target::TabsAt { anchor, index: idx })
+            }
+        }
+        ZoneKind::Group(tabs) => {
+            // Do not preview an invalid self-drop onto a solo panel.
+            if tabs.len() == 1 && tabs[0] == dragged.0 {
+                None
+            } else {
+                let anchor = tabs
+                    .iter()
+                    .find(|x| **x != dragged.0)
+                    .or(tabs.first())
+                    .cloned()
+                    .unwrap_or_default();
+                let (shade, target) = match drop_edge(zone.rect, p) {
+                    Some(edge) => (edge_rect(zone.rect, edge), Target::Split { anchor, edge }),
+                    None => (zone.rect, Target::Tabs { anchor }),
+                };
+                painter.rect_filled(
+                    shade,
+                    t.metrics.radius,
+                    Color32::from_rgba_unmultiplied(r, g, b, 60),
+                );
+                painter.rect_stroke(
+                    shade,
+                    t.metrics.radius,
+                    Stroke::new(1.0, t.colors.accent),
+                    egui::StrokeKind::Inside,
+                );
+                Some(target)
             }
         }
     };
-    let [r, g, b, _] = t.colors.accent.to_array();
-    let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("dock-drop")));
-    painter.rect_filled(
-        shade,
-        t.metrics.radius,
-        Color32::from_rgba_unmultiplied(r, g, b, 60),
-    );
-    painter.rect_stroke(
-        shade,
-        t.metrics.radius,
-        Stroke::new(1.0, t.colors.accent),
-        egui::StrokeKind::Inside,
-    );
-    if ctx.input(|i| i.pointer.any_released()) {
+    if let Some(target) = target
+        && ctx.input(|i| i.pointer.any_released())
+    {
         frame.actions.push(Action::Move(dragged.0.clone(), target));
     }
 }
@@ -261,12 +364,22 @@ fn draw_strip(
     side: Side,
     rect: Rect,
     frame: &mut Frame,
-) {
+) -> Vec<Rect> {
     let ctx = ui.ctx().clone();
     let t = Theme::get(&ctx);
-    ui.painter().rect_filled(rect, 0.0, t.colors.background);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, t.colors.background);
+    let border_x = match side {
+        Side::Left => rect.right() - 0.5,
+        Side::Right => rect.left() + 0.5,
+    };
+    painter.line_segment(
+        [pos2(border_x, rect.top()), pos2(border_x, rect.bottom())],
+        Stroke::new(1.0, t.colors.border),
+    );
     let strip = layout.strip(side);
     let size = t.metrics.control + 2.0;
+    let mut item_rects = Vec::with_capacity(strip.panels.len());
     for (i, id) in strip.panels.iter().enumerate() {
         let r = Rect::from_min_size(
             pos2(
@@ -275,12 +388,17 @@ fn draw_strip(
             ),
             vec2(rect.width() - 4.0, size),
         );
+        item_rects.push(r);
+        if r.top() >= rect.bottom() {
+            continue;
+        }
         let open = strip.open.as_deref() == Some(id.as_str());
         let resp = ui.interact(
-            r,
+            r.intersect(rect),
             Id::unique(("dock-strip", side as u8, id)),
             Sense::click_and_drag(),
         );
+        resp.clone().on_hover_cursor(CursorIcon::PointingHand);
         let title = host.title(&ctx, id);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, true, open, title.as_str())
@@ -291,9 +409,20 @@ fn draw_strip(
             } else {
                 t.colors.surface
             };
-            ui.painter().rect_filled(r, t.metrics.radius, fill);
+            painter.rect_filled(r, t.metrics.radius, fill);
         }
-        let color = if open {
+        if open {
+            let bar_x = match side {
+                Side::Left => rect.left(),
+                Side::Right => rect.right() - 2.5,
+            };
+            painter.rect_filled(
+                Rect::from_min_size(pos2(bar_x, r.top() + 3.0), vec2(2.5, r.height() - 6.0)),
+                1.0,
+                t.colors.accent,
+            );
+        }
+        let color = if open || resp.hovered() {
             t.colors.text
         } else {
             t.colors.text_muted
@@ -320,6 +449,7 @@ fn draw_strip(
         }
         resp.context_menu(|ui| tab_menu(ui, id, Some(side), frame));
     }
+    item_rects
 }
 
 fn tab_menu(ui: &mut Ui, id: &str, in_strip: Option<Side>, frame: &mut Frame) {
@@ -330,6 +460,9 @@ fn tab_menu(ui: &mut Ui, id: &str, in_strip: Option<Side>, frame: &mut Frame) {
             ui.close();
         }
     };
+    if in_strip.is_some() {
+        item(ui, "dock-return", Action::Dock(id.to_owned()));
+    }
     if in_strip != Some(Side::Left) {
         item(
             ui,
@@ -359,7 +492,7 @@ fn panel_frame(ui: &mut Ui, rect: Rect, fill: Color32, panel: &str, add: impl Fn
     add(&mut child);
 }
 
-/// A strip panel's header: its title, a pin toggle and a "back to dock" menu.
+/// A strip panel's header: draggable title to dock it back, a pin toggle and a close button.
 fn strip_header(
     ui: &mut Ui,
     host: &impl PanelHost,
@@ -370,7 +503,16 @@ fn strip_header(
 ) {
     let ctx = ui.ctx().clone();
     ui.horizontal(|ui| {
-        ui.label(host.title(&ctx, id));
+        let title_resp = ui
+            .add(
+                egui::Label::new(egui::RichText::new(host.title(&ctx, id)).strong())
+                    .sense(Sense::click_and_drag()),
+            )
+            .on_hover_cursor(CursorIcon::Grab);
+        if title_resp.drag_started() {
+            DragAndDrop::set_payload(&ctx, Dragged(id.to_owned()));
+        }
+        title_resp.context_menu(|ui| tab_menu(ui, id, Some(side), frame));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if crate::components::icon_button(
                 ui,
@@ -451,18 +593,32 @@ fn floating_panel(
         .order(Order::Foreground)
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
-            ui.set_clip_rect(rect);
+            let shadow = egui::Shadow {
+                offset: [if side == Side::Right { -2 } else { 2 }, 2],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_black_alpha(if t.dark { 120 } else { 40 }),
+            };
+            ui.painter()
+                .add(shadow.as_shape(rect, egui::CornerRadius::same(t.metrics.radius as u8)));
+            ui.set_clip_rect(rect.expand(4.0));
             ui.allocate_rect(rect, Sense::click());
             panel_frame(ui, rect, t.colors.surface_raised, id, |ui| {
                 strip_header(ui, host, side, id, pinned, frame);
                 host.ui(ui, id);
             });
-            // Inner-edge resize handle so floating overlays can be resized too.
+            ui.painter().rect_stroke(
+                rect,
+                t.metrics.radius,
+                Stroke::new(1.0, t.colors.border_strong),
+                egui::StrokeKind::Inside,
+            );
+            // Outer-edge resize handle so it never competes with scrollbars inside the panel.
             let x = match side {
-                Side::Left => rect.right() - GAP,
-                Side::Right => rect.left(),
+                Side::Left => rect.right() - 2.0,
+                Side::Right => rect.left() - 4.0,
             };
-            let handle = Rect::from_min_size(pos2(x, rect.top()), vec2(GAP, rect.height()));
+            let handle = Rect::from_min_size(pos2(x, rect.top()), vec2(6.0, rect.height()));
             let resp = ui.interact(
                 handle,
                 Id::unique(("dock-overlay-width", side as u8)),
@@ -481,7 +637,7 @@ fn floating_panel(
                 frame.actions.push(Action::Width(side, w));
             }
         });
-    // A press elsewhere (not on this panel, not on a strip button) closes it.
+    // A press elsewhere (not on this panel, not on its strip, and not on a modal/popup) closes it.
     let strip_w = t.metrics.control + 6.0;
     let strip_rect = match side {
         Side::Left => Rect::from_min_max(
@@ -499,8 +655,9 @@ fn floating_panel(
         && !area.response.rect.contains(p)
         && !strip_rect.contains(p)
         && !ctx.any_popup_open()
+        && DragAndDrop::payload::<Dragged>(ctx).is_none()
     {
-        frame.actions.push(Action::CloseOverlays);
+        frame.actions.push(Action::CloseOverlay(side));
     }
 }
 
@@ -520,11 +677,18 @@ fn draw_node(
             } else {
                 rect.height()
             };
-            let first = ((total - GAP) * ratio).max(0.0);
+            let usable = (total - GAP).max(0.0);
+            let min_each = (if horizontal { MIN_PANE_W } else { MIN_PANE_H }).min(usable * 0.5);
+            let first = (usable * ratio).clamp(min_each, (usable - min_each).max(min_each));
+            let second_start = if horizontal {
+                (rect.left() + first + GAP).min(rect.right())
+            } else {
+                (rect.top() + first + GAP).min(rect.bottom())
+            };
             let (ra, rb, bar) = if horizontal {
                 (
                     Rect::from_min_size(rect.min, vec2(first, rect.height())),
-                    Rect::from_min_max(pos2(rect.left() + first + GAP, rect.top()), rect.max),
+                    Rect::from_min_max(pos2(second_start, rect.top()), rect.max),
                     Rect::from_min_size(
                         pos2(rect.left() + first, rect.top()),
                         vec2(GAP, rect.height()),
@@ -533,7 +697,7 @@ fn draw_node(
             } else {
                 (
                     Rect::from_min_size(rect.min, vec2(rect.width(), first)),
-                    Rect::from_min_max(pos2(rect.left(), rect.top() + first + GAP), rect.max),
+                    Rect::from_min_max(pos2(rect.left(), second_start), rect.max),
                     Rect::from_min_size(
                         pos2(rect.left(), rect.top() + first),
                         vec2(rect.width(), GAP),
@@ -541,7 +705,7 @@ fn draw_node(
                 )
             };
             let id = Id::unique(("dock-split", path.clone()));
-            let resp = ui.interact(bar, id, Sense::drag());
+            let resp = ui.interact(bar.expand(1.5), id, Sense::drag());
             let t = Theme::get(ui.ctx());
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(if horizontal {
@@ -550,14 +714,26 @@ fn draw_node(
                     CursorIcon::ResizeVertical
                 });
                 ui.painter().rect_filled(bar, 0.0, t.colors.border_strong);
+            } else if horizontal {
+                let cx = bar.center().x;
+                ui.painter().line_segment(
+                    [pos2(cx, bar.top()), pos2(cx, bar.bottom())],
+                    Stroke::new(1.0, t.colors.border.gamma_multiply(0.5)),
+                );
+            } else {
+                let cy = bar.center().y;
+                ui.painter().line_segment(
+                    [pos2(bar.left(), cy), pos2(bar.right(), cy)],
+                    Stroke::new(1.0, t.colors.border.gamma_multiply(0.5)),
+                );
             }
             if resp.dragged()
                 && let Some(p) = resp.interact_pointer_pos()
             {
                 let (pos, start, len) = if horizontal {
-                    (p.x, rect.left(), total - GAP)
+                    (p.x, rect.left(), usable)
                 } else {
-                    (p.y, rect.top(), total - GAP)
+                    (p.y, rect.top(), usable)
                 };
                 frame.actions.push(Action::Ratio(
                     path.clone(),
@@ -588,11 +764,11 @@ fn draw_tabs(
     let t = Theme::get(&ctx);
     let m = t.metrics;
     ui.painter().rect_filled(rect, m.radius, t.colors.surface);
-    frame.zones.push(Zone {
-        rect,
-        kind: ZoneKind::Group(tabs.to_vec()),
-    });
     let bar_h = m.control + 2.0;
+    let body = Rect::from_min_max(
+        pos2(rect.left(), (rect.top() + bar_h + 1.0).min(rect.bottom())),
+        rect.max,
+    );
     let font = FontId::proportional(m.text);
     let titles: Vec<String> = tabs.iter().map(|id| host.title(&ctx, id)).collect();
     let name_width = |ui: &Ui, title: &str| {
@@ -601,8 +777,6 @@ fn draw_tabs(
             .size()
             .x
     };
-    // Which tabs show their name: as chosen, then only the selected one, then none, so
-    // that the tabs always fit in the width of the group.
     let widths = |names: &dyn Fn(usize) -> bool| -> Vec<f32> {
         titles
             .iter()
@@ -633,8 +807,12 @@ fn draw_tabs(
             break;
         }
     }
-    let bar_rect = Rect::from_min_size(rect.min, vec2(rect.width(), bar_h));
+    let overflowed = tabs.len() > 1
+        && sizes[..tabs.len().saturating_sub(1)].iter().sum::<f32>() >= rect.width();
+    let overflow_w = if overflowed { m.control } else { 0.0 };
+    let bar_rect = Rect::from_min_size(rect.min, vec2((rect.width() - overflow_w).max(0.0), bar_h));
     let bar_painter = ui.painter_at(bar_rect);
+    let mut tab_rects = Vec::with_capacity(tabs.len());
     let mut x = rect.left();
     for (i, id) in tabs.iter().enumerate() {
         let title = &titles[i];
@@ -642,6 +820,7 @@ fn draw_tabs(
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, bar_h));
         x += w;
         let visible_r = r.intersect(bar_rect);
+        tab_rects.push(if visible_r.width() > 0.0 { visible_r } else { r });
         if visible_r.width() <= 0.0 {
             continue;
         }
@@ -650,6 +829,7 @@ fn draw_tabs(
             Id::unique(("dock-tab", path.to_vec(), id)),
             Sense::click_and_drag(),
         );
+        resp.clone().on_hover_cursor(CursorIcon::PointingHand);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, true, active == i, title.as_str())
         });
@@ -666,7 +846,6 @@ fn draw_tabs(
         } else {
             t.colors.text_muted
         };
-        // The icon (or the initial), then the name when it is shown.
         let slot = Rect::from_min_size(r.min, vec2(m.icon + 2.0 * m.pad, bar_h));
         if slot.right() <= bar_rect.right() + 2.0 {
             match host.icon(id) {
@@ -708,12 +887,53 @@ fn draw_tabs(
         }
         resp.context_menu(|ui| tab_menu(ui, id, None, frame));
     }
+    if overflowed {
+        let ov_rect = Rect::from_min_size(pos2(bar_rect.right(), rect.top()), vec2(overflow_w, bar_h));
+        let ov = ui.interact(
+            ov_rect,
+            Id::unique(("dock-tab-overflow", path.to_vec())),
+            Sense::click(),
+        );
+        ov.clone().on_hover_cursor(CursorIcon::PointingHand);
+        if ov.hovered() {
+            ui.painter()
+                .rect_filled(ov_rect.shrink2(vec2(2.0, 3.0)), m.radius, t.colors.control_hover);
+        }
+        Icon::ChevronDown
+            .image(t.colors.text_muted, m.icon - 2.0)
+            .paint_at(
+                ui,
+                Rect::from_center_size(ov_rect.center(), vec2(m.icon - 2.0, m.icon - 2.0)),
+            );
+        egui::Popup::menu(&ov).show(|ui| {
+            for (i, id) in tabs.iter().enumerate() {
+                if crate::components::menu_item_checked(ui, &titles[i], None, Some(i == active))
+                    .clicked()
+                {
+                    frame.actions.push(Action::Activate(id.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+    // Register body first, then tab bar, so dropping onto the tab bar always adds/reorders tabs
+    // instead of splitting vertically.
+    frame.zones.push(Zone {
+        rect: body,
+        kind: ZoneKind::Group(tabs.to_vec()),
+    });
+    frame.zones.push(Zone {
+        rect: Rect::from_min_size(rect.min, vec2(rect.width(), bar_h)),
+        kind: ZoneKind::TabBar {
+            tabs: tabs.to_vec(),
+            tab_rects,
+        },
+    });
     ui.painter().hline(
         rect.x_range(),
         rect.top() + bar_h,
         Stroke::new(1.0, t.colors.border),
     );
-    let body = Rect::from_min_max(pos2(rect.left(), rect.top() + bar_h + 1.0), rect.max);
     if let Some(id) = tabs.get(active) {
         panel_frame(ui, body, Color32::TRANSPARENT, id, |ui| host.ui(ui, id));
     }

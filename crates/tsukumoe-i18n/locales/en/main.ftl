@@ -59,6 +59,7 @@ spout-status-publishing = Publishing
 
 dock-move-left = Move to left side
 dock-move-right = Move to right side
+dock-return = Return to dock
 dock-pin = Pin panel
 dock-unpin = Unpin panel
 

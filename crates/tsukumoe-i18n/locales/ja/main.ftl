@@ -55,6 +55,7 @@ spout-status-publishing = 公開中
 
 dock-move-left = 左サイドへ移動
 dock-move-right = 右サイドへ移動
+dock-return = ドックに戻す
 dock-pin = パネルを固定
 dock-unpin = パネルの固定を解除
 
