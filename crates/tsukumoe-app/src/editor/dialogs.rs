@@ -137,6 +137,8 @@ impl Editor {
         let focus_first = self.last_dialog_id != Some(id);
         self.last_dialog_id = Some(id);
         tsukumoe_ui::dialog(ctx, id, &title, &mut open, |ui| {
+            let mut enter_commit = false;
+            let mut is_info_only = false;
             match &mut dialog {
                 Dialog::Open(text)
                 | Dialog::SaveAs(text)
@@ -148,6 +150,8 @@ impl Editor {
                     if focus_first {
                         r.request_focus();
                     }
+                    enter_commit =
+                        (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
                 Dialog::NewProject(text)
                 | Dialog::SaveAsFolder(text)
@@ -157,21 +161,38 @@ impl Editor {
                     if focus_first {
                         r.request_focus();
                     }
+                    enter_commit =
+                        (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
                 Dialog::NewFromPsd(psd, folder) => {
                     let name = t("dialog-psd-file-path");
-                    let r = text_input(ui, psd, &name, &name);
+                    let r1 = text_input(ui, psd, &name, &name);
                     if focus_first {
-                        r.request_focus();
+                        r1.request_focus();
                     }
                     let name = t("dialog-folder-path");
-                    text_input(ui, folder, &name, &name);
+                    let r2 = text_input(ui, folder, &name, &name);
+                    if (r1.has_focus() || r1.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        r2.request_focus();
+                    } else if (r2.has_focus() || r2.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        enter_commit = true;
+                    }
                 }
                 Dialog::ExportProblems(problems) => {
+                    is_info_only = true;
                     hint(ui, t("dialog-export-problems-body"));
-                    for p in problems.iter() {
-                        label(ui, p.clone());
-                    }
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for p in problems.iter() {
+                                ui.add(egui::Label::new(p).wrap());
+                            }
+                        });
                 }
                 Dialog::SaveLayout(text) => {
                     let name = t("layout-name");
@@ -179,6 +200,8 @@ impl Editor {
                     if focus_first {
                         r.request_focus();
                     }
+                    enter_commit =
+                        (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
                 Dialog::ConfirmPreset(_) => {
                     hint(ui, t("layout-confirm-body"));
@@ -206,15 +229,30 @@ impl Editor {
                 _ => false,
             };
             // The confirming button sits at the right edge, the way out beside it.
+            let mut cancel_focused = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled_ui(!blank, |ui| {
-                    done = button(ui, &t("dialog-ok"), Variant::Primary).clicked();
-                });
-                if button(ui, &t("dialog-cancel"), Variant::Secondary).clicked() {
-                    cancel = true;
+                if is_info_only {
+                    if button(ui, &t("dialog-close"), Variant::Primary).clicked() {
+                        cancel = true;
+                    }
+                } else {
+                    ui.add_enabled_ui(!blank, |ui| {
+                        done = button(ui, &t("dialog-ok"), Variant::Primary).clicked();
+                    });
+                    let cancel_btn = button(ui, &t("dialog-cancel"), Variant::Secondary);
+                    cancel_focused = cancel_btn.has_focus();
+                    if cancel_btn.clicked() {
+                        cancel = true;
+                    }
                 }
             });
-            done |= !blank && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if matches!(dialog, Dialog::ConfirmPreset(_))
+                && !cancel_focused
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                done = true;
+            }
+            done |= !blank && enter_commit;
         });
         open &= !cancel;
         if done {
@@ -412,7 +450,7 @@ impl Editor {
                 ui.add_space(4.0);
                 checkbox(ui, &mut pending.skip, &t("confirm-skip"));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     done |= button(ui, &t("confirm-delete"), Variant::Danger).clicked();
                     let cancel = button(ui, &t("dialog-cancel"), Variant::Secondary);
                     if !pending.shown {
@@ -453,22 +491,35 @@ impl Editor {
         let mut load = false;
         let mut confirm = false;
         let mut cancel = false;
+        let mut go_back = false;
         let mut remove: Option<(String, bool)> = None;
         let mut matched: Option<(String, Option<String>)> = None;
         let none = t("psd-none");
         let title = t("psd-title");
+        let focus_first = self.last_dialog_id != Some("dialog-psd-import");
+        self.last_dialog_id = Some("dialog-psd-import");
+        let path_blank = state.path.trim().is_empty();
         tsukumoe_ui::dialog_sized(ctx, "dialog-psd-import", &title, 640.0, open, |ui| {
             match state.stage {
                 Stage::Path => {
                     let name = t("psd-path");
                     let response = text_input(ui, &mut state.path, &name, &name);
-                    response.request_focus();
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if focus_first {
+                        response.request_focus();
+                    }
+                    if !path_blank
+                        && (response.has_focus() || response.lost_focus())
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
                         load = true;
                     }
                 }
                 Stage::Loading => {
-                    hint(ui, t("psd-loading"));
+                    let msg = match state.progress() {
+                        Some((done, total)) => format!("{} ({done} / {total})", t("psd-loading")),
+                        None => t("psd-loading"),
+                    };
+                    hint(ui, msg);
                 }
                 Stage::Review => {
                     hint(ui, state.path.clone());
@@ -527,18 +578,32 @@ impl Editor {
                                 });
                             }
                         });
-                    for note in state.notes() {
-                        hint(ui, format!("{}: {}", note.layer, note.message));
+                    if !state.notes().is_empty() {
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("psd-notes")
+                            .max_height(100.0)
+                            .show(ui, |ui| {
+                                for note in state.notes() {
+                                    hint(ui, format!("{}: {}", note.layer, note.message));
+                                }
+                            });
                     }
                 }
             }
             if let Some(e) = &state.error {
-                tsukumoe_ui::badge(ui, e, Tone::Error);
+                ui.add_space(4.0);
+                let color = tsukumoe_ui::Theme::get(ctx).colors.error;
+                ui.add(egui::Label::new(egui::RichText::new(e).color(color)).wrap());
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match state.stage {
-                    Stage::Path => load |= button(ui, &t("psd-read"), Variant::Primary).clicked(),
+                    Stage::Path => {
+                        ui.add_enabled_ui(!path_blank, |ui| {
+                            load |= button(ui, &t("psd-read"), Variant::Primary).clicked();
+                        });
+                    }
                     Stage::Loading => {}
                     Stage::Review => {
                         ui.add_enabled_ui(state.can_confirm(), |ui| {
@@ -547,8 +612,18 @@ impl Editor {
                     }
                 }
                 cancel = button(ui, &t("dialog-cancel"), Variant::Secondary).clicked();
+                if state.stage == Stage::Review
+                    && state.created.is_none()
+                    && button(ui, &t("psd-back"), Variant::Ghost).clicked()
+                {
+                    go_back = true;
+                }
             });
         });
+        if go_back {
+            state.back_to_path();
+            self.last_dialog_id = None;
+        }
         if let Some((key, value)) = remove {
             state.set_remove(&key, value, doc);
         }

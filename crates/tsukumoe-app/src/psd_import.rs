@@ -6,6 +6,8 @@
 //! a window. The dialog in `editor.rs` only shows and edits it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use tsukumoe_psd::{Action, Choices, Limits, MAP_PATH, Note, Plan, Prepared, texture_paths};
@@ -59,6 +61,7 @@ pub struct PsdImport {
     prepared: Option<Prepared>,
     plan: Option<Plan>,
     loading: Option<Receiver<Result<Prepared, String>>>,
+    progress: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 impl Default for PsdImport {
@@ -79,7 +82,23 @@ impl PsdImport {
             prepared: None,
             plan: None,
             loading: None,
+            progress: Arc::new((AtomicUsize::new(0), AtomicUsize::new(0))),
         }
+    }
+
+    /// Returns `(done, total)` progress while reading a PSD, if reported.
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        let total = self.progress.1.load(Ordering::Relaxed);
+        (total > 0).then(|| (self.progress.0.load(Ordering::Relaxed).min(total), total))
+    }
+
+    /// Returns from the review stage back to path entry to choose another PSD.
+    pub fn back_to_path(&mut self) {
+        self.stage = Stage::Path;
+        self.error = None;
+        self.plan = None;
+        self.prepared = None;
+        self.loading = None;
     }
 
     pub fn plan(&self) -> Option<&Plan> {
@@ -96,12 +115,18 @@ impl PsdImport {
         if path.is_empty() {
             return;
         }
+        self.progress.0.store(0, Ordering::Relaxed);
+        self.progress.1.store(0, Ordering::Relaxed);
+        let prog = Arc::clone(&self.progress);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(Prepared::open(
                 Path::new(&path),
                 Limits::default(),
-                |_, _| {},
+                move |done, total| {
+                    prog.0.store(done, Ordering::Relaxed);
+                    prog.1.store(total, Ordering::Relaxed);
+                },
             ));
         });
         self.loading = Some(rx);

@@ -111,8 +111,9 @@ impl Editor {
                         }
                     });
                     ui.separator();
+                    let right_width = ui.available_width().max(240.0);
                     ui.vertical(|ui| {
-                        ui.set_width(WIDTH - TAB_COLUMN - 24.0);
+                        ui.set_width(right_width);
                         ui.set_min_height(body_height);
                         ScrollArea::vertical()
                             .max_height(body_height)
@@ -292,6 +293,7 @@ impl Editor {
             t("pie-mode-select"),
             t("pie-mode-mesh"),
             t("pie-mode-deformer"),
+            t("pie-mode-path"),
             t("pie-mode-bone"),
         ];
         let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -447,11 +449,13 @@ impl Editor {
             painter.circle_filled(rect.center(), radius * 0.25, theme.colors.background);
             for (i, entry) in items.iter().enumerate() {
                 let a = i as f32 * std::f32::consts::TAU / n as f32;
+                let sep_a = a + std::f32::consts::TAU / (2.0 * n as f32);
                 let dir = egui::vec2(a.sin(), -a.cos());
+                let sep_dir = egui::vec2(sep_a.sin(), -sep_a.cos());
                 painter.line_segment(
                     [
-                        rect.center() + dir * radius * 0.25,
-                        rect.center() + dir * radius,
+                        rect.center() + sep_dir * radius * 0.25,
+                        rect.center() + sep_dir * radius,
                     ],
                     egui::Stroke::new(1.0, theme.colors.border),
                 );
@@ -534,8 +538,14 @@ impl Editor {
             ui.separator();
             label(ui, t(key));
             let mut choice: Option<String> = axis.as_ref().map(|a| a.parameter.clone());
+            let mut all_names = names.clone();
+            if let Some(cur) = &choice
+                && !all_names.iter().any(|n| n == cur)
+            {
+                all_names.push(cur.clone());
+            }
             let mut options: Vec<(Option<String>, &str)> = vec![(None, "-")];
-            options.extend(names.iter().map(|n| (Some(n.clone()), n.as_str())));
+            options.extend(all_names.iter().map(|n| (Some(n.clone()), n.as_str())));
             let none = t("drag-none");
             options[0].1 = &none;
             if labeled_select(ui, key, &t("drag-parameter"), &mut choice, &options).changed() {
@@ -561,6 +571,11 @@ impl Editor {
                     checkbox(ui, &mut a.invert, &t("drag-invert"));
                 });
             }
+        }
+        hint(ui, t("drag-sensitivity-hint"));
+        ui.add_space(4.0);
+        if button(ui, &t("drag-reset"), Variant::Secondary).clicked() {
+            *drag = DragAssignment::default();
         }
         if self.drag != before {
             if ctx.input(|i| i.pointer.any_down()) {
@@ -835,18 +850,15 @@ impl Editor {
         let t = |key: &str| tr(ctx, key);
         self.edit_options(ctx, |o| {
             hint(ui, t("settings-history-hint"));
-            let mut limit = o.history_limit as f32;
             form_row(ui, &t("settings-history-limit"), |ui| {
-                tsukumoe_ui::number_or(
+                tsukumoe_ui::number_int(
                     ui,
-                    &mut limit,
-                    0.0..=options::HISTORY_LIMIT.1 as f32,
-                    1.0,
+                    &mut o.history_limit,
+                    0..=options::HISTORY_LIMIT.1,
                     &t("settings-history-limit"),
-                    Some(Options::default().history_limit as f32),
+                    Some(Options::default().history_limit),
                 );
             });
-            o.history_limit = limit.round() as u32;
             let d = Options::default();
             for (key, value, range, default) in [
                 (
@@ -885,20 +897,20 @@ impl Editor {
     fn files_contents(&mut self, ctx: &Context, ui: &mut Ui) {
         let t = |key: &str| tr(ctx, key);
         self.edit_options(ctx, |o| {
+            section_header(ui, &t("settings-section-autosave"));
             hint(ui, t("settings-autosave-hint"));
             checkbox(ui, &mut o.autosave, &t("settings-autosave"));
-            let mut minutes = o.autosave_minutes as f32;
-            form_row(ui, &t("settings-autosave-minutes"), |ui| {
-                tsukumoe_ui::number_or(
-                    ui,
-                    &mut minutes,
-                    options::AUTOSAVE_MINUTES.0 as f32..=options::AUTOSAVE_MINUTES.1 as f32,
-                    1.0,
-                    &t("settings-autosave-minutes"),
-                    Some(Options::default().autosave_minutes as f32),
-                );
+            ui.add_enabled_ui(o.autosave, |ui| {
+                form_row(ui, &t("settings-autosave-minutes"), |ui| {
+                    tsukumoe_ui::number_int(
+                        ui,
+                        &mut o.autosave_minutes,
+                        options::AUTOSAVE_MINUTES.0..=options::AUTOSAVE_MINUTES.1,
+                        &t("settings-autosave-minutes"),
+                        Some(Options::default().autosave_minutes),
+                    );
+                });
             });
-            o.autosave_minutes = minutes.round() as u32;
             ui.add_space(8.0);
             if button(ui, &t("settings-reset"), Variant::Secondary).clicked() {
                 let d = Options::default();
@@ -906,32 +918,29 @@ impl Editor {
             }
         });
         self.edit_options(ctx, |o| {
-            ui.add_space(8.0);
+            ui.add_space(12.0);
+            section_header(ui, &t("settings-section-atlas"));
             checkbox(ui, &mut o.atlas, &t("settings-atlas"));
-            let mut size = o.atlas_size as f32;
-            let mut padding = o.atlas_padding as f32;
-            form_row(ui, &t("settings-atlas-size"), |ui| {
-                tsukumoe_ui::number_or(
-                    ui,
-                    &mut size,
-                    options::ATLAS_SIZE.0 as f32..=options::ATLAS_SIZE.1 as f32,
-                    64.0,
-                    &t("settings-atlas-size"),
-                    Some(Options::default().atlas_size as f32),
-                );
+            ui.add_enabled_ui(o.atlas, |ui| {
+                form_row(ui, &t("settings-atlas-size"), |ui| {
+                    tsukumoe_ui::number_int(
+                        ui,
+                        &mut o.atlas_size,
+                        options::ATLAS_SIZE.0..=options::ATLAS_SIZE.1,
+                        &t("settings-atlas-size"),
+                        Some(Options::default().atlas_size),
+                    );
+                });
+                form_row(ui, &t("settings-atlas-padding"), |ui| {
+                    tsukumoe_ui::number_int(
+                        ui,
+                        &mut o.atlas_padding,
+                        options::ATLAS_PADDING.0..=options::ATLAS_PADDING.1,
+                        &t("settings-atlas-padding"),
+                        Some(Options::default().atlas_padding),
+                    );
+                });
             });
-            form_row(ui, &t("settings-atlas-padding"), |ui| {
-                tsukumoe_ui::number_or(
-                    ui,
-                    &mut padding,
-                    options::ATLAS_PADDING.0 as f32..=options::ATLAS_PADDING.1 as f32,
-                    1.0,
-                    &t("settings-atlas-padding"),
-                    Some(Options::default().atlas_padding as f32),
-                );
-            });
-            o.atlas_size = size.round() as u32;
-            o.atlas_padding = padding.round() as u32;
             ui.add_space(8.0);
             if button(ui, &t("settings-reset"), Variant::Secondary).clicked() {
                 let d = Options::default();
