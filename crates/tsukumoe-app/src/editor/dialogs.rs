@@ -31,8 +31,8 @@ pub enum Dialog {
     ImportMotion(String),
     /// A PNG file to keep as the reference image (the path-input form).
     Reference(String),
-    /// Where to write the frames of the timeline's motion (the path-input form).
-    ExportFrames(String),
+    /// Frame/video export options and destination folder.
+    ExportFrames(ExportFramesState),
     /// Unsaved changes guard before closing or replacing the open document.
     UnsavedChanges(UnsavedAction),
     /// A newer `.autosave` was found when opening a project.
@@ -40,6 +40,43 @@ pub enum Dialog {
         path: PathBuf,
         autosave: PathBuf,
     },
+}
+
+/// Options shown in [`Dialog::ExportFrames`].
+#[derive(Clone, Debug)]
+pub struct ExportFramesState {
+    pub path: String,
+    pub long_side: u32,
+    pub transparent: bool,
+    pub bg_rgb: [f32; 3],
+}
+
+impl Default for ExportFramesState {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            long_side: crate::frames_export::LONG_SIDE,
+            transparent: true,
+            bg_rgb: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+impl ExportFramesState {
+    pub fn config(&self) -> crate::frames_export::ExportConfig {
+        let background = (!self.transparent).then(|| {
+            [
+                (self.bg_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (self.bg_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (self.bg_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                255,
+            ]
+        });
+        crate::frames_export::ExportConfig {
+            long_side: self.long_side.clamp(64, 8192),
+            background,
+        }
+    }
 }
 
 /// What proceeds after the user resolves [`Dialog::UnsavedChanges`].
@@ -134,6 +171,16 @@ impl Editor {
                 unreachable!("handled above")
             }
         };
+        let motion_summary = self.doc.as_ref().and_then(|doc| {
+            let (name, motion) = self.view.timeline.current(doc.dispatcher.model())?;
+            Some((
+                name.to_owned(),
+                motion.fps,
+                crate::frames_export::frame_count(motion),
+            ))
+        });
+        let has_native_picker = self.picker.is_native();
+        let mut browse_frames = false;
         let focus_first = self.last_dialog_id != Some(id);
         self.last_dialog_id = Some(id);
         tsukumoe_ui::dialog(ctx, id, &title, &mut open, |ui| {
@@ -153,9 +200,7 @@ impl Editor {
                     enter_commit =
                         (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
-                Dialog::NewProject(text)
-                | Dialog::SaveAsFolder(text)
-                | Dialog::ExportFrames(text) => {
+                Dialog::NewProject(text) | Dialog::SaveAsFolder(text) => {
                     let name = t("dialog-folder-path");
                     let r = text_input(ui, text, &name, &name);
                     if focus_first {
@@ -163,6 +208,78 @@ impl Editor {
                     }
                     enter_commit =
                         (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                }
+                Dialog::ExportFrames(state) => {
+                    if let Some((name, fps, count)) = &motion_summary {
+                        hint(
+                            ui,
+                            tr_args(
+                                ctx,
+                                "frames-summary",
+                                &[
+                                    ("name", Arg::from(name.as_str())),
+                                    ("fps", Arg::from(format!("{fps:.0}").as_str())),
+                                    ("count", Arg::from(*count)),
+                                ],
+                            ),
+                        );
+                    }
+                    let path_label = t("dialog-folder-path");
+                    tsukumoe_ui::form_row(ui, &path_label, |ui| {
+                        ui.horizontal(|ui| {
+                            let browse_w = if has_native_picker { 76.0 } else { 0.0 };
+                            let r = ui
+                                .allocate_ui(
+                                    egui::vec2(
+                                        (ui.available_width() - browse_w).max(80.0),
+                                        tsukumoe_ui::Theme::get(ctx).metrics.control,
+                                    ),
+                                    |ui| text_input(ui, &mut state.path, &path_label, &path_label),
+                                )
+                                .inner;
+                            if focus_first {
+                                r.request_focus();
+                            }
+                            enter_commit = (r.has_focus() || r.lost_focus())
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if has_native_picker
+                                && button(ui, &t("dialog-browse"), Variant::Secondary).clicked()
+                            {
+                                browse_frames = true;
+                            }
+                        });
+                    });
+                    let res_label = t("frames-resolution");
+                    tsukumoe_ui::form_row(ui, &res_label, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            tsukumoe_ui::number_int(
+                                ui,
+                                &mut state.long_side,
+                                64..=8192,
+                                &res_label,
+                                Some(crate::frames_export::LONG_SIDE),
+                            );
+                            for preset in [512u32, 1024, 2048] {
+                                let v = if state.long_side == preset {
+                                    Variant::Primary
+                                } else {
+                                    Variant::Ghost
+                                };
+                                if button(ui, &preset.to_string(), v).clicked() {
+                                    state.long_side = preset;
+                                }
+                            }
+                        });
+                    });
+                    let bg_label = t("frames-background");
+                    tsukumoe_ui::form_row(ui, &bg_label, |ui| {
+                        ui.horizontal(|ui| {
+                            checkbox(ui, &mut state.transparent, &t("frames-transparent"));
+                            if !state.transparent {
+                                tsukumoe_ui::color_picker_rgb(ui, &mut state.bg_rgb, &bg_label);
+                            }
+                        });
+                    });
                 }
                 Dialog::NewFromPsd(psd, folder) => {
                     let name = t("dialog-psd-file-path");
@@ -221,8 +338,8 @@ impl Editor {
                 | Dialog::Reference(text)
                 | Dialog::NewProject(text)
                 | Dialog::SaveAsFolder(text)
-                | Dialog::ExportFrames(text)
                 | Dialog::SaveLayout(text) => text.trim().is_empty(),
+                Dialog::ExportFrames(state) => state.path.trim().is_empty(),
                 Dialog::NewFromPsd(psd, folder) => {
                     psd.trim().is_empty() || folder.trim().is_empty()
                 }
@@ -295,8 +412,12 @@ impl Editor {
                 Dialog::Reference(text) if !text.trim().is_empty() => {
                     self.load_reference(ctx, Path::new(text.trim()));
                 }
-                Dialog::ExportFrames(text) if !text.trim().is_empty() => {
-                    self.start_export_frames(ctx, Path::new(text.trim()));
+                Dialog::ExportFrames(state) if !state.path.trim().is_empty() => {
+                    self.start_export_frames_with_config(
+                        ctx,
+                        Path::new(state.path.trim()),
+                        state.config(),
+                    );
                 }
                 Dialog::SaveLayout(text) => {
                     if self.layouts.save_named(self.workspace, text) {
@@ -307,6 +428,9 @@ impl Editor {
                 _ => {}
             }
             open = false;
+        }
+        if browse_frames {
+            self.pending.push("file.export-frames-browse".to_owned());
         }
         if open {
             self.dialog = Some(dialog);
@@ -593,8 +717,13 @@ impl Editor {
             }
             if let Some(e) = &state.error {
                 ui.add_space(4.0);
+                let shown = match e.as_str() {
+                    "the reader stopped" => t("psd-err-reader-stopped"),
+                    "nothing to import" => t("psd-err-empty"),
+                    _ => e.clone(),
+                };
                 let color = tsukumoe_ui::Theme::get(ctx).colors.error;
-                ui.add(egui::Label::new(egui::RichText::new(e).color(color)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(shown).color(color)).wrap());
             }
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

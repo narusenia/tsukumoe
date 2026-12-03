@@ -82,6 +82,17 @@ pub fn tabs(ui: &mut Ui, selected: &mut usize, names: &[&str]) -> Response {
 
 /// A full-width row for lists and trees. `clicked()` is true when picked.
 pub fn selectable_row(ui: &mut Ui, selected: bool, icon: Option<Icon>, text: &str) -> Response {
+    selectable_row_padded(ui, selected, icon, text, 0.0)
+}
+
+/// Like [`selectable_row`], reserving `tail_pad` points on the right (for badges or shortcuts).
+pub fn selectable_row_padded(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Option<Icon>,
+    text: &str,
+    tail_pad: f32,
+) -> Response {
     let t = Theme::get(ui.ctx());
     let m = t.metrics;
     let (rect, response) =
@@ -119,7 +130,7 @@ pub fn selectable_row(ui: &mut Ui, selected: bool, icon: Option<Icon>, text: &st
         x += m.icon + m.gap + 2.0;
     }
     let font = TextStyle::Body.resolve(ui.style());
-    let text_max = (rect.right() - x - m.pad).max(16.0);
+    let text_max = (rect.right() - x - m.pad - tail_pad.max(0.0)).max(16.0);
     let mut job = egui::text::LayoutJob::single_section(
         text.to_owned(),
         egui::TextFormat::simple(font, Color32::PLACEHOLDER),

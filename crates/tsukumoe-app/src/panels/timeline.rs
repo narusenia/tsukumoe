@@ -11,7 +11,8 @@ use tsukumoe_core::command::{Command, MotionTarget};
 use tsukumoe_core::model::Model;
 use tsukumoe_core::playback::{Curve, CurveTarget, Motion};
 use tsukumoe_ui::{
-    Icon, Theme, Variant, button, checkbox, hint, icon_button, number, number_edit, tr,
+    Arg, Icon, Theme, Variant, button, checkbox, hint, icon_button, number, number_edit, tr,
+    tr_args,
 };
 
 use crate::view::ViewState;
@@ -467,9 +468,15 @@ fn actions_row(
         if icon_button(ui, Icon::RotateCcw, &t("timeline-rewind"), Variant::Ghost).clicked() {
             view.timeline.seek(0.0);
         }
-        ui.label(format!(
-            "{:.2} / {:.2} s",
-            view.timeline.time, motion.duration
+        let now = format!("{:.2}", view.timeline.time);
+        let total = format!("{:.2}", motion.duration);
+        ui.label(tr_args(
+            &ctx,
+            "timeline-time-readout",
+            &[
+                ("now", Arg::from(now.as_str())),
+                ("total", Arg::from(total.as_str())),
+            ],
         ));
         // Length, rate, fades and loop: one command per finished edit.
         let mut next = (

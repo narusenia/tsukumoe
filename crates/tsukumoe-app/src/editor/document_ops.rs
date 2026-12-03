@@ -11,6 +11,7 @@ use super::*;
 pub(super) struct ExportJob {
     pub(super) total: usize,
     pub(super) done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) encoding: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) rx: std::sync::mpsc::Receiver<Result<(usize, bool), String>>,
 }
@@ -77,6 +78,20 @@ impl Editor {
     /// Starts exporting the timeline's motion into `dir` on a background thread
     /// so the UI stays responsive and can show progress / cancel.
     pub(super) fn start_export_frames(&mut self, ctx: &Context, dir: &Path) {
+        self.start_export_frames_with_config(
+            ctx,
+            dir,
+            crate::frames_export::ExportConfig::default(),
+        );
+    }
+
+    /// Starts exporting the timeline's motion into `dir` with `config` on a background thread.
+    pub(super) fn start_export_frames_with_config(
+        &mut self,
+        ctx: &Context,
+        dir: &Path,
+        config: crate::frames_export::ExportConfig,
+    ) {
         if self.export_job.is_some() {
             return;
         }
@@ -99,21 +114,30 @@ impl Editor {
         };
         let dir = dir.to_path_buf();
         let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let encoding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let done_bg = done.clone();
+        let encoding_bg = encoding.clone();
         let cancel_bg = cancel.clone();
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let res = (|| -> Result<(usize, bool), String> {
                 std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let count =
-                    prepared.render_cancellable(Some(&cancel_bg), Some(&done_bg), |k, png| {
+                let count = prepared.render_with_config(
+                    config,
+                    Some(&cancel_bg),
+                    Some(&done_bg),
+                    |k, png| {
                         let path = dir.join(crate::frames_export::frame_name(&name, k));
-                        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))
-                    })?;
+                        std::fs::write(&path, png)
+                            .map_err(|e| format!("{}: {e}", path.display()))
+                    },
+                )?;
                 let video = crate::frames_export::ffmpeg_available();
-                if video {
+                if video && !cancel_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    encoding_bg.store(true, std::sync::atomic::Ordering::Relaxed);
+                    ctx_bg.request_repaint();
                     crate::frames_export::encode(&dir, &name, fps)?;
                 }
                 Ok((count, video))
@@ -124,6 +148,7 @@ impl Editor {
         self.export_job = Some(ExportJob {
             total,
             done,
+            encoding,
             cancel,
             rx,
         });
@@ -152,7 +177,14 @@ impl Editor {
                         );
                     }
                     Err(_) if cancelled => {}
-                    Err(e) => self.toasts.push(ctx, Tone::Error, e),
+                    Err(e) => {
+                        let msg = if e == "the model has nothing to draw" {
+                            tr(ctx, "frames-err-empty")
+                        } else {
+                            e
+                        };
+                        self.toasts.push(ctx, Tone::Error, msg);
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -160,6 +192,8 @@ impl Editor {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 let done = job.done.load(std::sync::atomic::Ordering::Relaxed);
+                let encoding = job.encoding.load(std::sync::atomic::Ordering::Relaxed);
+                let cancelled = job.cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let total = job.total.max(1);
                 let mut open = true;
                 let title = tr(ctx, "dialog-export-frames-title");
@@ -167,11 +201,21 @@ impl Editor {
                 tsukumoe_ui::dialog(ctx, "dialog-export-progress", &title, &mut open, |ui| {
                     let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
                     tsukumoe_ui::progress(ui, frac);
-                    hint(ui, format!("{done} / {total}"));
-                    ui.add_space(6.0);
-                    if button(ui, &tr(ctx, "dialog-cancel"), Variant::Secondary).clicked() {
-                        cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if cancelled {
+                        hint(ui, tr(ctx, "frames-cancelling"));
+                    } else if encoding {
+                        hint(ui, tr(ctx, "frames-encoding"));
+                    } else {
+                        hint(ui, format!("{done} / {total}"));
                     }
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(!cancelled, |ui| {
+                            if button(ui, &tr(ctx, "dialog-cancel"), Variant::Secondary).clicked() {
+                                cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        });
+                    });
                 });
                 if !open {
                     cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -398,6 +442,14 @@ impl Editor {
                     self.pick(ctx, PickKind::SaveFolder, "pick-frames-title", parent)
                 {
                     self.start_export_frames(ctx, &path);
+                }
+            }
+            "file.export-frames-browse" => {
+                if let Some(path) =
+                    self.pick(ctx, PickKind::SaveFolder, "pick-frames-title", parent)
+                    && let Some(Dialog::ExportFrames(state)) = self.dialog.as_mut()
+                {
+                    state.path = path.display().to_string();
                 }
             }
             "view.reference-load" => {

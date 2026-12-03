@@ -9,7 +9,7 @@
 use egui::{Align2, Area, Context, Id, Key, Modifiers, Order, Pos2, Rect, Ui, pos2};
 use tsukumoe_core::command::Command;
 use tsukumoe_ui::{
-    Icon, Keymap, Variant, button, checkbox, form_row, hint, selectable_row, text_input, tr,
+    Icon, Keymap, Variant, button, checkbox, form_row, hint, selectable_row_padded, text_input, tr,
 };
 
 use crate::actions::{ACTIONS, icon_of, label_key};
@@ -136,15 +136,29 @@ impl Palette {
         }
     }
 
-    fn items(&self, ctx: &Context, keymap: &Keymap) -> Vec<Item> {
+    fn items(&self, ctx: &Context, keymap: &Keymap, has_doc: bool) -> Vec<Item> {
         let group = |prefix: &str| {
             let key = format!("palette-group-{prefix}");
             let text = tr(ctx, &key);
             if text == key { prefix.to_owned() } else { text }
         };
+        let available_without_doc = |action: &str| {
+            matches!(
+                action,
+                "file.new"
+                    | "file.new-from-psd"
+                    | "file.open"
+                    | "file.open-folder"
+                    | "file.clear-recent"
+                    | "file.settings"
+                    | "file.quit"
+            ) || action.starts_with("view.workspace.")
+                || action.starts_with("layout.")
+                || action.starts_with("panel.")
+        };
         let mut items: Vec<Item> = ACTIONS
             .iter()
-            .filter(|a| **a != "view.palette")
+            .filter(|a| **a != "view.palette" && (has_doc || available_without_doc(a)))
             .map(|&action| {
                 let label = tr(ctx, &label_key(action));
                 let group = group(action.split('.').next().unwrap_or(action));
@@ -158,16 +172,18 @@ impl Palette {
                 }
             })
             .collect();
-        let raw_group = group("command");
-        items.extend(self.raw.iter().enumerate().map(|(i, c)| Item {
-            haystack:
-                format!("{} {} {}", c.name, c.name.replace('_', " "), c.description).to_lowercase(),
-            kind: Kind::Raw(i),
-            label: c.name.replace('_', " "),
-            group: raw_group.clone(),
-            shortcut: None,
-            icon: None,
-        }));
+        if has_doc {
+            let raw_group = group("command");
+            items.extend(self.raw.iter().enumerate().map(|(i, c)| Item {
+                haystack: format!("{} {} {}", c.name, c.name.replace('_', " "), c.description)
+                    .to_lowercase(),
+                kind: Kind::Raw(i),
+                label: c.name.replace('_', " "),
+                group: raw_group.clone(),
+                shortcut: None,
+                icon: None,
+            }));
+        }
         items
     }
 
@@ -213,12 +229,23 @@ impl Palette {
 
     /// Draws the box while it is open; returns what the user picked.
     pub fn show(&mut self, ctx: &Context, keymap: &Keymap) -> Option<Out> {
+        self.show_with_context(ctx, keymap, true)
+    }
+
+    /// Draws the box while it is open, hiding document-only commands when `has_doc` is false.
+    pub fn show_with_context(
+        &mut self,
+        ctx: &Context,
+        keymap: &Keymap,
+        has_doc: bool,
+    ) -> Option<Out> {
         if !self.open {
             return None;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.form.is_some() {
                 self.form = None;
+                self.focus = true;
                 ctx.request_repaint();
             } else {
                 self.close();
@@ -236,7 +263,7 @@ impl Palette {
                 (screen.bottom() - height - 8.0).max(8.0),
             ),
         );
-        let items = self.items(ctx, keymap);
+        let items = self.items(ctx, keymap, has_doc);
         let found = self.matches(&items);
         let last = found.len().saturating_sub(1);
         let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
@@ -332,12 +359,14 @@ impl Palette {
                     hint(ui, tr(&ctx, "palette-none"));
                 }
                 for (i, item) in found.iter().enumerate() {
-                    let response = selectable_row(
+                    let tail_pad = tail_width(ui, item);
+                    let response = selectable_row_padded(
                         ui,
                         i == self.cursor,
                         // Every row takes an icon's room, so the names line up.
                         Some(item.icon.unwrap_or(Icon::ChevronRight)),
                         &item.label,
+                        tail_pad,
                     );
                     paint_tail(ui, &response.rect, item);
                     if i == self.cursor && moved {
@@ -346,7 +375,9 @@ impl Palette {
                     if response.clicked() {
                         *picked = Some(i);
                     }
-                    if response.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                    if response.hovered()
+                        && ui.input(|i| i.pointer.delta().length_sq() > 4.0)
+                    {
                         self.cursor = i;
                     }
                 }
@@ -374,22 +405,46 @@ impl Palette {
         });
         hint(ui, info.description.clone());
         ui.add_space(4.0);
-        for (field, text) in info.fields.iter().zip(inputs.iter_mut()) {
-            let name = format!("{}{}", field.name, if field.required { " *" } else { "" });
-            form_row(ui, &name, |ui| {
-                if field.kind == FieldKind::Bool {
-                    let mut on = text == "true";
-                    if checkbox(ui, &mut on, &field.name).changed() {
-                        *text = on.to_string();
-                    }
-                } else {
-                    text_input(ui, text, &field.name, "");
+        let mut take_focus = std::mem::take(&mut self.focus);
+        egui::ScrollArea::vertical()
+            .id_salt("palette-form-fields")
+            .max_height(280.0)
+            .show(ui, |ui| {
+                for (field, text) in info.fields.iter().zip(inputs.iter_mut()) {
+                    let name = format!("{}{}", field.name, if field.required { " *" } else { "" });
+                    let placeholder = match field.kind {
+                        FieldKind::Text => tr(&ctx, "palette-hint-text"),
+                        FieldKind::Number => tr(&ctx, "palette-hint-number"),
+                        FieldKind::Json => tr(&ctx, "palette-hint-json"),
+                        FieldKind::Bool => String::new(),
+                    };
+                    form_row(ui, &name, |ui| {
+                        if field.kind == FieldKind::Bool {
+                            let mut on = text == "true";
+                            let r = checkbox(ui, &mut on, &field.name);
+                            if r.changed() {
+                                *text = on.to_string();
+                            }
+                            if take_focus {
+                                r.request_focus();
+                                take_focus = false;
+                            }
+                        } else {
+                            let r = text_input(ui, text, &field.name, &placeholder);
+                            if take_focus {
+                                r.request_focus();
+                                take_focus = false;
+                            }
+                        }
+                    });
                 }
             });
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
+            run = true;
         }
         if let Some(e) = &self.error {
             let color = tsukumoe_ui::Theme::get(&ctx).colors.error;
-            ui.label(egui::RichText::new(e).color(color));
+            ui.add(egui::Label::new(egui::RichText::new(e).color(color)).wrap());
         }
         ui.add_space(4.0);
         if button(ui, &tr(&ctx, "palette-run"), Variant::Primary).clicked() {
@@ -397,6 +452,8 @@ impl Palette {
         }
         if !back {
             self.form = Some((index, inputs));
+        } else {
+            self.focus = true;
         }
         if run {
             self.build().map(Out::Command)
@@ -404,6 +461,26 @@ impl Palette {
             None
         }
     }
+}
+
+/// Width reserved at the right end of a row for the group name and shortcut badge.
+fn tail_width(ui: &Ui, item: &Item) -> f32 {
+    let theme = tsukumoe_ui::Theme::get(ui.ctx());
+    let mut width = theme.metrics.gap;
+    if let Some(shortcut) = &item.shortcut {
+        let galley = ui.painter().layout_no_wrap(
+            shortcut.clone(),
+            egui::FontId::monospace(theme.metrics.text - 1.5),
+            theme.colors.text,
+        );
+        width += galley.size().x + 10.0 + theme.metrics.pad;
+    }
+    let group_galley = ui.painter().layout_no_wrap(
+        item.group.clone(),
+        egui::FontId::proportional(theme.metrics.text - 1.0),
+        theme.colors.text_muted,
+    );
+    width + group_galley.size().x + theme.metrics.pad
 }
 
 /// The group name and the shortcut at the right end of a row.

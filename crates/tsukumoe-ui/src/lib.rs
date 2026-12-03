@@ -24,7 +24,8 @@ pub use components::{
     menu_item_checked, menu_item_icon, menu_sub_icon, menu_sub_stay_open, multi_picker,
     multi_picker_body, number,
     number_decimals, number_edit, number_int, number_live, number_or, panel, picker, progress,
-    radio, section_header, select, selectable_row, single_picker_body, slider, switch, tabs,
+    radio, section_header, select, selectable_row, selectable_row_padded, single_picker_body,
+    slider, switch, tabs,
     text_input, tip,
 };
 pub use font::{has_cjk_font, install_cjk_font};

@@ -576,11 +576,15 @@ impl Editor {
                 }
             }
             "file.export-frames" => {
-                if self.doc.is_none() {
-                } else if self.picker.is_native() {
-                    self.pending.push(action.to_owned());
-                } else {
-                    self.dialog = Some(Dialog::ExportFrames(String::new()));
+                if let Some(doc) = self.doc.as_ref() {
+                    if self.view.timeline.current(doc.dispatcher.model()).is_none() {
+                        self.toasts
+                            .push(ctx, Tone::Error, tr(ctx, "frames-no-motion"));
+                    } else {
+                        self.dialog = Some(Dialog::ExportFrames(
+                            dialogs::ExportFramesState::default(),
+                        ));
+                    }
                 }
             }
             "file.save-as" | "file.save-as-folder" | "file.import-psd"

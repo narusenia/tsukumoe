@@ -837,7 +837,14 @@ fn test_row(
             {
                 match bake_to_motion(model, motion) {
                     Ok(cmd) => outs.push(Out::Command(cmd, format!("physics_bake: {motion}"))),
-                    Err(err) => outs.push(Out::Error(err)),
+                    Err(err) => {
+                        let msg = if err == "no physics outputs to bake" {
+                            t("physics-bake-no-outputs")
+                        } else {
+                            err
+                        };
+                        outs.push(Out::Error(msg));
+                    }
                 }
             }
         });

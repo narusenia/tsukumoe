@@ -54,7 +54,7 @@ pub fn rows(dispatcher: &Dispatcher) -> Vec<Row> {
 }
 
 /// The words that name what a command does; the rest name what it is done to.
-const VERBS: [&str; 15] = [
+const VERBS: &[&str] = &[
     "add",
     "remove",
     "set",
@@ -70,6 +70,19 @@ const VERBS: [&str; 15] = [
     "capture",
     "copy",
     "clear",
+    "align",
+    "bake",
+    "blend",
+    "connect",
+    "deform",
+    "fit",
+    "paste",
+    "reparent",
+    "reposition",
+    "reshape",
+    "rotate",
+    "synthesize",
+    "weld",
 ];
 
 /// A history label such as `set_mesh_opacity: Face` in the language of the UI:
@@ -92,23 +105,31 @@ fn humanize(ctx: &egui::Context, label: &str) -> String {
         if text == key { w.to_owned() } else { text }
     };
     let words: Vec<&str> = head.split('_').collect();
-    let verb_at = words.iter().position(|w| VERBS.contains(w)).unwrap_or(0);
-    let verb = word(words[verb_at]);
-    let rest: String = words
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != verb_at)
-        .map(|(_, w)| word(w))
-        .collect::<Vec<_>>()
-        .join(&tr(ctx, "history-separator"));
-    let mut op = tsukumoe_ui::tr_args(
-        ctx,
-        "history-compose",
-        &[
-            ("verb", verb.as_str().into()),
-            ("rest", rest.as_str().into()),
-        ],
-    );
+    let sep = tr(ctx, "history-separator");
+    let mut op = if let Some(verb_at) = words.iter().position(|w| VERBS.contains(w)) {
+        let verb = word(words[verb_at]);
+        let rest: String = words
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != verb_at)
+            .map(|(_, w)| word(w))
+            .collect::<Vec<_>>()
+            .join(&sep);
+        tsukumoe_ui::tr_args(
+            ctx,
+            "history-compose",
+            &[
+                ("verb", verb.as_str().into()),
+                ("rest", rest.as_str().into()),
+            ],
+        )
+    } else {
+        words
+            .iter()
+            .map(|w| word(w))
+            .collect::<Vec<_>>()
+            .join(&sep)
+    };
     // Without a noun the composed text can carry a dangling space.
     op = op.trim().to_owned();
     if let Some(first) = op.chars().next().filter(char::is_ascii_lowercase) {
@@ -173,12 +194,29 @@ pub fn show(ui: &mut Ui, dispatcher: &mut Dispatcher) {
     let labels = cached_labels(&ctx, dispatcher);
     let cursor = dispatcher.cursor();
     let row_height = tsukumoe_ui::Theme::get(&ctx).metrics.control;
+    let last_id = ui.make_persistent_id("history-last-cursor");
+    let prev_cursor = ui.data(|d| d.get_temp::<usize>(last_id));
+    let scroll_to_cursor = prev_cursor != Some(cursor);
+    if scroll_to_cursor {
+        ui.data_mut(|d| d.insert_temp(last_id, cursor));
+    }
     let mut jump = None;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(
         ui,
         row_height,
         labels.len(),
         |ui, range| {
+            if scroll_to_cursor {
+                let stride = row_height + ui.spacing().item_spacing.y;
+                let target = egui::Rect::from_min_size(
+                    egui::pos2(
+                        ui.min_rect().left(),
+                        ui.min_rect().top() + cursor as f32 * stride,
+                    ),
+                    egui::vec2(ui.available_width(), row_height),
+                );
+                ui.scroll_to_rect(target, None);
+            }
             for position in range {
                 let text = &labels[position];
                 let state = match position.cmp(&cursor) {
@@ -194,7 +232,8 @@ pub fn show(ui: &mut Ui, dispatcher: &mut Dispatcher) {
                     .inner
                 } else {
                     selectable_row(ui, state == RowState::Current, None, text)
-                };
+                }
+                .on_hover_text(text);
                 if response.clicked() {
                     jump = Some(position);
                 }

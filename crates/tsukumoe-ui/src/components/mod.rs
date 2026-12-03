@@ -10,7 +10,7 @@ mod picker;
 mod toggle;
 
 pub use button::{Variant, button, button_wide, icon_button, icon_text_button};
-pub use container::{collapsible, list, panel, selectable_row, tabs};
+pub use container::{collapsible, list, panel, selectable_row, selectable_row_padded, tabs};
 pub use display::{Tone, badge, form_row, group_rule, hint, label, progress, section_header, tip};
 pub use field::{
     color_picker, color_picker_rgb, number, number_decimals, number_edit, number_int, number_live,

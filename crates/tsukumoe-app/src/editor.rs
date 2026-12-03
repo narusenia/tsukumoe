@@ -470,12 +470,10 @@ impl Editor {
         }
     }
 
-    /// Opens the command palette at the pointer (the middle of the window when
-    /// the pointer is outside it).
+    /// Opens the command palette anchored near the top-center of the window.
     pub fn open_palette(&mut self, ctx: &Context) {
-        let at = ctx
-            .pointer_latest_pos()
-            .unwrap_or_else(|| ctx.content_rect().center());
+        let screen = ctx.content_rect();
+        let at = egui::pos2(screen.center().x - 220.0, screen.top() + 56.0);
         self.palette.open_at(at);
     }
 
@@ -692,7 +690,7 @@ impl Editor {
             }
         });
         self.dialogs(&ctx);
-        match self.palette.show(&ctx, &self.keymap) {
+        match self.palette.show_with_context(&ctx, &self.keymap, self.doc.is_some()) {
             Some(crate::panels::palette::Out::Action(action)) => {
                 self.run_action(&ctx, &action);
             }
