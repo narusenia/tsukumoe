@@ -18,7 +18,8 @@ mod theme;
 
 pub use components::{
     DIALOG_WIDTH, PICKER_WIDTH, PickerItem, Toasts, Tone, Variant, badge, button, button_wide,
-    checkbox, clear_picker_state, collapsible, color_picker, dialog, dialog_sized, dropdown_button,
+    checkbox, clear_picker_state, collapsible, color_picker, color_picker_rgb, dialog, dialog_sized,
+    dropdown_button,
     form_row, group_rule, hint, icon_button, icon_text_button, label, list, menu_item,
     menu_item_checked, menu_item_icon, menu_sub_icon, menu_sub_stay_open, multi_picker,
     multi_picker_body, number,

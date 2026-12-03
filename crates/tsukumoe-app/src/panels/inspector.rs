@@ -94,15 +94,12 @@ fn color_row(
     let mut out = None;
     let label = tr(ctx, key);
     form_row(ui, &label, |ui| {
-        let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let mut color =
-            egui::Color32::from_rgb(to_u8(current[0]), to_u8(current[1]), to_u8(current[2]));
-        let response = tsukumoe_ui::color_picker(ui, &mut color, &label);
-        let rgb = [
-            f32::from(color.r()) / 255.0,
-            f32::from(color.g()) / 255.0,
-            f32::from(color.b()) / 255.0,
+        let mut rgb = [
+            current[0].clamp(0.0, 1.0),
+            current[1].clamp(0.0, 1.0),
+            current[2].clamp(0.0, 1.0),
         ];
+        let response = tsukumoe_ui::color_picker_rgb(ui, &mut rgb, &label);
         let picking = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         let changed = response.changed() && rgb != current;
         let settled = picking
@@ -354,30 +351,33 @@ fn blend_row(
     current: tsukumoe_core::rig::BlendMode,
 ) -> Option<Command> {
     use tsukumoe_core::rig::BlendMode;
-    let key = |m: BlendMode| match m {
-        BlendMode::Normal => "blend-normal",
-        BlendMode::Additive => "blend-additive",
-        BlendMode::Multiply => "blend-multiply",
+    let label = |m: BlendMode| {
+        tr(
+            ctx,
+            match m {
+                BlendMode::Normal => "blend-normal",
+                BlendMode::Additive => "blend-additive",
+                BlendMode::Multiply => "blend-multiply",
+            },
+        )
     };
-    let mut chosen = None;
+    let options = [
+        (BlendMode::Normal, label(BlendMode::Normal)),
+        (BlendMode::Additive, label(BlendMode::Additive)),
+        (BlendMode::Multiply, label(BlendMode::Multiply)),
+    ];
+    let borrowed: Vec<(BlendMode, &str)> =
+        options.iter().map(|(m, s)| (*m, s.as_str())).collect();
     let name = tr(ctx, "inspector-blend-mode");
+    let mut value = current;
+    let mut changed = false;
     form_row(ui, &name, |ui| {
-        egui::ComboBox::from_id_salt(("blend-mode", mesh))
-            .selected_text(tr(ctx, key(current)))
-            .show_ui(ui, |ui| {
-                for m in [BlendMode::Normal, BlendMode::Additive, BlendMode::Multiply] {
-                    if ui.selectable_label(m == current, tr(ctx, key(m))).clicked() && m != current
-                    {
-                        chosen = Some(m);
-                    }
-                }
-            })
-            .response
-            .accessible_name(&name);
+        changed = tsukumoe_ui::select(ui, ("blend-mode", mesh), &name, &mut value, &borrowed)
+            .changed();
     });
-    chosen.map(|blend_mode| Command::SetMeshBlendMode {
+    (changed && value != current).then(|| Command::SetMeshBlendMode {
         name: mesh.to_owned(),
-        blend_mode,
+        blend_mode: value,
     })
 }
 
@@ -454,6 +454,12 @@ pub struct Requests {
     pub set_part: Option<(Vec<Selection>, Option<String>)>,
     /// Jump the editor selection to another element (parent deformer / mask source).
     pub select: Option<Selection>,
+    /// Number of texture pages in the open project (input from host; 0 = fallback to model max).
+    pub texture_count: usize,
+    /// Current lock state of the primary/selected element(s) (input from host).
+    pub locked_state: Option<bool>,
+    /// Set lock state on one or more elements (output to host).
+    pub set_locked: Option<(Vec<Selection>, bool)>,
 }
 
 /// [`show`], also telling in `requests` what needs the editor: the reset
@@ -496,7 +502,167 @@ pub fn show_selected(
             });
         return command;
     }
+    if selected.len() >= 2 {
+        let mut command = None;
+        egui::ScrollArea::vertical()
+            .id_salt("inspector-scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                command = show_multi_mixed(ui, model, selected, requests);
+            });
+        return command;
+    }
     show_at(ui, model, primary, deformer, requests, at)
+}
+
+/// Bulk inspector shown when two or more items of mixed kinds (or multiple deformers/parts) are selected.
+fn show_multi_mixed(
+    ui: &mut Ui,
+    model: &Model,
+    selected: &[Selection],
+    requests: &mut Requests,
+) -> Option<Command> {
+    let ctx = ui.ctx().clone();
+    section_header(
+        ui,
+        &tr_args(
+            &ctx,
+            "tree-selected-count",
+            &[("count", Arg::from(selected.len()))],
+        ),
+    );
+    let mut command = None;
+    let mixed_label = tr(&ctx, "inspector-masks-mixed");
+
+    // Bulk Part picker when all selected items can belong to a part.
+    let part_items: Vec<Selection> = selected
+        .iter()
+        .filter(|s| {
+            matches!(
+                s,
+                Selection::Part(_)
+                    | Selection::Mesh(_)
+                    | Selection::Warp(_)
+                    | Selection::Rotation(_)
+            )
+        })
+        .cloned()
+        .collect();
+    if !part_items.is_empty() {
+        let allow_none = part_items.iter().all(|s| matches!(s, Selection::Part(_)));
+        part_row(
+            ui,
+            &ctx,
+            model,
+            ("multi-mixed-part", "bulk"),
+            "inspector-part",
+            None,
+            Some(mixed_label.as_str()),
+            None,
+            allow_none,
+            None,
+            part_items,
+            requests,
+        );
+    }
+
+    // Bulk Parent deformer picker for meshes and deformers in the selection.
+    let deformer_targets: Vec<Target> = selected
+        .iter()
+        .filter_map(|s| match s {
+            Selection::Mesh(n) => Some(Target::Mesh(n.clone())),
+            Selection::Warp(n) | Selection::Rotation(n) => Some(Target::Deformer(n.clone())),
+            _ => None,
+        })
+        .collect();
+    if !deformer_targets.is_empty() {
+        let exclude: Vec<tsukumoe_core::rig::DeformerRef> = deformer_targets
+            .iter()
+            .filter_map(|t| match t {
+                Target::Deformer(n) => crate::deformer_ops::deformer_ref(model, n),
+                Target::Mesh(_) => None,
+            })
+            .collect();
+        parent_deformer_row(
+            ui,
+            &ctx,
+            model,
+            ("multi-mixed-parent", "bulk"),
+            None,
+            Some(mixed_label.as_str()),
+            &exclude,
+            deformer_targets,
+            requests,
+        );
+    }
+
+    // Bulk visibility for any Parts or Meshes in the selection.
+    let has_visible = selected
+        .iter()
+        .any(|s| matches!(s, Selection::Part(_) | Selection::Mesh(_)));
+    if has_visible {
+        ui.horizontal(|ui| {
+            if button(ui, &tr(&ctx, "inspector-bulk-show"), Variant::Secondary).clicked() {
+                let commands: Vec<Command> = selected
+                    .iter()
+                    .filter_map(|s| match s {
+                        Selection::Part(name) => Some(Command::SetPartVisible {
+                            name: name.clone(),
+                            visible: true,
+                        }),
+                        Selection::Mesh(name) => Some(Command::SetMeshVisible {
+                            name: name.clone(),
+                            visible: true,
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                if !commands.is_empty() {
+                    command = Some(Command::Batch { commands });
+                }
+            }
+            if button(ui, &tr(&ctx, "inspector-bulk-hide"), Variant::Secondary).clicked() {
+                let commands: Vec<Command> = selected
+                    .iter()
+                    .filter_map(|s| match s {
+                        Selection::Part(name) => Some(Command::SetPartVisible {
+                            name: name.clone(),
+                            visible: false,
+                        }),
+                        Selection::Mesh(name) => Some(Command::SetMeshVisible {
+                            name: name.clone(),
+                            visible: false,
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                if !commands.is_empty() {
+                    command = Some(Command::Batch { commands });
+                }
+            }
+        });
+    }
+
+    // Bulk Lock / Unlock.
+    ui.horizontal(|ui| {
+        if button(ui, &tr(&ctx, "inspector-bulk-lock"), Variant::Secondary).clicked() {
+            requests.set_locked = Some((selected.to_vec(), true));
+        }
+        if button(ui, &tr(&ctx, "inspector-bulk-unlock"), Variant::Secondary).clicked() {
+            requests.set_locked = Some((selected.to_vec(), false));
+        }
+    });
+
+    // Bulk Reset for deformers.
+    if selected
+        .iter()
+        .any(|s| matches!(s, Selection::Warp(_) | Selection::Rotation(_)))
+        && button(ui, &tr(&ctx, "deformer-reset"), Variant::Secondary).clicked()
+    {
+        requests.reset = true;
+    }
+
+    command
 }
 
 fn show_multi_meshes(
@@ -566,32 +732,55 @@ fn show_multi_meshes(
     );
     let (opacity, _) = crate::keyed::mesh_attrs(model, &meshes[0], at)
         .unwrap_or((first.opacity, first.draw_order));
-    form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
-        if let Some((v, ended)) = live_field(
-            ui,
-            opacity,
-            0.0..=1.0,
-            0.005,
-            &tr(&ctx, "inspector-opacity"),
-            Some(1.0),
-        ) {
-            requests.live = Some(Live {
-                key: "multi-mesh/opacity".into(),
-                ended,
-            });
-            if let Some(opacity) = v {
-                let commands = meshes
-                    .iter()
-                    .map(|name| Command::SetMeshOpacity {
-                        name: name.clone(),
-                        opacity,
-                    })
-                    .collect();
-                command = Some(Command::Batch { commands });
-            }
-        }
+    let same_opacity = meshes.iter().all(|n| {
+        model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| {
+                let (op, _) =
+                    crate::keyed::mesh_attrs(model, n, at).unwrap_or((m.opacity, m.draw_order));
+                (op - opacity).abs() < 1e-4
+            })
     });
-    let mut blend = first.blend_mode;
+    form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
+        ui.horizontal(|ui| {
+            if let Some((v, ended)) = live_field(
+                ui,
+                opacity,
+                0.0..=1.0,
+                0.005,
+                &tr(&ctx, "inspector-opacity"),
+                Some(1.0),
+            ) {
+                requests.live = Some(Live {
+                    key: "multi-mesh/opacity".into(),
+                    ended,
+                });
+                if let Some(opacity) = v {
+                    let commands = meshes
+                        .iter()
+                        .map(|name| Command::SetMeshOpacity {
+                            name: name.clone(),
+                            opacity,
+                        })
+                        .collect();
+                    command = Some(Command::Batch { commands });
+                }
+            }
+            if !same_opacity {
+                hint(ui, mixed_label.clone());
+            }
+        });
+    });
+    let same_blend = meshes.iter().all(|n| {
+        model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| m.blend_mode == first.blend_mode)
+    });
+    let mut blend = same_blend.then_some(first.blend_mode);
     form_row(ui, &tr(&ctx, "inspector-blend-mode"), |ui| {
         let label = |m: BlendMode| {
             tr(
@@ -603,12 +792,15 @@ fn show_multi_meshes(
                 },
             )
         };
-        let options = [
-            (BlendMode::Normal, label(BlendMode::Normal)),
-            (BlendMode::Additive, label(BlendMode::Additive)),
-            (BlendMode::Multiply, label(BlendMode::Multiply)),
+        let mut options = vec![
+            (Some(BlendMode::Normal), label(BlendMode::Normal)),
+            (Some(BlendMode::Additive), label(BlendMode::Additive)),
+            (Some(BlendMode::Multiply), label(BlendMode::Multiply)),
         ];
-        let borrowed: Vec<(BlendMode, &str)> =
+        if !same_blend {
+            options.insert(0, (None, mixed_label.clone()));
+        }
+        let borrowed: Vec<(Option<BlendMode>, &str)> =
             options.iter().map(|(m, s)| (*m, s.as_str())).collect();
         if tsukumoe_ui::select(
             ui,
@@ -618,12 +810,13 @@ fn show_multi_meshes(
             &borrowed,
         )
         .changed()
+            && let Some(blend_mode) = blend
         {
             let commands = meshes
                 .iter()
                 .map(|name| Command::SetMeshBlendMode {
                     name: name.clone(),
-                    blend_mode: blend,
+                    blend_mode,
                 })
                 .collect();
             command = Some(Command::Batch { commands });
@@ -636,18 +829,30 @@ fn show_multi_meshes(
             .and_then(|id| model.meshes().get(id))
             .is_some_and(|m| m.double_sided)
     });
+    let any_double = meshes.iter().any(|n| {
+        model
+            .meshes()
+            .find(n)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| m.double_sided)
+    });
     let mut double_sided = all_double;
     form_row(ui, &tr(&ctx, "inspector-double-sided"), |ui| {
-        if checkbox(ui, &mut double_sided, &tr(&ctx, "inspector-double-sided")).changed() {
-            let commands = meshes
-                .iter()
-                .map(|name| Command::SetMeshDoubleSided {
-                    name: name.clone(),
-                    double_sided,
-                })
-                .collect();
-            command = Some(Command::Batch { commands });
-        }
+        ui.horizontal(|ui| {
+            if checkbox(ui, &mut double_sided, &tr(&ctx, "inspector-double-sided")).changed() {
+                let commands = meshes
+                    .iter()
+                    .map(|name| Command::SetMeshDoubleSided {
+                        name: name.clone(),
+                        double_sided,
+                    })
+                    .collect();
+                command = Some(Command::Batch { commands });
+            }
+            if any_double && !all_double {
+                hint(ui, mixed_label.clone());
+            }
+        });
     });
     form_row(ui, &tr(&ctx, "inspector-bulk-draw-order"), |ui| {
         ui.horizontal(|ui| {
@@ -849,52 +1054,54 @@ fn show_at_inner(
                             })
                             .collect()
                     };
-                    if ui
-                        .small_button(tr(&ctx, "inspector-glue-weight-even"))
-                        .clicked()
-                    {
-                        command = Some(Command::SetGlueNodes {
-                            name: name.clone(),
-                            nodes: make_nodes(&|_, _| 0.5),
-                        });
-                    }
-                    if ui
-                        .small_button(tr(&ctx, "inspector-glue-weight-ramp-a"))
-                        .clicked()
-                    {
-                        let denom = (count.saturating_sub(1)).max(1) as f32;
-                        command = Some(Command::SetGlueNodes {
-                            name: name.clone(),
-                            nodes: make_nodes(&|i, _| {
-                                if count <= 1 { 0.5 } else { i as f32 / denom }
-                            }),
-                        });
-                    }
-                    if ui
-                        .small_button(tr(&ctx, "inspector-glue-weight-ramp-b"))
-                        .clicked()
-                    {
-                        let denom = (count.saturating_sub(1)).max(1) as f32;
-                        command = Some(Command::SetGlueNodes {
-                            name: name.clone(),
-                            nodes: make_nodes(&|i, _| {
-                                if count <= 1 {
-                                    0.5
-                                } else {
-                                    1.0 - (i as f32 / denom)
-                                }
-                            }),
-                        });
-                    }
-                    if ui
-                        .small_button(tr(&ctx, "inspector-glue-weight-invert"))
-                        .clicked()
-                    {
-                        command = Some(Command::SetGlueNodes {
-                            name: name.clone(),
-                            nodes: make_nodes(&|_, w| 1.0 - w),
-                        });
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .small_button(tr(&ctx, "inspector-glue-weight-even"))
+                            .clicked()
+                        {
+                            command = Some(Command::SetGlueNodes {
+                                name: name.clone(),
+                                nodes: make_nodes(&|_, _| 0.5),
+                            });
+                        }
+                        if ui
+                            .small_button(tr(&ctx, "inspector-glue-weight-ramp-a"))
+                            .clicked()
+                        {
+                            let denom = (count.saturating_sub(1)).max(1) as f32;
+                            command = Some(Command::SetGlueNodes {
+                                name: name.clone(),
+                                nodes: make_nodes(&|i, _| {
+                                    if count <= 1 { 0.5 } else { i as f32 / denom }
+                                }),
+                            });
+                        }
+                        if ui
+                            .small_button(tr(&ctx, "inspector-glue-weight-ramp-b"))
+                            .clicked()
+                        {
+                            let denom = (count.saturating_sub(1)).max(1) as f32;
+                            command = Some(Command::SetGlueNodes {
+                                name: name.clone(),
+                                nodes: make_nodes(&|i, _| {
+                                    if count <= 1 {
+                                        0.5
+                                    } else {
+                                        1.0 - (i as f32 / denom)
+                                    }
+                                }),
+                            });
+                        }
+                        if ui
+                            .small_button(tr(&ctx, "inspector-glue-weight-invert"))
+                            .clicked()
+                        {
+                            command = Some(Command::SetGlueNodes {
+                                name: name.clone(),
+                                nodes: make_nodes(&|_, w| 1.0 - w),
+                            });
+                        }
+                    });
                 });
                 egui::ScrollArea::vertical()
                     .id_salt(("inspector-glue-nodes", name))
@@ -943,6 +1150,20 @@ fn show_at_inner(
                 vec![Selection::Part(name.clone())],
                 requests,
             );
+            let mut vis = p.visible;
+            ui.horizontal(|ui| {
+                if checkbox(ui, &mut vis, &tr(&ctx, "inspector-visible")).changed() {
+                    command = Some(Command::SetPartVisible {
+                        name: name.clone(),
+                        visible: vis,
+                    });
+                }
+                if let Some(mut locked) = requests.locked_state
+                    && checkbox(ui, &mut locked, &tr(&ctx, "inspector-locked")).changed()
+                {
+                    requests.set_locked = Some((vec![Selection::Part(name.clone())], locked));
+                }
+            });
             form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
                 if let Some((v, ended)) = live_field(
                     ui,
@@ -1018,6 +1239,20 @@ fn show_at_inner(
             );
             let (opacity, draw_order) = crate::keyed::mesh_attrs(model, name, at)
                 .unwrap_or((mesh.opacity, mesh.draw_order));
+            let mut vis = mesh.visible;
+            ui.horizontal(|ui| {
+                if checkbox(ui, &mut vis, &tr(&ctx, "inspector-visible")).changed() {
+                    command = Some(Command::SetMeshVisible {
+                        name: name.clone(),
+                        visible: vis,
+                    });
+                }
+                if let Some(mut locked) = requests.locked_state
+                    && checkbox(ui, &mut locked, &tr(&ctx, "inspector-locked")).changed()
+                {
+                    requests.set_locked = Some((vec![Selection::Mesh(name.clone())], locked));
+                }
+            });
             form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
                 if let Some((v, ended)) = live_field(
                     ui,
@@ -1040,10 +1275,11 @@ fn show_at_inner(
                 }
             });
             form_row(ui, &tr(&ctx, "inspector-draw-order"), |ui| {
+                let max_order = 1000.0_f32.max(draw_order + 200.0);
                 if let Some((v, ended)) = live_field(
                     ui,
                     draw_order,
-                    0.0..=1000.0,
+                    0.0..=max_order,
                     1.0,
                     &tr(&ctx, "inspector-draw-order"),
                     None,
@@ -1099,14 +1335,19 @@ fn show_at_inner(
                 });
             }
             form_row(ui, &tr(&ctx, "inspector-texture"), |ui| {
-                let max_tex = model
+                let model_max = model
                     .meshes()
                     .iter()
                     .map(|(_, _, m)| m.texture)
                     .max()
-                    .unwrap_or(0)
-                    .max(mesh.texture);
-                let mut tex = mesh.texture;
+                    .unwrap_or(0);
+                let max_tex = if requests.texture_count > 0 {
+                    (requests.texture_count as u32 - 1).max(mesh.texture)
+                } else {
+                    model_max.max(mesh.texture)
+                };
+                let draft_id = Id::unique(("inspector-tex", name));
+                let mut tex = ui.data(|d| d.get_temp::<u32>(draft_id)).unwrap_or(mesh.texture);
                 let r = ui
                     .add(
                         egui::DragValue::new(&mut tex)
@@ -1114,11 +1355,17 @@ fn show_at_inner(
                             .clamp_existing_to_range(false),
                     )
                     .accessible_name(tr(&ctx, "inspector-texture"));
-                if r.changed() && tex != mesh.texture {
-                    command = Some(Command::SetMeshTexture {
-                        name: name.clone(),
-                        texture: tex,
-                    });
+                if r.changed() {
+                    ui.data_mut(|d| d.insert_temp(draft_id, tex));
+                }
+                if r.drag_stopped() || r.lost_focus() {
+                    ui.data_mut(|d| d.remove::<u32>(draft_id));
+                    if tex != mesh.texture {
+                        command = Some(Command::SetMeshTexture {
+                            name: name.clone(),
+                            texture: tex,
+                        });
+                    }
                 }
             });
             if let Some(c) = mask_rows(ui, &ctx, model, name, requests) {
@@ -1155,9 +1402,16 @@ fn show_at_inner(
                 vec![Target::Deformer(name.clone())],
                 requests,
             );
-            if reset_button(ui, &ctx) {
-                requests.reset = true;
-            }
+            ui.horizontal(|ui| {
+                if reset_button(ui, &ctx) {
+                    requests.reset = true;
+                }
+                if let Some(mut locked) = requests.locked_state
+                    && checkbox(ui, &mut locked, &tr(&ctx, "inspector-locked")).changed()
+                {
+                    requests.set_locked = Some((vec![Selection::Warp(name.clone())], locked));
+                }
+            });
             if let Some(opacity) = crate::keyed::deformer_opacity(model, name, at) {
                 form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
                     if let Some(v) = commit_field(
@@ -1174,8 +1428,10 @@ fn show_at_inner(
                 });
             }
             form_row(ui, &tr(&ctx, "inspector-grid"), |ui| {
-                let mut rows = w.rows;
-                let mut cols = w.columns;
+                let rows_id = Id::unique(("inspector-warp-rows", name));
+                let cols_id = Id::unique(("inspector-warp-cols", name));
+                let mut rows = ui.data(|d| d.get_temp::<u32>(rows_id)).unwrap_or(w.rows);
+                let mut cols = ui.data(|d| d.get_temp::<u32>(cols_id)).unwrap_or(w.columns);
                 let r = ui
                     .add(
                         egui::DragValue::new(&mut rows)
@@ -1191,12 +1447,24 @@ fn show_at_inner(
                             .clamp_existing_to_range(false),
                     )
                     .accessible_name(tr(&ctx, "deformer-warp-columns"));
-                if (r.changed() || c.changed()) && (rows != w.rows || cols != w.columns) {
-                    command = Some(Command::SetWarpGridSize {
-                        name: name.clone(),
-                        rows,
-                        columns: cols,
+                if r.changed() {
+                    ui.data_mut(|d| d.insert_temp(rows_id, rows));
+                }
+                if c.changed() {
+                    ui.data_mut(|d| d.insert_temp(cols_id, cols));
+                }
+                if r.drag_stopped() || r.lost_focus() || c.drag_stopped() || c.lost_focus() {
+                    ui.data_mut(|d| {
+                        d.remove::<u32>(rows_id);
+                        d.remove::<u32>(cols_id);
                     });
+                    if rows != w.rows || cols != w.columns {
+                        command = Some(Command::SetWarpGridSize {
+                            name: name.clone(),
+                            rows,
+                            columns: cols,
+                        });
+                    }
                 }
             });
             let oob = crate::deformer_ops::children_out_of_bounds(model, name);
@@ -1229,6 +1497,9 @@ fn show_at_inner(
                 });
             }
             // The selected control points, in the parent's space (the stored base).
+            let total_points = deformer
+                .filter(|t| t.deformer() == Some(name.as_str()))
+                .map_or(0, |t| t.points().len());
             let selected: Vec<u32> = deformer
                 .filter(|t| t.deformer() == Some(name.as_str()))
                 .map(|t| t.points().iter().copied().take(8).collect())
@@ -1239,27 +1510,43 @@ fn show_at_inner(
                 let Some(&p) = shape.get(i as usize) else {
                     continue;
                 };
-                form_row(ui, &format!("{} {i}", tr(&ctx, "inspector-point")), |ui| {
-                    for (axis, original) in [(0usize, p[0]), (1, p[1])] {
-                        let key = format!("{name}/point{i}/{axis}");
-                        if let Some(v) = commit_field(
-                            ui,
-                            &key,
-                            original,
-                            f32::MIN..=f32::MAX,
-                            0.01,
-                            &tr(&ctx, "inspector-point"),
-                            None,
-                        ) {
-                            let mut points = shape.clone();
-                            points[i as usize][axis] = v;
-                            command = Some(Command::SetWarpBasePoints {
-                                name: name.clone(),
-                                points,
-                            });
+                let pt_label = tr(&ctx, "inspector-point");
+                form_row(ui, &format!("{pt_label} {i}"), |ui| {
+                    ui.columns(2, |cols| {
+                        for (axis, axis_name, original) in
+                            [(0usize, "X", p[0]), (1, "Y", p[1])]
+                        {
+                            let key = format!("{name}/point{i}/{axis}");
+                            let acc = format!("{pt_label} {i} {axis_name}");
+                            if let Some(v) = commit_field(
+                                &mut cols[axis],
+                                &key,
+                                original,
+                                f32::MIN..=f32::MAX,
+                                0.01,
+                                &acc,
+                                None,
+                            ) {
+                                let mut points = shape.clone();
+                                points[i as usize][axis] = v;
+                                command = Some(Command::SetWarpBasePoints {
+                                    name: name.clone(),
+                                    points,
+                                });
+                            }
                         }
-                    }
+                    });
                 });
+            }
+            if total_points > 8 {
+                hint(
+                    ui,
+                    tr_args(
+                        &ctx,
+                        "inspector-points-more",
+                        &[("count", Arg::from(total_points - 8))],
+                    ),
+                );
             }
         }
         Selection::Rotation(name) => {
@@ -1292,9 +1579,16 @@ fn show_at_inner(
                 vec![Target::Deformer(name.clone())],
                 requests,
             );
-            if reset_button(ui, &ctx) {
-                requests.reset = true;
-            }
+            ui.horizontal(|ui| {
+                if reset_button(ui, &ctx) {
+                    requests.reset = true;
+                }
+                if let Some(mut locked) = requests.locked_state
+                    && checkbox(ui, &mut locked, &tr(&ctx, "inspector-locked")).changed()
+                {
+                    requests.set_locked = Some((vec![Selection::Rotation(name.clone())], locked));
+                }
+            });
             if let Some(opacity) = crate::keyed::deformer_opacity(model, name, at) {
                 form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
                     if let Some(v) = commit_field(
@@ -1311,45 +1605,56 @@ fn show_at_inner(
                 });
             } else {
                 form_row(ui, &tr(&ctx, "inspector-opacity"), |ui| {
-                    if let Some(v) = commit_field(
+                    if let Some((v, ended)) = live_field(
                         ui,
-                        &format!("{name}/rot-base-opacity"),
                         r.base.opacity,
                         0.0..=1.0,
                         0.005,
                         &tr(&ctx, "inspector-opacity"),
                         Some(1.0),
                     ) {
-                        command = Some(Command::SetRotationOpacity {
-                            name: name.clone(),
-                            opacity: v,
+                        requests.live = Some(Live {
+                            key: format!("{name}/rot-base-opacity"),
+                            ended,
                         });
+                        if let Some(v) = v {
+                            command = Some(Command::SetRotationOpacity {
+                                name: name.clone(),
+                                opacity: v,
+                            });
+                        }
                     }
                 });
             }
             let base =
                 RotationBase::of(&crate::keyed::rotation_stored(model, name, at).unwrap_or(r.base));
-            let rows = [
-                (
-                    "inspector-origin-x",
-                    RotationField::OriginX,
-                    base.origin[0],
-                    f32::MIN..=f32::MAX,
-                    0.01,
-                ),
-                (
-                    "inspector-origin-y",
-                    RotationField::OriginY,
-                    base.origin[1],
-                    f32::MIN..=f32::MAX,
-                    0.01,
-                ),
+            for (key, field, original) in [
+                ("inspector-origin-x", RotationField::OriginX, base.origin[0]),
+                ("inspector-origin-y", RotationField::OriginY, base.origin[1]),
+            ] {
+                form_row(ui, &tr(&ctx, key), |ui| {
+                    if let Some(v) = commit_field(
+                        ui,
+                        &format!("{name}/{key}"),
+                        original,
+                        f32::MIN..=f32::MAX,
+                        0.01,
+                        &tr(&ctx, key),
+                        None,
+                    ) {
+                        let moved = with_field(base, field, v);
+                        requests.move_axis = Some((name.clone(), moved.origin));
+                    }
+                });
+            }
+            for (key, field, original, range, speed, default) in [
                 (
                     "inspector-angle",
                     RotationField::Angle,
                     base.angle_degrees,
                     -3600.0..=3600.0,
                     0.5,
+                    Some(0.0),
                 ),
                 (
                     "inspector-scale",
@@ -1357,31 +1662,21 @@ fn show_at_inner(
                     base.scale,
                     0.01..=100.0,
                     0.01,
+                    Some(1.0),
                 ),
-            ];
-            for (key, field, original, range, speed) in rows {
+            ] {
                 form_row(ui, &tr(&ctx, key), |ui| {
-                    if let Some(v) = commit_field(
-                        ui,
-                        &format!("{name}/{key}"),
-                        original,
-                        range,
-                        speed,
-                        &tr(&ctx, key),
-                        match field {
-                            RotationField::Angle => Some(0.0),
-                            RotationField::Scale => Some(1.0),
-                            _ => None,
-                        },
-                    ) {
-                        let moved = with_field(base, field, v);
-                        // The origin moves the axis only; the rest is a plain edit.
-                        if matches!(field, RotationField::OriginX | RotationField::OriginY) {
-                            requests.move_axis = Some((name.clone(), moved.origin));
-                        } else {
+                    if let Some((v, ended)) =
+                        live_field(ui, original, range, speed, &tr(&ctx, key), default)
+                    {
+                        requests.live = Some(Live {
+                            key: format!("{name}/{key}"),
+                            ended,
+                        });
+                        if let Some(v) = v {
                             command = Some(Command::SetRotationBase {
                                 name: name.clone(),
-                                base: moved,
+                                base: with_field(base, field, v),
                             });
                         }
                     }

@@ -257,6 +257,11 @@ pub fn color_picker(ui: &mut Ui, color: &mut Color32, name: &str) -> Response {
     ui.color_edit_button_srgba(color).accessible_name(name)
 }
 
+/// An RGB-only color picker (`[r, g, b]` in `0.0..=1.0`, no alpha slider).
+pub fn color_picker_rgb(ui: &mut Ui, rgb: &mut [f32; 3], name: &str) -> Response {
+    ui.color_edit_button_rgb(rgb).accessible_name(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

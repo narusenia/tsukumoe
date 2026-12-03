@@ -511,7 +511,16 @@ impl PanelHost for Panels<'_> {
                 }
             }
             "inspector" => {
-                let mut requests = inspector::Requests::default();
+                let mut requests = inspector::Requests {
+                    texture_count: doc
+                        .project()
+                        .files
+                        .keys()
+                        .filter(|p| p.starts_with("textures/") && p.ends_with(".png"))
+                        .count(),
+                    locked_state: editor.view.selection().map(|s| editor.view.is_locked(s)),
+                    ..inspector::Requests::default()
+                };
                 let at = crate::keyed::values(doc.dispatcher.model(), &editor.view);
                 let selected = editor.view.selected();
                 let command = inspector::show_selected(
@@ -523,6 +532,11 @@ impl PanelHost for Panels<'_> {
                     &mut requests,
                     &at,
                 );
+                if let Some((items, locked)) = requests.set_locked.take() {
+                    for item in items {
+                        editor.view.set_locked(item, locked);
+                    }
+                }
                 if let Some((name, opacity)) = requests.opacity.take() {
                     events.push(PanelEvent::DeformerOpacity(name, opacity));
                 }
