@@ -6,6 +6,7 @@ mod container;
 mod display;
 mod field;
 mod overlay;
+mod picker;
 mod toggle;
 
 pub use button::{Variant, button, button_wide, icon_button, icon_text_button};
@@ -18,5 +19,9 @@ pub use field::{
 pub use overlay::{
     DIALOG_WIDTH, Toasts, dialog, dialog_sized, menu_item, menu_item_checked, menu_item_icon,
     menu_sub_icon, menu_sub_stay_open,
+};
+pub use picker::{
+    PICKER_WIDTH, PickerItem, clear_picker_state, dropdown_button, multi_picker, picker,
+    single_picker_body,
 };
 pub use toggle::{checkbox, radio, switch};

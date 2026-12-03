@@ -161,6 +161,7 @@ pub fn dialog_sized<R>(
         .stroke(Stroke::new(1.0, t.colors.border))
         .corner_radius(t.metrics.radius + 2.0)
         .inner_margin(Margin::same(t.metrics.pad as i8 + 4));
+    let width = width.min((ctx.content_rect().width() - 48.0).max(240.0));
     let mut close = false;
     let modal = egui::Modal::new(Id::unique(id))
         .frame(frame)

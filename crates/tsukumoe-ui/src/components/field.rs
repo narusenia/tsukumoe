@@ -62,7 +62,6 @@ pub fn number_decimals(
 ) -> Response {
     let m = Theme::get(ui.ctx()).metrics;
     let fine = ui.input(|i| i.modifiers.shift);
-    let start_id = ui.make_persistent_id(("number-start", name));
     let width = if ui
         .data(|d| d.get_temp::<bool>(Id::unique("form-row-fill")))
         .unwrap_or(false)
@@ -79,15 +78,19 @@ pub fn number_decimals(
             .speed(if fine { speed * 0.1 } else { speed })
             .max_decimals(max_decimals),
     );
+    let start_id = response.id.with("number-start");
     if response.gained_focus() {
         ui.data_mut(|d| d.insert_temp(start_id, *value));
     }
     // The first click already turned the field into a text edit, whose own response
-    // may not report the second one, so read the pointer instead.
-    if ui.input(|i| {
-        i.pointer
-            .button_double_clicked(egui::PointerButton::Primary)
-    }) && ui.rect_contains_pointer(response.rect)
+    // may not report the second one, so read the pointer instead. Guard with
+    // `is_enabled` and `hovered` so occluded or disabled fields never reset.
+    if ui.is_enabled()
+        && response.hovered()
+        && ui.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        })
         && let Some(d) = default
     {
         *value = d;
@@ -95,7 +98,7 @@ pub fn number_decimals(
         response.surrender_focus();
     }
     if (response.has_focus() || response.lost_focus())
-        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         && let Some(start) = ui.data(|d| d.get_temp::<f32>(start_id))
     {
         *value = start;
@@ -177,27 +180,30 @@ pub fn number_edit(
 /// `name` is what a screen reader announces.
 pub fn text_input(ui: &mut Ui, text: &mut String, name: &str, hint: &str) -> Response {
     let t = Theme::get(ui.ctx());
+    // Reserve the 1pt border stroke BEFORE `begin()` so `available_width()` accounts
+    // for it; mutating `stroke.width` after `begin()` would grow auto-sized containers
+    // by +2pt on every frame.
     let mut frame = Frame::new()
         .fill(t.colors.control)
+        .stroke(Stroke::new(1.0, Color32::TRANSPARENT))
         .corner_radius(t.metrics.radius)
         .inner_margin(Margin::symmetric(t.metrics.gap as i8 + 2, 0))
         .begin(ui);
+    let avail = if ui.is_sizing_pass() {
+        frame.content_ui.available_width().min(180.0)
+    } else {
+        frame.content_ui.available_width()
+    };
     let response = frame.content_ui.add_sized(
-        Vec2::new(frame.content_ui.available_width(), t.metrics.control - 2.0),
+        Vec2::new(avail.max(24.0), (t.metrics.control - 2.0).max(12.0)),
         TextEdit::singleline(text)
             .hint_text(hint)
             .frame(egui::Frame::NONE)
             .align(egui::Align2::LEFT_CENTER),
     );
-    frame.frame.stroke = Stroke::new(
-        1.0,
-        if response.has_focus() {
-            t.colors.accent
-        } else {
-            Color32::TRANSPARENT
-        },
-    );
-    if response.hovered() && !response.has_focus() {
+    if response.has_focus() {
+        frame.frame.stroke.color = t.colors.accent;
+    } else if response.hovered() {
         frame.frame.fill = t.colors.control_hover;
     }
     frame.end(ui);
@@ -208,7 +214,7 @@ pub fn text_input(ui: &mut Ui, text: &mut String, name: &str, hint: &str) -> Res
 const SEARCH_FROM: usize = 10;
 
 /// A drop-down list. `changed()` is true on the frame the choice changes. A long
-/// list has a filter field on top: type to narrow it, Enter takes the first match.
+/// list has a fixed filter field on top: type to narrow it, Enter takes the first match.
 pub fn select<T: PartialEq + Clone>(
     ui: &mut Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -220,57 +226,26 @@ pub fn select<T: PartialEq + Clone>(
         .iter()
         .find(|(v, _)| v == value)
         .map_or("", |(_, name)| *name);
-    let combo_id = Id::unique(id);
-    let (query_id, open_id) = (combo_id.with("query"), combo_id.with("open"));
-    let searchable = options.len() > SEARCH_FROM;
+    if options.len() > SEARCH_FROM {
+        let items: Vec<super::picker::PickerItem<'_, T>> = options
+            .iter()
+            .map(|(v, label)| super::picker::PickerItem::plain(v.clone(), label))
+            .collect();
+        return super::picker::picker(ui, id, name, current, value, &items);
+    }
+    let combo_id = ui.make_persistent_id(id);
     let mut changed = false;
-    let mut ran = false;
     let mut response = egui::ComboBox::from_id_salt(combo_id)
         .selected_text(current)
+        .truncate()
         .show_ui(ui, |ui| {
-            ran = true;
-            let mut query = String::new();
-            if searchable {
-                let first = !ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-                ui.data_mut(|d| d.insert_temp(open_id, true));
-                query = ui
-                    .data(|d| d.get_temp::<String>(query_id))
-                    .unwrap_or_default();
-                let field = text_input(ui, &mut query, name, name);
-                if first {
-                    field.request_focus();
+            for (v, label) in options {
+                if ui.selectable_value(value, v.clone(), *label).clicked() {
+                    changed = true;
                 }
-                ui.data_mut(|d| d.insert_temp(query_id, query.clone()));
             }
-            let needle = query.trim().to_lowercase();
-            let shown: Vec<&(T, &str)> = options
-                .iter()
-                .filter(|(_, n)| needle.is_empty() || n.to_lowercase().contains(&needle))
-                .collect();
-            let enter =
-                searchable && !needle.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .show(ui, |ui| {
-                    for (i, (v, label)) in shown.iter().enumerate() {
-                        let picked = ui.selectable_value(value, v.clone(), *label).clicked()
-                            || (enter && i == 0);
-                        if picked {
-                            *value = v.clone();
-                            changed = true;
-                            ui.data_mut(|d| d.remove_temp::<String>(query_id));
-                            ui.close();
-                        }
-                    }
-                });
         })
         .response;
-    if !ran {
-        ui.data_mut(|d| {
-            d.remove_temp::<bool>(open_id);
-            d.remove_temp::<String>(query_id);
-        });
-    }
     if changed {
         response.mark_changed();
     }
@@ -358,5 +333,79 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(*h.state(), 12);
+    }
+
+    #[test]
+    fn text_input_does_not_grow_an_auto_sized_area_across_frames() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("hello");
+        let mut widths = Vec::new();
+        for _ in 0..24 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut width = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Area::new(egui::Id::unique("auto-area")).show(ui.ctx(), |ui| {
+                    text_input(ui, &mut text, "Input", "hint");
+                    width = ui.min_rect().width();
+                });
+            });
+            out.textures_delta.clear();
+            widths.push(width);
+        }
+        let settled = widths[4];
+        for (i, w) in widths.iter().enumerate().skip(4) {
+            assert!(
+                (w - settled).abs() < 0.5,
+                "frame {i}: width {w} grew from {settled} ({widths:?})"
+            );
+        }
+        assert!(settled < 250.0, "auto-sized text_input grew to {settled}");
+    }
+
+    #[test]
+    fn searchable_select_stays_open_when_clicking_filter_and_isolates_push_id() {
+        let names: Vec<String> = (0..14).map(|i| format!("Param {i}")).collect();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(500.0, 400.0))
+            .build_ui_state(
+                move |ui, values: &mut [usize; 2]| {
+                    crate::init(ui.ctx());
+                    let options: Vec<(usize, &str)> = names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| (i, n.as_str()))
+                        .collect();
+                    for (idx, val) in values.iter_mut().enumerate() {
+                        ui.push_id(idx, |ui| {
+                            select(ui, "same-id", &format!("Row {idx}"), val, &options);
+                        });
+                    }
+                },
+                [0usize, 1usize],
+            );
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Row 0")
+            .click();
+        h.run();
+        // Clicking the filter field must not close the popup.
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Row 0")
+            .click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Row 0")
+            .type_text("11");
+        h.run();
+        // Row 1 (closed) must not clear Row 0's search query on the next frame.
+        h.run();
+        assert!(h.query_by_label("Param 2").is_none());
+        h.get_by_label("Param 11").click();
+        h.run();
+        assert_eq!(h.state()[0], 11);
+        assert_eq!(h.state()[1], 1);
     }
 }
