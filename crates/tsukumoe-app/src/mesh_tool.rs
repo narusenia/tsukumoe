@@ -437,8 +437,9 @@ fn added_in(
     m: &Mapper,
     at: [f32; 2],
     space: &Space,
+    tuning: crate::options::Tuning,
 ) -> Result<(Geometry, &'static str), ToolError> {
-    Ok(match hit_test(shown, &g.indices, m, at) {
+    Ok(match hit_test_with_tuning(shown, &g.indices, m, at, tuning) {
         Hit::Vertex(_) => return Err(EditError::TooClose.into()),
         Hit::Edge(a, b) => {
             let (pa, pb) = (
@@ -505,7 +506,9 @@ impl MeshTool {
                 contour: self.contour,
                 proportional: self.proportional,
                 symmetry: self.symmetry,
+                follow_uv: self.follow_uv,
                 center: self.center,
+                tuning: self.tuning,
                 ..Self::default()
             };
         }
@@ -572,7 +575,7 @@ impl MeshTool {
         m: &Mapper,
         at: [f32; 2],
     ) {
-        match hit_test(positions, indices, m, at) {
+        match hit_test_with_tuning(positions, indices, m, at, self.tuning) {
             Hit::Vertex(v) if !self.vertices.contains(&v) => self.select(Hit::Vertex(v), false),
             Hit::Edge(a, b) if self.edge != Some((a, b)) => self.select(Hit::Edge(a, b), false),
             _ => {}
@@ -695,7 +698,7 @@ impl MeshTool {
         at: [f32; 2],
         shift: bool,
     ) {
-        let hit = hit_test(positions, indices, m, at);
+        let hit = hit_test_with_tuning(positions, indices, m, at, self.tuning);
         self.snapshot = self.proportional.on.then(|| Snapshot {
             positions: positions.to_vec(),
             edges: edges(indices),
@@ -1034,7 +1037,7 @@ impl MeshTool {
         at: [f32; 2],
         shift: bool,
     ) {
-        let hit = hit_test(positions, indices, m, at);
+        let hit = hit_test_with_tuning(positions, indices, m, at, self.tuning);
         self.select(hit, shift);
     }
 
@@ -1061,7 +1064,7 @@ impl MeshTool {
         at: [f32; 2],
         space: &Space,
     ) -> Result<Op, ToolError> {
-        let (out, label) = added_in(g, shown, m, at, space)?;
+        let (out, label) = added_in(g, shown, m, at, space, self.tuning)?;
         self.vertices = BTreeSet::from([g.positions.len() as u32]);
         self.edge = None;
         Ok(geometry_op(name, label, out))
@@ -1166,7 +1169,7 @@ impl MeshTool {
 
     /// A drag with the pen starts at the vertex under the press.
     pub fn pen_press(&mut self, shown: &[Point], indices: &[u32], m: &Mapper, at: [f32; 2]) {
-        if let Hit::Vertex(v) = hit_test(shown, indices, m, at) {
+        if let Hit::Vertex(v) = hit_test_with_tuning(shown, indices, m, at, self.tuning) {
             self.pen_from = Some(v);
         }
     }
@@ -1184,7 +1187,7 @@ impl MeshTool {
         at: [f32; 2],
         space: &Space,
     ) -> Result<Option<Op>, ToolError> {
-        let hit = hit_test(shown, &g.indices, m, at);
+        let hit = hit_test_with_tuning(shown, &g.indices, m, at, self.tuning);
         let (out, label, to) = if let Hit::Vertex(b) = hit {
             let Some(a) = self.pen_from else {
                 self.pen_from = Some(b);
@@ -1195,7 +1198,7 @@ impl MeshTool {
             }
             (mesh_edit::connect(g, a, b)?, "mesh_connect", b)
         } else {
-            let (added, label) = added_in(g, shown, m, at, space)?;
+            let (added, label) = added_in(g, shown, m, at, space, self.tuning)?;
             let to = g.positions.len() as u32;
             match self.pen_from {
                 Some(a) => (mesh_edit::connect(&added, a, to)?, "mesh_connect", to),

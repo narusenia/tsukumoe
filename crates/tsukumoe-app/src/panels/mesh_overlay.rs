@@ -247,6 +247,7 @@ pub fn grid_options(ui: &mut egui::Ui, tool: &mut MeshTool) -> Option<&'static s
         ui.separator();
         ui.label(t("mesh-edit-contour"));
         let c = &mut tool.contour;
+        let prev_spacing = c.spacing;
         // Quick density presets (Light / Standard / Heavy) matching Live2D auto-mesh.
         ui.horizontal(|ui| {
             for (key, simplify, spacing, offset) in [
@@ -321,9 +322,9 @@ pub fn grid_options(ui: &mut egui::Ui, tool: &mut MeshTool) -> Option<&'static s
                 c.simplify = c.simplify.min(contour::PRECISE_SIMPLIFY);
             }
         }
-        // The spacing is 0 (none) or at least 4.
+        // The spacing is 0 (none) or at least 4; allow dragging down to 0 cleanly.
         if c.spacing > 0.0 && c.spacing < 4.0 {
-            c.spacing = 4.0;
+            c.spacing = if c.spacing < prev_spacing { 0.0 } else { 4.0 };
         }
         chosen = chosen.or(run(ui, "mesh-edit-make-contour", "mesh.contour"));
         ui.separator();

@@ -144,6 +144,7 @@ pub struct ViewState {
     pub atlas: crate::atlas::Atlas,
     /// A grid was just laid: the wheel adds `grid_steps` to its size instead of zooming. Not saved.
     pub grid_live: bool,
+    pub grid_live_cancel: bool,
     pub grid_steps: Vec<i32>,
     /// Wheel travel not yet worth a step.
     pub grid_wheel: f32,

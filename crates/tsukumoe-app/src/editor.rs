@@ -652,6 +652,10 @@ impl Editor {
             &[]
         };
         self.viewport_hovered = false;
+        if self.view.grid_live_cancel || self.view.tool != Tool::Mesh {
+            self.view.grid_live_cancel = false;
+            self.grid_live = None;
+        }
         for step in std::mem::take(&mut self.view.grid_steps) {
             self.nudge_grid(&ctx, step);
         }

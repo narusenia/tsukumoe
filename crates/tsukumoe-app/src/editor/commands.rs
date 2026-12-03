@@ -637,7 +637,9 @@ impl Editor {
             // to the pointer every time.
             "view.pie-menu" => {
                 if self.pie.is_none() {
-                    let at = ctx.pointer_latest_pos().unwrap_or_default();
+                    let at = ctx
+                        .pointer_latest_pos()
+                        .unwrap_or_else(|| ctx.content_rect().center());
                     self.pie = Some(tsukumoe_ui::PieMenu::open(
                         at,
                         self.pie_config.items(ctx, self.view.tool.key()),

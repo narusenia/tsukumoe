@@ -69,6 +69,7 @@ pub struct ViewAids {
     pub stats: bool,
     pub guides_x: Vec<f32>,
     pub guides_y: Vec<f32>,
+    pub guides_locked: bool,
     pub reference: Option<Reference>,
 }
 
@@ -82,6 +83,7 @@ impl Default for ViewAids {
             stats: false,
             guides_x: Vec::new(),
             guides_y: Vec::new(),
+            guides_locked: false,
             reference: None,
         }
     }

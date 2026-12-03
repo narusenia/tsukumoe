@@ -88,6 +88,9 @@ pub struct PieMenu {
     items: Vec<PieItem>,
     /// The parent level, when a submenu is showing.
     parent: Option<Vec<PieItem>>,
+    /// If the center had to be clamped inward from a screen edge on open,
+    /// remember the initial pointer so a quick release without moving cancels.
+    clamped_origin: Option<Pos2>,
 }
 
 impl PieMenu {
@@ -96,6 +99,7 @@ impl PieMenu {
             center,
             items,
             parent: None,
+            clamped_origin: None,
         }
     }
 
@@ -156,8 +160,10 @@ impl PieMenu {
     /// triggering key or button went up this frame.
     pub fn show(&mut self, ctx: &Context, released: bool) -> PieEvent {
         let screen = ctx.content_rect();
+        let pointer = ctx.pointer_latest_pos().unwrap_or(self.center);
         if screen.width() > 2.0 * OUTER_RADIUS && screen.height() > 2.0 * OUTER_RADIUS {
             let pad = OUTER_RADIUS + 8.0;
+            let orig = self.center;
             self.center.x = self
                 .center
                 .x
@@ -166,8 +172,25 @@ impl PieMenu {
                 .center
                 .y
                 .clamp(screen.top() + pad, screen.bottom() - pad);
+            if self.center != orig && self.clamped_origin.is_none() {
+                self.clamped_origin = Some(pointer);
+            }
         }
-        let pointer = ctx.pointer_latest_pos().unwrap_or(self.center);
+        // Clear clamped-edge guard once the user moves away from the opening position
+        // or enters the dead zone.
+        if let Some(origin) = self.clamped_origin
+            && (pointer.distance(origin) >= 8.0
+                || pie_hit(self.center, pointer, self.items.len()) == PieHit::Center)
+        {
+            self.clamped_origin = None;
+        }
+        // Absorb pointer clicks behind the open pie menu so they never hit panels below.
+        egui::Area::new(Id::unique("tsukumoe-pie-shield"))
+            .order(Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+            });
         let (cancel, go_back) = ctx.input(|i| {
             let back = i.key_pressed(egui::Key::Backspace)
                 || (self.parent.is_some()
@@ -179,6 +202,9 @@ impl PieMenu {
             self.paint(ctx, pointer);
             ctx.request_repaint();
             return PieEvent::Open;
+        }
+        if released && self.clamped_origin.is_some() {
+            return PieEvent::Cancelled;
         }
         let event = self.update(pointer, released, cancel);
         if event == PieEvent::Open {
@@ -197,6 +223,15 @@ impl PieMenu {
         painter.circle_filled(self.center, OUTER_RADIUS, t.colors.surface_raised);
         painter.circle_stroke(self.center, OUTER_RADIUS, Stroke::new(1.0, t.colors.border));
         painter.circle_filled(self.center, DEAD_RADIUS, t.colors.background);
+        if self.parent.is_some() {
+            painter.text(
+                self.center,
+                egui::Align2::CENTER_CENTER,
+                "‹",
+                FontId::proportional(t.metrics.text + 4.0),
+                t.colors.text_muted,
+            );
+        }
         let hit = pie_hit(self.center, pointer, self.items.len());
         let step = TAU / self.items.len().max(1) as f32;
         for (i, item) in self.items.iter().enumerate() {

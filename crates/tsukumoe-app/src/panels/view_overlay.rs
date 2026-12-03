@@ -108,18 +108,21 @@ pub fn paint_rulers(
     let font = FontId::proportional(9.0);
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
     let left = Rect::from_min_size(rect.min, vec2(RULER, rect.height()));
+    let top_clip = Rect::from_min_max(pos2(rect.left() + RULER, rect.top()), top.max);
+    let left_clip = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), left.max);
     painter.rect_filled(top, 0.0, c.surface_raised);
     painter.rect_filled(left, 0.0, c.surface_raised);
     painter.hline(top.x_range(), top.bottom(), Stroke::new(1.0, c.border));
     painter.vline(left.right(), left.y_range(), Stroke::new(1.0, c.border));
+    let top_painter = painter.with_clip_rect(top_clip);
     for x in view_aids::ticks(v[0], v[2], step, MAX_LINES) {
         let sx = at(m, [x, 0.0]).x;
-        painter.vline(
+        top_painter.vline(
             sx,
             top.bottom() - 5.0..=top.bottom(),
             Stroke::new(1.0, c.text_muted),
         );
-        painter.text(
+        top_painter.text(
             pos2(sx + 2.0, top.top() + 1.0),
             Align2::LEFT_TOP,
             tick_text(x, step),
@@ -127,14 +130,15 @@ pub fn paint_rulers(
             c.text_muted,
         );
     }
+    let left_painter = painter.with_clip_rect(left_clip);
     for y in view_aids::ticks(v[1], v[3], step, MAX_LINES) {
         let sy = at(m, [0.0, y]).y;
-        painter.hline(
+        left_painter.hline(
             left.right() - 5.0..=left.right(),
             sy,
             Stroke::new(1.0, c.text_muted),
         );
-        painter.text(
+        left_painter.text(
             pos2(left.left() + 1.0, sy - 1.0),
             Align2::LEFT_BOTTOM,
             tick_text(y, step),
@@ -144,9 +148,14 @@ pub fn paint_rulers(
     }
     if let Some(p) = pointer.filter(|p| rect.contains(*p)) {
         let mark = Stroke::new(1.0, c.accent);
-        painter.vline(p.x, top.y_range(), mark);
-        painter.hline(left.x_range(), p.y, mark);
+        top_painter.vline(p.x, top.y_range(), mark);
+        left_painter.hline(left.x_range(), p.y, mark);
     }
+    // Mask the top-left corner where both rulers meet.
+    let corner = Rect::from_min_size(rect.min, vec2(RULER, RULER));
+    painter.rect_filled(corner, 0.0, c.surface_raised);
+    painter.hline(corner.x_range(), corner.bottom(), Stroke::new(1.0, c.border));
+    painter.vline(corner.right(), corner.y_range(), Stroke::new(1.0, c.border));
 }
 
 /// Makes, moves and removes guides with the pointer: a drag from a ruler makes
@@ -160,6 +169,11 @@ pub fn interact_guides(
     making: &mut Option<Axis>,
     rulers: bool,
 ) {
+    if aids.guides_locked {
+        *making = None;
+        return;
+    }
+    let primary = egui::PointerButton::Primary;
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
     let left = Rect::from_min_size(rect.min, vec2(RULER, rect.height()));
     let snap = |aids: &ViewAids, axis: Axis, v: f32| match (aids.snap_step(m), axis) {
@@ -178,7 +192,7 @@ pub fn interact_guides(
                 Axis::X => model_at(p)[0],
                 Axis::Y => model_at(p)[1],
             };
-            if r.drag_started() {
+            if r.drag_started_by(primary) {
                 let v = snap(aids, axis, pick(p));
                 aids.guides_mut(axis).push(v);
                 *making = Some(axis);
@@ -233,13 +247,13 @@ pub fn interact_guides(
                 Id::unique(("view-aids-guide", axis == Axis::X, i)),
                 Sense::drag(),
             );
-            if r.hovered() || r.dragged() {
+            if r.hovered() || r.dragged_by(primary) {
                 ui.ctx().set_cursor_icon(match axis {
                     Axis::X => egui::CursorIcon::ResizeHorizontal,
                     Axis::Y => egui::CursorIcon::ResizeVertical,
                 });
             }
-            if r.dragged()
+            if r.dragged_by(primary)
                 && let Some(p) = r.interact_pointer_pos()
             {
                 let v = snap(
@@ -252,7 +266,7 @@ pub fn interact_guides(
                 );
                 aids.guides_mut(axis)[i] = v;
             }
-            if r.drag_stopped()
+            if r.drag_stopped_by(primary)
                 && let Some(p) = r
                     .interact_pointer_pos()
                     .or_else(|| ui.ctx().pointer_latest_pos())
@@ -302,6 +316,7 @@ pub fn options(
         checkbox(ui, &mut aids.rulers, &t("view-aids-rulers"));
         checkbox(ui, &mut aids.snap, &t("view-aids-snap"));
         checkbox(ui, &mut aids.stats, &t("view-aids-stats"));
+        checkbox(ui, &mut aids.guides_locked, &t("view-aids-guides-lock"));
         ui.horizontal(|ui| {
             ui.label(t("view-aids-step"));
             if let Some(v) = number_edit(

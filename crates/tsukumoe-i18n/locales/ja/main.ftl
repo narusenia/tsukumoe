@@ -870,3 +870,5 @@ settings-section-autosave = 自動保存
 settings-section-atlas = テクスチャアトラス
 drag-sensitivity-hint = 値が大きいほど、パラメータの最小から最大まで動かすのに長いドラッグ距離が必要になります。
 drag-reset = ドラッグ設定を初期化
+view-aids-guides-lock = ガイドをロック
+mesh-grid-live-hint = ホイールでグリッド密度を調整、クリックまたはEscで確定

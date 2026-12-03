@@ -98,7 +98,12 @@ pub fn options(ui: &mut egui::Ui, p: &mut Proportional) -> bool {
             } else {
                 "proportional-radius-screen"
             };
-            if icon_button(ui, Icon::Locate, &tr(&ctx, key), Variant::Ghost).clicked() {
+            let fixed_variant = if p.fixed {
+                Variant::Primary
+            } else {
+                Variant::Ghost
+            };
+            if icon_button(ui, Icon::Locate, &tr(&ctx, key), fixed_variant).clicked() {
                 p.fixed = !p.fixed;
                 if !p.fixed {
                     p.model_radius = None;
@@ -141,6 +146,16 @@ pub fn paint(
         for &at in moved {
             painter.circle_stroke(at, radius, Stroke::new(1.0, c.accent.gamma_multiply(0.6)));
         }
+    } else if !moved.is_empty() {
+        let sum = moved
+            .iter()
+            .fold(vec2(0.0, 0.0), |acc, p| acc + p.to_vec2());
+        let centroid = (sum / moved.len() as f32).to_pos2();
+        painter.circle_stroke(
+            centroid,
+            radius,
+            Stroke::new(1.0, c.accent.gamma_multiply(0.6)),
+        );
     }
     if let Some((points, weights)) = weighted {
         let clip = painter.clip_rect().expand(8.0);

@@ -45,6 +45,18 @@ enum Scroll {
     Zoom,
 }
 
+/// Which subsystem owns the currently active viewport pointer drag so
+/// releasing or pressing Space / modifiers mid-drag never mixes pan,
+/// parameter-drag, and tool gestures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DragOwner {
+    #[default]
+    None,
+    Pan,
+    ParamDrag,
+    Tool,
+}
+
 /// The mode after this frame's events. A scroll keeps gliding for a few frames
 /// after its last event, so without a new event the mode stays as it was.
 fn scroll_mode(events: &[Event], before: Scroll) -> Scroll {
@@ -90,6 +102,7 @@ pub struct Viewport {
     last_frame: Instant,
     active_until: Instant,
     scroll: Scroll,
+    drag_owner: DragOwner,
     pub error: Option<String>,
     /// What the select tool's right-click menu asked of the tree; the editor sends it.
     pub menu_outs: Vec<tree::Out>,
@@ -123,6 +136,7 @@ impl Viewport {
             last_frame: Instant::now(),
             active_until: Instant::now(),
             scroll: Scroll::Zoom,
+            drag_owner: DragOwner::None,
             error: None,
             menu_outs: Vec::new(),
         })
@@ -271,9 +285,38 @@ impl Viewport {
             };
             view.proportional.settle(&mapper);
         }
-        mesh.proportional = view.proportional;
-        deformer.proportional = view.proportional;
-        // The wheel sets the influence radius while proportional edit drags.
+        // Resolve drag ownership on drag start so mid-drag Space/modifier toggles
+        // never mix pan, parameter-drag, and tool gestures.
+        if response.drag_started_by(PointerButton::Middle) {
+            self.drag_owner = DragOwner::Pan;
+        } else if response.drag_started_by(PointerButton::Primary) {
+            let (modifiers, space) =
+                ui.input(|i| (i.modifiers, i.key_down(egui::Key::Space)));
+            self.drag_owner = if space {
+                DragOwner::Pan
+            } else if drag.modifier_down(modifiers) {
+                DragOwner::ParamDrag
+            } else {
+                DragOwner::Tool
+            };
+        } else if !response.dragged() && !response.drag_stopped() {
+            self.drag_owner = DragOwner::None;
+        }
+        // The wheel sets the influence radius while proportional edit drags;
+        // `[` / `]` also adjust proportional radius when active in Mesh/Deformer.
+        if view.proportional.on
+            && matches!(view.tool, Tool::Mesh | Tool::Deformer)
+            && !ui.ctx().text_edit_focused()
+        {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::OpenBracket)) {
+                view.proportional.scrolled(-40.0);
+                self.wake();
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::CloseBracket)) {
+                view.proportional.scrolled(40.0);
+                self.wake();
+            }
+        }
         let radius_wheel = view.proportional.on
             && match view.tool {
                 Tool::Mesh => mesh.is_moving(),
@@ -281,7 +324,10 @@ impl Viewport {
                 Tool::Path | Tool::Bone => false,
             };
         self.navigate(ui, &response, rect, view, radius_wheel);
-        self.drag_parameters(ui, &response, doc, view, drag);
+        // Sync proportional settings AFTER `navigate` so wheel radius changes apply immediately.
+        mesh.proportional = view.proportional;
+        deformer.proportional = view.proportional;
+        let param_hud = self.drag_parameters(ui, &response, doc, view, drag);
         // A shape being dragged is drawn as it will be committed, before it is.
         let live = self.live_preview(rect, doc, view, mesh, deformer, bone, path, size);
         if let Some(scene) = &mut self.scene
@@ -417,6 +463,17 @@ impl Viewport {
         };
         if self.solo.is_some() {
             paint_solo_badge(ui, overlay_rect, view);
+        } else if let Some(hud) = &param_hud {
+            overlay::status(ui.ctx(), overlay_rect, hud);
+        } else if view.grid_live && view.tool == Tool::Mesh {
+            let text = tr(ui.ctx(), "mesh-grid-live-hint");
+            if overlay::status_closable(ui.ctx(), overlay_rect, &text, &tr(ui.ctx(), "dialog-close")) {
+                view.grid_live_cancel = true;
+            }
+        }
+        // Clear any leftover Select lasso path when not in Select tool.
+        if view.tool != Tool::Select {
+            ui.data_mut(|d| d.remove_temp::<Vec<[f32; 2]>>(response.id.with("select-lasso")));
         }
         let (ops, mut actions) = match view.tool {
             Tool::Mesh => self.mesh_tool_frame(
@@ -628,6 +685,9 @@ impl Viewport {
         }
         if let Some(e) = &self.error {
             overlay::error(ui.ctx(), overlay_rect, e);
+        }
+        if response.drag_stopped() {
+            self.drag_owner = DragOwner::None;
         }
         (response, ops, actions)
     }
@@ -867,7 +927,9 @@ impl Viewport {
                 i.key_down(egui::Key::Space),
             )
         });
-        let tool_input = !drag.modifier_down(modifiers) && !space;
+        let tool_input = !drag.modifier_down(modifiers)
+            && !space
+            && !matches!(self.drag_owner, DragOwner::Pan | DragOwner::ParamDrag);
         let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
@@ -1088,7 +1150,8 @@ impl Viewport {
             return;
         }
         let primary = PointerButton::Primary;
-        if response.dragged_by(primary)
+        if self.drag_owner == DragOwner::Tool
+            && response.dragged_by(primary)
             && !drag.modifier_down(modifiers)
             && !space
             && let Some(p) = response.interact_pointer_pos()
@@ -1250,7 +1313,9 @@ impl Viewport {
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
         let primary = PointerButton::Primary;
-        let tool_input = !drag.modifier_down(modifiers) && !space_down;
+        let tool_input = !drag.modifier_down(modifiers)
+            && !space_down
+            && !matches!(self.drag_owner, DragOwner::Pan | DragOwner::ParamDrag);
         // Cmd / Ctrl on the origin handle moves the whole rotation, not just its axis.
         tool.whole = modifiers.command;
         if let (Some(name), Some(shape)) = (&name, &shape) {
@@ -1462,7 +1527,9 @@ impl Viewport {
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
         let primary = PointerButton::Primary;
-        let tool_input = !drag.modifier_down(modifiers) && !space_down;
+        let tool_input = !drag.modifier_down(modifiers)
+            && !space_down
+            && !matches!(self.drag_owner, DragOwner::Pan | DragOwner::ParamDrag);
         if escape {
             if tool.is_dragging_bone() || tool.stroke().is_some() {
                 tool.cancel();
@@ -1929,7 +1996,9 @@ impl Viewport {
                 i.key_down(egui::Key::Space),
             )
         });
-        let tool_input = !drag.modifier_down(modifiers) && !space_down;
+        let tool_input = !drag.modifier_down(modifiers)
+            && !space_down
+            && !matches!(self.drag_owner, DragOwner::Pan | DragOwner::ParamDrag);
         let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
@@ -2206,20 +2275,35 @@ impl Viewport {
         let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
         let now = arrow(response.interact_pointer_pos());
         let primary = PointerButton::Primary;
-        let tool_input = !drag.modifier_down(modifiers) && !space_down;
+        let tool_input = !drag.modifier_down(modifiers)
+            && !space_down
+            && !matches!(self.drag_owner, DragOwner::Pan | DragOwner::ParamDrag);
         if let Some((name, mesh)) = &mesh {
             tool.sanitize(mesh.positions.len());
             tool.center = crate::mirror::center(model, &view.mirror_center);
             if tool_input && response.hovered() && !response.dragged() {
                 if tool.pen {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                } else if let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
-                    && mesh_tool::hit_test(&shown, &mesh.indices, &mapper, hover) != Hit::Nothing
-                {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                } else if let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos())) {
+                    match mesh_tool::hit_test_with_tuning(
+                        &shown,
+                        &mesh.indices,
+                        &mapper,
+                        hover,
+                        tool.tuning,
+                    ) {
+                        Hit::Vertex(_) => ui.ctx().set_cursor_icon(egui::CursorIcon::Move),
+                        Hit::Edge(_, _) => {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        Hit::Nothing => {}
+                    }
                 }
             }
             if escape {
+                if view.grid_live {
+                    view.grid_live_cancel = true;
+                }
                 tool.cancel();
             }
             if tool.pen {
@@ -2235,7 +2319,8 @@ impl Viewport {
                     && let Some(at) = arrow(ui.input(|i| i.pointer.latest_pos()))
                     && let Some(g) = mesh_tool::geometry_of(model, name)
                 {
-                    match tool.pen_click(name, &g, &shown, &mapper, at, &space) {
+                    let snapped = mapper.to_screen(view.aids.snap_point(&mapper, mapper.to_model(at)));
+                    match tool.pen_click(name, &g, &shown, &mapper, snapped, &space) {
                         Ok(Some(op)) => ops.push(Ok(op)),
                         Ok(None) => {}
                         Err(e) => ops.push(Err(e)),
@@ -2252,7 +2337,8 @@ impl Viewport {
                     tool.lasso = modifiers.command;
                     tool.press(&shown, &mesh.indices, &mapper, at, modifiers.shift);
                 }
-                if response.dragged_by(primary)
+                if self.drag_owner == DragOwner::Tool
+                    && response.dragged_by(primary)
                     && let Some(at) = now
                 {
                     // A move goes by grid steps with snapping on; a box does not.
@@ -2262,7 +2348,8 @@ impl Viewport {
                     };
                     tool.drag(at);
                 }
-                if response.drag_stopped_by(primary)
+                if self.drag_owner == DragOwner::Tool
+                    && response.drag_stopped_by(primary)
                     && let Some(op) =
                         tool.release_in_mesh(name, mesh, &stored, &shown, &mapper, &space)
                 {
@@ -2274,14 +2361,27 @@ impl Viewport {
             && response.clicked_by(primary)
             && let Some(at) = now
         {
+            if view.grid_live {
+                view.grid_live_cancel = true;
+            }
             let positions = &shown[..];
             let indices = mesh.as_ref().map_or(&[][..], |(_, m)| &m.indices[..]);
-            let empty = mesh_tool::hit_test(positions, indices, &mapper, at) == Hit::Nothing;
-            let picked = (empty && !modifiers.shift && !modifiers.command && !tool.pen)
+            let empty =
+                mesh_tool::hit_test_with_tuning(positions, indices, &mapper, at, tool.tuning)
+                    == Hit::Nothing;
+            let model_at = mapper.to_model(at);
+            let inside_active = mesh
+                .as_ref()
+                .is_some_and(|_| point_in_mesh(positions, indices, model_at));
+            let picked = (empty
+                && !inside_active
+                && !modifiers.shift
+                && !modifiers.command
+                && !tool.pen)
                 .then(|| {
                     mesh_tool::pick_drawn_all(
                         &scene.frame.draw_list(&scene.model),
-                        mapper.to_model(at),
+                        model_at,
                     )
                     .into_iter()
                     .find(|n| !view.is_locked(&Selection::Mesh(n.clone())))
@@ -2296,7 +2396,9 @@ impl Viewport {
                 }
                 (Some((name, _)), _) if tool.pen => {
                     if let Some(g) = mesh_tool::geometry_of(model, name) {
-                        match tool.pen_click(name, &g, &shown, &mapper, at, &space) {
+                        let snapped =
+                            mapper.to_screen(view.aids.snap_point(&mapper, model_at));
+                        match tool.pen_click(name, &g, &shown, &mapper, snapped, &space) {
                             Ok(Some(op)) => ops.push(Ok(op)),
                             Ok(None) => {}
                             Err(e) => ops.push(Err(e)),
@@ -2305,7 +2407,9 @@ impl Viewport {
                 }
                 (Some((name, _)), _) if modifiers.command => {
                     if let Some(g) = mesh_tool::geometry_of(model, name) {
-                        ops.push(tool.add_at_in(name, &g, &shown, &mapper, at, &space));
+                        let snapped =
+                            mapper.to_screen(view.aids.snap_point(&mapper, model_at));
+                        ops.push(tool.add_at_in(name, &g, &shown, &mapper, snapped, &space));
                     }
                 }
                 (Some(_), _) => tool.click(positions, indices, &mapper, at, modifiers.shift),
@@ -2399,6 +2503,7 @@ impl Viewport {
     }
 
     /// Modifier + drag moves the assigned parameters (view state only).
+    /// Returns a formatted HUD summary while actively dragging parameters.
     fn drag_parameters(
         &mut self,
         ui: &Ui,
@@ -2406,10 +2511,9 @@ impl Viewport {
         doc: &Document,
         view: &mut ViewState,
         drag: &DragAssignment,
-    ) {
-        let modifiers = ui.input(|i| i.modifiers);
-        if !response.dragged_by(PointerButton::Primary) || !drag.modifier_down(modifiers) {
-            return;
+    ) -> Option<String> {
+        if self.drag_owner != DragOwner::ParamDrag || !response.dragged_by(PointerButton::Primary) {
+            return None;
         }
         let d = ui.input(|i| i.pointer.delta());
         let model = doc.dispatcher.model();
@@ -2418,12 +2522,21 @@ impl Viewport {
             let p = params.get(params.find(name)?)?;
             Some((p.clone(), view.param(name, p)))
         });
-        for (name, value) in updates {
-            if let Some(p) = params.find(&name).and_then(|id| params.get(id)) {
-                view.set_param(&name, p, value);
+        for (name, value) in &updates {
+            if let Some(p) = params.find(name).and_then(|id| params.get(id)) {
+                view.set_param(name, p, *value);
             }
         }
         self.wake();
+        let parts: Vec<String> = [drag.x.as_ref(), drag.y.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|axis| {
+                let p = params.get(params.find(&axis.parameter)?)?;
+                Some(format!("{}: {:.2}", axis.parameter, view.param(&axis.parameter, p)))
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("  |  "))
     }
 
     /// Pan (trackpad scroll, middle drag, or Space + drag) and zoom (mouse wheel,
@@ -2438,15 +2551,16 @@ impl Viewport {
     ) {
         let size = [rect.width(), rect.height()];
         let space = ui.input(|i| i.key_down(egui::Key::Space));
-        let panning = response.dragged_by(PointerButton::Middle)
-            || (space && response.dragged_by(PointerButton::Primary));
+        let panning = self.drag_owner == DragOwner::Pan
+            && (response.dragged_by(PointerButton::Middle)
+                || response.dragged_by(PointerButton::Primary));
         if panning {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             let d = ui.input(|i| i.pointer.delta());
             view.camera.pan([d.x, d.y], size);
             view.touch();
             self.wake();
-        } else if space && response.hovered() {
+        } else if space && response.hovered() && self.drag_owner == DragOwner::None {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         if radius_wheel {
@@ -2562,6 +2676,22 @@ fn paint_background(painter: &egui::Painter, rect: Rect, background: crate::opti
             painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
         }
     }
+}
+
+/// Returns whether `at` (drawing space) lies inside any triangle of `(positions, indices)`.
+fn point_in_mesh(positions: &[[f32; 2]], indices: &[u32], at: [f32; 2]) -> bool {
+    let side = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+    indices.as_chunks::<3>().0.iter().any(|t| {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            positions.get(t[0] as usize),
+            positions.get(t[1] as usize),
+            positions.get(t[2] as usize),
+        ) else {
+            return false;
+        };
+        let s = [side(a, b), side(b, c), side(c, a)];
+        s.iter().all(|&x| x >= 0.0) || s.iter().all(|&x| x <= 0.0)
+    })
 }
 
 /// Resolves the active Deform Path target (a Mesh or Warp deformer) from the selection.

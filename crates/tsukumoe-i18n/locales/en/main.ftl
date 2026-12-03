@@ -874,3 +874,5 @@ settings-section-autosave = Autosave
 settings-section-atlas = Texture atlas
 drag-sensitivity-hint = Higher values require a longer pointer drag to sweep a parameter's full range.
 drag-reset = Reset drag settings
+view-aids-guides-lock = Lock guides
+mesh-grid-live-hint = Scroll wheel to adjust grid density, click or Esc to finish
