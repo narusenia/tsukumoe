@@ -506,6 +506,15 @@ impl ViewState {
         self.touch();
     }
 
+    pub fn set_locked(&mut self, s: Selection, locked: bool) {
+        if locked {
+            self.locked_elements.insert(s);
+        } else {
+            self.locked_elements.remove(&s);
+        }
+        self.touch();
+    }
+
     pub fn is_param_locked(&self, name: &str) -> bool {
         self.locked_params.contains(name)
     }

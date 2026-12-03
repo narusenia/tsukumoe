@@ -876,3 +876,7 @@ drag-sensitivity-hint = Higher values require a longer pointer drag to sweep a p
 drag-reset = Reset drag settings
 view-aids-guides-lock = Lock guides
 mesh-grid-live-hint = Scroll wheel to adjust grid density, click or Esc to finish
+tree-no-matches = No matching items
+tree-locked = Locked against viewport picking
+tree-bound = Bound to parameters
+tree-drop-unparent = Drop here to unparent

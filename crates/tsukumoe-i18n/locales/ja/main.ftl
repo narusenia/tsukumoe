@@ -872,3 +872,7 @@ drag-sensitivity-hint = 値が大きいほど、パラメータの最小から�
 drag-reset = ドラッグ設定を初期化
 view-aids-guides-lock = ガイドをロック
 mesh-grid-live-hint = ホイールでグリッド密度を調整、クリックまたはEscで確定
+tree-no-matches = 一致する項目がありません
+tree-locked = ビューポートでの選択をロック中
+tree-bound = パラメータに紐づけ済み
+tree-drop-unparent = ここにドロップして親を解除

@@ -143,6 +143,8 @@ pub struct TreeView {
     pub seen: Option<Selection>,
     /// Scroll offset and height as of the last frame.
     pub scroll: (f32, f32),
+    /// Forces scrolling to the primary selection on the next frame (e.g. "Show selection").
+    pub scroll_to_selection: bool,
     pub renaming: Option<Renaming>,
 }
 
@@ -337,32 +339,46 @@ pub fn rows(model: &Model, view: &TreeView, panel: Panel) -> Vec<Row> {
     let mut out = Vec::new();
     match panel {
         Panel::Parts => {
-            for (id, _, part) in model.parts().iter() {
-                if part.parent.is_none_or(|p| !model.parts().contains(p)) {
-                    b.part(id, 0, false, &mut out);
-                }
+            let mut roots: Vec<(Id<Part>, String)> = model
+                .parts()
+                .iter()
+                .filter(|(_, _, part)| part.parent.is_none_or(|p| !model.parts().contains(p)))
+                .map(|(id, name, _)| (id, name.to_owned()))
+                .collect();
+            if b.view.sort == Sort::Name {
+                roots.sort_by_key(|(_, n)| n.to_lowercase());
+            }
+            for (id, _) in roots {
+                b.part(id, 0, false, &mut out);
             }
         }
         Panel::Deformers => {
             for r in b.sorted_deformers(|d| d.is_none()) {
                 b.deformer(r, 0, &mut out);
             }
-            for (_, name, _) in model.glues().iter() {
-                if b.wanted(Kind::Glue, name, false) {
-                    out.push(Row {
-                        depth: 0,
-                        kind: Kind::Glue,
-                        name: name.to_owned(),
-                        visible: None,
-                        dimmed: false,
-                        parent: None,
-                        chain: Vec::new(),
-                        part: None,
-                        expandable: false,
-                        open: false,
-                        bound: false,
-                    });
-                }
+            let mut glues: Vec<String> = model
+                .glues()
+                .iter()
+                .filter(|(_, name, _)| b.wanted(Kind::Glue, name, false))
+                .map(|(_, name, _)| name.to_owned())
+                .collect();
+            if b.view.sort == Sort::Name {
+                glues.sort_by_key(|n| n.to_lowercase());
+            }
+            for name in glues {
+                out.push(Row {
+                    depth: 0,
+                    kind: Kind::Glue,
+                    name,
+                    visible: None,
+                    dimmed: false,
+                    parent: None,
+                    chain: Vec::new(),
+                    part: None,
+                    expandable: false,
+                    open: false,
+                    bound: false,
+                });
             }
         }
     }

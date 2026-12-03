@@ -283,6 +283,66 @@ fn copy_name(taken: impl Fn(&str) -> bool, name: &str) -> String {
         .expect("an unused name exists")
 }
 
+/// Returns whether every item in `items` can be duplicated without error.
+pub fn can_duplicate(model: &Model, items: &[Selection]) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    items.iter().all(|item| match item {
+        Selection::Mesh(name) => model
+            .meshes()
+            .find(name)
+            .and_then(|id| model.meshes().get(id))
+            .is_some_and(|m| m.keyforms.is_none() && m.influences.is_empty()),
+        Selection::Warp(name) => model
+            .warps()
+            .find(name)
+            .and_then(|id| model.warps().get(id))
+            .is_some_and(|w| w.keyforms.is_none()),
+        Selection::Rotation(name) => model
+            .rotations()
+            .find(name)
+            .and_then(|id| model.rotations().get(id))
+            .is_some_and(|r| r.keyforms.is_none()),
+        Selection::Part(_) | Selection::Glue(_) | Selection::Bone(_) => false,
+    })
+}
+
+/// True if `candidate` is `ancestor` or a descendant deformer of `ancestor`.
+pub fn is_descendant_deformer(model: &Model, ancestor: &str, candidate: &str) -> bool {
+    let Some(anc_ref) = crate::deformer_ops::deformer_ref(model, ancestor) else {
+        return false;
+    };
+    let mut cur = crate::deformer_ops::deformer_ref(model, candidate);
+    for _ in 0..64 {
+        let Some(r) = cur else { return false };
+        if r == anc_ref {
+            return true;
+        }
+        cur = match r {
+            DeformerRef::Warp(id) => model.warps().get(id).and_then(|w| w.parent),
+            DeformerRef::Rotation(id) => model.rotations().get(id).and_then(|r| r.parent),
+        };
+    }
+    false
+}
+
+/// True if `candidate` is `ancestor` or a descendant part of `ancestor`.
+pub fn is_descendant_part(model: &Model, ancestor: &str, candidate: &str) -> bool {
+    let Some(anc_id) = model.parts().find(ancestor) else {
+        return false;
+    };
+    let mut cur = model.parts().find(candidate);
+    for _ in 0..64 {
+        let Some(id) = cur else { return false };
+        if id == anc_id {
+            return true;
+        }
+        cur = model.parts().get(id).and_then(|p| p.parent);
+    }
+    false
+}
+
 /// A copy of each mesh and deformer of `items` (children of a deformer are
 /// not copied), as one batch, with the names the copies get. Anything with
 /// keyforms, or a mesh with bone influences, is refused.

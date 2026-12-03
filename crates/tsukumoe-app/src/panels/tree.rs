@@ -210,7 +210,14 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     }
 
     let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
-    if let Some(index) = scroll_row(&rows, view.selection(), view.tree(panel).seen.as_ref())
+    let force_scroll = std::mem::take(&mut view.tree_mut(panel).scroll_to_selection);
+    let target_index = if force_scroll {
+        view.selection()
+            .and_then(|sel| rows.iter().position(|r| r.selection() == *sel))
+    } else {
+        scroll_row(&rows, view.selection(), view.tree(panel).seen.as_ref())
+    };
+    if let Some(index) = target_index
         && let Some(offset) = scroll_offset_for(
             index,
             rows.len(),
@@ -221,7 +228,12 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
     {
         scroll = scroll.vertical_scroll_offset(offset);
     }
+    if rows.is_empty() && view.tree(panel).filtering() {
+        hint(ui, tr(&ctx, "tree-no-matches"));
+    }
+    let mut visible_range = 0..0;
     let shown = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+        visible_range = range.clone();
         for index in range {
             let row = &rows[index];
             let selection = row.selection();
@@ -328,10 +340,16 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 .then(|| view.atlas.picture(model, &row.name))
                 .flatten();
             if let Some((page, uv)) = picture {
-                // The mesh's own pixels, 16 points square, instead of the kind icon.
-                let at = Rect::from_center_size(cols.icon.center(), vec2(16.0, 16.0));
-                painter.rect_filled(at, 2.0, theme.colors.control);
-                painter.image(page.id(), at, uv, Color32::WHITE);
+                // Aspect-ratio-preserving (contain-fit) thumbnail inside 16x16pt.
+                let box_rect = Rect::from_center_size(cols.icon.center(), vec2(16.0, 16.0));
+                painter.rect_filled(box_rect, 2.0, theme.colors.control);
+                let page_size = page.size_vec2();
+                let pw = (uv.width() * page_size.x).max(1.0);
+                let ph = (uv.height() * page_size.y).max(1.0);
+                let scale = (16.0 / pw).min(16.0 / ph);
+                let img_rect =
+                    Rect::from_center_size(box_rect.center(), vec2(pw * scale, ph * scale));
+                painter.image(page.id(), img_rect, uv, Color32::WHITE);
             } else {
                 kind_icon(row.kind)
                     .image(tone(ui, row, selected), icon_size)
@@ -344,8 +362,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 vec2(control, rect.height()),
             );
             // The solo button sits left of the "..." button: on a hovered row, and
-            // always on the row that is soloed. A button under the pointer takes the
-            // hover from the row, so both rectangles count as the row being hovered.
+            // always on the row that is soloed. Include child hit rects so hover never flickers.
             let solo_ok = row.kind != Kind::Glue;
             let is_solo = solo_ok && view.solo.as_ref() == Some(&row.selection());
             let solo_rect = more_rect.translate(vec2(-control, 0.0));
@@ -354,6 +371,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             let more_open = egui::Popup::is_id_open(&ctx, more_popup_id);
             let hovered = response.hovered()
                 || more_open
+                || ui.rect_contains_pointer(rect)
                 || ui.rect_contains_pointer(more_rect)
                 || (solo_ok && ui.rect_contains_pointer(solo_rect));
             let right = if hovered && solo_ok || is_solo {
@@ -363,11 +381,17 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             } else {
                 rect.right() - 4.0
             };
+            let renaming_here = view
+                .tree(panel)
+                .renaming
+                .as_ref()
+                .is_some_and(|r| r.kind == row.kind && r.name == row.name);
             // The parent deformer of a mesh in the parts panel: its icon and name,
             // aligned to a fixed right edge left of the Solo and "..." columns so
             // badges never overlap buttons and line up cleanly across rows.
             let mut name_right = right;
-            if panel == Panel::Parts
+            if !renaming_here
+                && panel == Panel::Parts
                 && row.kind == Kind::Mesh
                 && let Some(parent) = &row.parent
                 && !row.chain.is_empty()
@@ -426,21 +450,24 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 pos2(cols.name_x, rect.top()),
                 pos2(name_right, rect.bottom()),
             );
-            let renaming_here = view
-                .tree(panel)
-                .renaming
-                .as_ref()
-                .is_some_and(|r| r.kind == row.kind && r.name == row.name);
             if renaming_here {
                 let mut done = None;
                 if let Some(r) = view.tree_mut(panel).renaming.as_mut() {
-                    let edit = ui.put(
-                        name_clip,
-                        egui::TextEdit::singleline(&mut r.text).desired_width(name_clip.width()),
-                    );
-                    let edit = edit.accessible_name(tr(&ctx, "tree-rename"));
+                    let output = egui::TextEdit::singleline(&mut r.text)
+                        .desired_width(name_clip.width())
+                        .show(
+                            &mut ui.new_child(egui::UiBuilder::new().max_rect(name_clip)),
+                        );
+                    let edit = egui::Response::clone(&output.response)
+                        .accessible_name(tr(&ctx, "tree-rename"));
                     if !r.focused {
                         edit.request_focus();
+                        let mut state = output.state;
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(r.text.chars().count()),
+                        )));
+                        state.store(&ctx, edit.id);
                         r.focused = true;
                     }
                     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -454,7 +481,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                     && let Some(r) = view.tree_mut(panel).renaming.take()
                     && commit
                     && !r.text.trim().is_empty()
-                    && r.text != r.name
+                    && r.text.trim() != r.name
                 {
                     outs.push(Out::Rename {
                         kind: r.kind,
@@ -476,7 +503,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                 );
                 let mut after = cols.name_x + name_width + 8.0;
                 // Locked against canvas picking: a small padlock after the name.
-                if view.is_locked(&selection) && after + icon_size < right - 20.0 {
+                if view.is_locked(&selection) && after + icon_size <= name_right {
                     let at = Rect::from_center_size(
                         pos2(after + icon_size / 2.0 - 2.0, rect.center().y),
                         vec2(icon_size - 3.0, icon_size - 3.0),
@@ -484,10 +511,12 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                     Icon::Lock
                         .image(theme.colors.warning, icon_size - 3.0)
                         .paint_at(ui, at);
+                    ui.interact(at, response.id.with("lock-tip"), Sense::hover())
+                        .on_hover_text(tr(&ctx, "tree-locked"));
                     after += icon_size + 2.0;
                 }
                 // Bound to parameters: a small link after the name.
-                if row.bound && after + icon_size < right - 20.0 {
+                if row.bound && after + icon_size <= name_right {
                     let at = Rect::from_center_size(
                         pos2(after + icon_size / 2.0 - 2.0, rect.center().y),
                         vec2(icon_size - 3.0, icon_size - 3.0),
@@ -495,11 +524,13 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                     Icon::Link
                         .image(theme.colors.accent, icon_size - 3.0)
                         .paint_at(ui, at);
+                    ui.interact(at, response.id.with("bound-tip"), Sense::hover())
+                        .on_hover_text(tr(&ctx, "tree-bound"));
                     after += icon_size + 2.0;
                 }
                 if let Some(part) = &row.part {
                     let x = after;
-                    if x < right - 20.0 {
+                    if x < name_right - 16.0 {
                         ui.painter_at(name_clip).text(
                             pos2(x, rect.center().y),
                             Align2::LEFT_CENTER,
@@ -551,15 +582,50 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             }
             // Drag a row onto another to move it: onto a deformer row it hangs from
             // it, onto a part row it goes into that part (a part under it).
-            response.dnd_set_drag_payload(selection.clone());
+            if row.kind != Kind::Glue {
+                response.dnd_set_drag_payload(selection.clone());
+            }
+            if response.dragged()
+                && row.kind != Kind::Glue
+                && let Some(pos) = ctx.pointer_latest_pos()
+            {
+                let count = if view.is_selected(&selection) {
+                    view.selected_count().max(1)
+                } else {
+                    1
+                };
+                let ghost = if count > 1 {
+                    tsukumoe_ui::tr_args(
+                        &ctx,
+                        "tree-selected-count",
+                        &[("count", tsukumoe_ui::Arg::from(count))],
+                    )
+                } else {
+                    row.name.clone()
+                };
+                egui::Area::new(Id::unique("tsukumoe-tree-dnd-ghost"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pos + vec2(12.0, 12.0))
+                    .interactable(false)
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.label(ghost);
+                        });
+                    });
+            }
             let can_drop = |dragged: &Selection| match row.kind {
-                Kind::Warp | Kind::Rotation => {
-                    matches!(
-                        dragged,
-                        Selection::Mesh(_) | Selection::Warp(_) | Selection::Rotation(_)
-                    ) && *dragged != selection
-                }
-                Kind::Part => *dragged != selection,
+                Kind::Warp | Kind::Rotation => match dragged {
+                    Selection::Mesh(_) => true,
+                    Selection::Warp(n) | Selection::Rotation(n) => {
+                        !crate::tree_ops::is_descendant_deformer(model, n, &row.name)
+                    }
+                    _ => false,
+                },
+                Kind::Part => match dragged {
+                    Selection::Part(n) => !crate::tree_ops::is_descendant_part(model, n, &row.name),
+                    Selection::Mesh(_) | Selection::Warp(_) | Selection::Rotation(_) => true,
+                    _ => false,
+                },
                 Kind::Mesh | Kind::Glue => false,
             };
             if let Some(dragged) = response.dnd_hover_payload::<Selection>()
@@ -575,20 +641,26 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             if let Some(dragged) = response.dnd_release_payload::<Selection>()
                 && can_drop(&dragged)
             {
+                let items = if view.is_selected(&dragged) {
+                    view.selected()
+                } else {
+                    vec![(*dragged).clone()]
+                };
                 match row.kind {
                     Kind::Warp | Kind::Rotation => {
-                        // Dragging a row that is part of the selection takes the whole selection.
-                        let items = if view.is_selected(&dragged) {
-                            view.selected()
-                        } else {
-                            vec![(*dragged).clone()]
-                        };
-                        let targets = targets_of(&items);
+                        let valid: Vec<Selection> =
+                            items.into_iter().filter(|s| can_drop(s)).collect();
+                        let targets = targets_of(&valid);
                         if !targets.is_empty() {
                             outs.push(Out::Reparent(targets, Some(row.name.clone())));
                         }
                     }
-                    _ => outs.push(Out::SetPart((*dragged).clone(), Some(row.name.clone()))),
+                    Kind::Part => {
+                        for item in items.into_iter().filter(|s| can_drop(s)) {
+                            outs.push(Out::SetPart(item, Some(row.name.clone())));
+                        }
+                    }
+                    _ => {}
                 }
             }
             response.context_menu(|ui| {
@@ -614,6 +686,69 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             }
         }
     });
+    // Drop on empty panel background to unparent (clear deformer parent in Deformers panel,
+    // or clear parent part for Parts in Parts panel).
+    let can_drop_root = |dragged: &Selection| match panel {
+        Panel::Deformers => matches!(
+            dragged,
+            Selection::Mesh(_) | Selection::Warp(_) | Selection::Rotation(_)
+        ),
+        Panel::Parts => matches!(dragged, Selection::Part(_)),
+    };
+    if let Some(dragged) = background.dnd_hover_payload::<Selection>()
+        && can_drop_root(&dragged)
+    {
+        let bar = Rect::from_min_max(
+            pos2(area.left() + 4.0, area.bottom() - 22.0),
+            pos2(area.right() - 4.0, area.bottom() - 4.0),
+        );
+        ui.painter().rect_stroke(
+            bar,
+            3.0,
+            Stroke::new(1.5, theme.colors.accent),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            bar.center(),
+            Align2::CENTER_CENTER,
+            tr(&ctx, "tree-drop-unparent"),
+            FontId::proportional(theme.metrics.text - 1.0),
+            theme.colors.accent,
+        );
+    }
+    if let Some(dragged) = background.dnd_release_payload::<Selection>()
+        && can_drop_root(&dragged)
+    {
+        let items = if view.is_selected(&dragged) {
+            view.selected()
+        } else {
+            vec![(*dragged).clone()]
+        };
+        match panel {
+            Panel::Deformers => {
+                let targets = targets_of(&items);
+                if !targets.is_empty() {
+                    outs.push(Out::Reparent(targets, None));
+                }
+            }
+            Panel::Parts => {
+                for item in items.into_iter().filter(|s| matches!(s, Selection::Part(_))) {
+                    outs.push(Out::SetPart(item, None));
+                }
+            }
+        }
+    }
+    // Cancel active inline rename if its row scrolled out of view.
+    if let Some(r) = view.tree(panel).renaming.as_ref()
+        && r.focused
+    {
+        let still_visible = rows
+            .get(visible_range)
+            .is_some_and(|slice| slice.iter().any(|row| row.kind == r.kind && row.name == r.name));
+        if !still_visible {
+            view.tree_mut(panel).renaming = None;
+        }
+    }
     view.tree_mut(panel).scroll = (shown.state.clamped_offset().y, shown.inner_rect.height());
     view.tree_mut(panel).seen = view.selection().cloned();
     show_row_picker(&ctx, model, &mut outs);
@@ -748,7 +883,6 @@ pub fn row_menu(
     };
     let target = target_of(row);
     if let Some(visible) = row.visible
-        && let Some(command) = toggle_command(row)
         && menu_item_icon(
             ui,
             if visible { Icon::EyeOff } else { Icon::Eye },
@@ -758,7 +892,26 @@ pub fn row_menu(
         )
         .clicked()
     {
-        outs.push(Out::Command(command));
+        let next_visible = !visible;
+        let cmds: Vec<Command> = targets
+            .iter()
+            .filter_map(|sel| match sel {
+                Selection::Part(name) => Some(Command::SetPartVisible {
+                    name: name.clone(),
+                    visible: next_visible,
+                }),
+                Selection::Mesh(name) => Some(Command::SetMeshVisible {
+                    name: name.clone(),
+                    visible: next_visible,
+                }),
+                _ => None,
+            })
+            .collect();
+        match cmds.len() {
+            0 => {}
+            1 => outs.push(Out::Command(cmds.into_iter().next().unwrap())),
+            _ => outs.push(Out::Command(Command::Batch { commands: cmds })),
+        }
         ui.close();
     }
     if row.kind != Kind::Glue {
@@ -779,7 +932,10 @@ pub fn row_menu(
     )
     .clicked()
     {
-        view.toggle_lock(me.clone());
+        let next_locked = !locked;
+        for t in &targets {
+            view.set_locked(t.clone(), next_locked);
+        }
         ui.close();
     }
     ui.separator();
@@ -811,11 +967,13 @@ pub fn row_menu(
         ui.close();
     }
     if row.kind != Kind::Part
-        && keyed(
+        && row.kind != Kind::Glue
+        && menu_item_icon(
             ui,
             Some(Icon::Copy),
-            "tree-duplicate",
-            KeyboardShortcut::new(Modifiers::COMMAND, Key::D),
+            &tr(&ctx, "tree-duplicate"),
+            Some(&ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D))),
+            crate::tree_ops::can_duplicate(model, &targets),
         )
         .clicked()
     {
@@ -873,12 +1031,29 @@ pub fn row_menu(
             );
             ui.close();
         }
+        let any_parented = movers.iter().any(|t| match t {
+            Target::Mesh(n) => model
+                .meshes()
+                .find(n)
+                .and_then(|id| model.meshes().get(id))
+                .is_some_and(|m| m.parent.is_some()),
+            Target::Deformer(n) => model
+                .warps()
+                .find(n)
+                .and_then(|id| model.warps().get(id))
+                .is_some_and(|w| w.parent.is_some())
+                || model
+                    .rotations()
+                    .find(n)
+                    .and_then(|id| model.rotations().get(id))
+                    .is_some_and(|r| r.parent.is_some()),
+        });
         let unparent = menu_item_icon(
             ui,
             Icon::Unlink,
             &tr(&ctx, "tree-unparent"),
             None,
-            row.parent.is_some(),
+            any_parented,
         );
         if unparent.clicked() {
             outs.push(Out::Reparent(movers.clone(), None));
@@ -890,18 +1065,26 @@ pub fn row_menu(
     } else {
         "tree-set-part"
     };
-    let r = menu_item_icon(ui, Icon::Folder, &tr(&ctx, part_key), None, true);
-    if r.clicked() {
-        open_row_picker(
-            &ctx,
-            RowPickerKind::Part {
-                target: me.clone(),
-                current: current_part_of(model, &me),
-                allow_none: row.kind == Kind::Part,
-            },
-            anchor_pos(ui, &r),
-        );
-        ui.close();
+    let part_targets: Vec<Selection> = targets
+        .iter()
+        .filter(|s| !matches!(s, Selection::Glue(_) | Selection::Bone(_)))
+        .cloned()
+        .collect();
+    if !part_targets.is_empty() {
+        let allow_none = part_targets.iter().all(|s| matches!(s, Selection::Part(_)));
+        let r = menu_item_icon(ui, Icon::Folder, &tr(&ctx, part_key), None, true);
+        if r.clicked() {
+            open_row_picker(
+                &ctx,
+                RowPickerKind::Part {
+                    targets: part_targets,
+                    current: current_part_of(model, &me),
+                    allow_none,
+                },
+                anchor_pos(ui, &r),
+            );
+            ui.close();
+        }
     }
     if row.kind == Kind::Mesh {
         let r = menu_item_icon(ui, Icon::Layers, &tr(&ctx, "tree-set-masks"), None, true);
@@ -952,7 +1135,7 @@ enum RowPickerKind {
         current: Option<String>,
     },
     Part {
-        target: Selection,
+        targets: Vec<Selection>,
         current: Option<String>,
         allow_none: bool,
     },
@@ -1100,14 +1283,16 @@ pub fn show_row_picker(ctx: &egui::Context, model: &Model, outs: &mut Vec<Out>) 
                         }
                     }
                     RowPickerKind::Part {
-                        target,
+                        targets,
                         current,
                         allow_none,
                     } => {
-                        let exclude = match target {
-                            Selection::Part(n) => model.parts().find(n),
-                            _ => None,
-                        };
+                        let exclude = (targets.len() == 1)
+                            .then(|| match &targets[0] {
+                                Selection::Part(n) => model.parts().find(n),
+                                _ => None,
+                            })
+                            .flatten();
                         let none_label = tr(ctx, "inspector-none-value");
                         let owned = pickers::part_items(
                             model,
@@ -1123,7 +1308,9 @@ pub fn show_row_picker(ctx: &egui::Context, model: &Model, outs: &mut Vec<Out>) 
                             &borrowed,
                             tsukumoe_ui::PICKER_WIDTH,
                         ) {
-                            outs.push(Out::SetPart(target.clone(), chosen));
+                            for target in targets {
+                                outs.push(Out::SetPart(target.clone(), chosen.clone()));
+                            }
                             close = true;
                         }
                     }
@@ -1189,7 +1376,23 @@ pub fn show_row_picker(ctx: &egui::Context, model: &Model, outs: &mut Vec<Out>) 
 fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel, outs: &mut Vec<Out>) {
     let ctx = ui.ctx().clone();
     let name = tr(&ctx, "filter-name");
-    text_input(ui, &mut view.tree_mut(panel).filter, &name, &name);
+    let has_filter = !view.tree(panel).filter.is_empty();
+    ui.horizontal(|ui| {
+        let clear_w = if has_filter {
+            Theme::get(&ctx).metrics.control + 4.0
+        } else {
+            0.0
+        };
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - clear_w).max(60.0));
+            text_input(ui, &mut view.tree_mut(panel).filter, &name, &name);
+        });
+        if has_filter
+            && icon_button(ui, Icon::Close, &tr(&ctx, "dialog-close"), Variant::Ghost).clicked()
+        {
+            view.tree_mut(panel).filter.clear();
+        }
+    });
     // The toolbar is icons only (the names are the tooltips and the accessible
     // names); it wraps when the panel is narrow.
     ui.horizontal_wrapped(|ui| {
@@ -1272,14 +1475,16 @@ fn header(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel, outs: 
         }
         if icon_button(
             ui,
-            Icon::Locate,
+            Icon::Search,
             &tr(&ctx, "tree-open-selection"),
             Variant::Ghost,
         )
         .clicked()
             && let Some(sel) = view.selection().cloned()
         {
-            view.tree_mut(panel).open_to(model, panel, &sel);
+            let tree = view.tree_mut(panel);
+            tree.open_to(model, panel, &sel);
+            tree.scroll_to_selection = true;
         }
     });
     let count = view.selected_count();
