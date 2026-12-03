@@ -349,7 +349,11 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             let solo_ok = row.kind != Kind::Glue;
             let is_solo = solo_ok && view.solo.as_ref() == Some(&row.selection());
             let solo_rect = more_rect.translate(vec2(-control, 0.0));
+            let more_id = response.id.with("more");
+            let more_popup_id = more_id.with("popup");
+            let more_open = egui::Popup::is_id_open(&ctx, more_popup_id);
             let hovered = response.hovered()
+                || more_open
                 || ui.rect_contains_pointer(more_rect)
                 || (solo_ok && ui.rect_contains_pointer(solo_rect));
             let right = if hovered && solo_ok || is_solo {
@@ -530,8 +534,8 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
             }
             // The "..." button, with what the right-click menu has.
             if hovered && !renaming_here {
-                let more = ui.interact(more_rect, response.id.with("more"), Sense::click());
-                let color = if more.hovered() {
+                let more = ui.interact(more_rect, more_id, Sense::click());
+                let color = if more.hovered() || more_open {
                     theme.colors.text
                 } else {
                     theme.colors.text_muted
@@ -541,7 +545,7 @@ pub fn show(ui: &mut Ui, model: &Model, view: &mut ViewState, panel: Panel) -> V
                     Rect::from_center_size(more_rect.center(), vec2(icon_size, icon_size)),
                 );
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "..."));
-                egui::Popup::menu(&more).show(|ui| {
+                egui::Popup::menu(&more).id(more_popup_id).show(|ui| {
                     row_menu(ui, model, view, panel, row, &lists, &mut outs);
                 });
             }

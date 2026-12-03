@@ -174,17 +174,17 @@ impl Theme {
             metrics: Metrics::new(Density::Compact),
             colors: Colors {
                 background: rgb(0x0f1013),
-                surface: rgb(0x15171c),
-                surface_raised: rgb(0x191c22),
+                surface: rgb(0x14161b),
+                surface_raised: rgb(0x16191f),
                 border: rgb(0x323742),
                 border_strong: rgb(0x495060),
                 text: rgb(0xeef1f6),
                 text_muted: rgb(0x9fa7b7),
                 accent: rgb(0x5568f0),
                 accent_text: rgb(0xffffff),
-                control: rgb(0x242831),
-                control_hover: rgb(0x262a33),
-                control_active: rgb(0x282c35),
+                control: rgb(0x222630),
+                control_hover: rgb(0x282d39),
+                control_active: rgb(0x191c24),
                 disabled: rgb(0x7c8494),
                 error: rgb(0xf56e79),
                 warning: rgb(0xe5a946),
@@ -270,8 +270,18 @@ impl Theme {
         visuals.window_stroke = Stroke::new(1.0, c.border);
         visuals.window_corner_radius = CornerRadius::same((m.radius + 2.0) as u8);
         visuals.menu_corner_radius = CornerRadius::same(m.radius as u8);
-        visuals.window_shadow = Shadow::NONE;
-        visuals.popup_shadow = Shadow::NONE;
+        visuals.window_shadow = Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 110 } else { 36 }),
+        };
+        visuals.popup_shadow = Shadow {
+            offset: [0, 3],
+            blur: 10,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 96 } else { 28 }),
+        };
         visuals.selection.bg_fill = c.accent;
         // The stroke colors the text of a selected row, which sits on the accent fill.
         visuals.selection.stroke = Stroke::new(1.0, c.accent_text);
