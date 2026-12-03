@@ -20,7 +20,7 @@ use crate::view::{Selection, ViewState};
 /// Whether the box is drawn with this tool: the mesh and deformer tools draw
 /// their own vertex / grid overlays.
 pub fn shown_with(tool: Tool) -> bool {
-    !matches!(tool, Tool::Mesh | Tool::Deformer)
+    !matches!(tool, Tool::Mesh | Tool::Deformer | Tool::Path)
 }
 
 /// `[x0, y0, x1, y1]` around what is selected, as drawn now: the vertices of

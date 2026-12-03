@@ -593,6 +593,7 @@ impl PanelHost for Panels<'_> {
                             &mut editor.mesh_tool,
                             &mut editor.deformer_tool,
                             &mut editor.bone_tool,
+                            &mut editor.path_tool,
                             &editor.keymap,
                         );
                         let menu_outs = std::mem::take(&mut vp.menu_outs);

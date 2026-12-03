@@ -568,6 +568,8 @@ impl Editor {
         self.mesh_tool.sanitize_model(model);
         self.deformer_tool.sanitize_model(model);
         self.bone_tool.sanitize_model(model);
+        self.view.deform_paths.retain_existing(model);
+        self.path_tool.sanitize(&self.view.deform_paths);
     }
 
     pub fn switch_workspace(&mut self, workspace: Workspace) {
@@ -630,6 +632,7 @@ impl Editor {
         self.mesh_tool.tuning = tuning;
         self.deformer_tool.tuning = tuning;
         self.bone_tool.tuning = tuning;
+        self.path_tool.tuning = tuning;
         self.autosave_tick(&ctx);
         if let Some(doc) = &mut self.doc {
             doc.dispatcher
@@ -642,6 +645,7 @@ impl Editor {
                 Tool::Select => &["viewport", "viewport:select"],
                 Tool::Mesh => &["viewport", "viewport:mesh"],
                 Tool::Deformer => &["viewport", "viewport:deformer"],
+                Tool::Path => &["viewport", "viewport:path"],
                 Tool::Bone => &["viewport", "viewport:bone"],
             }
         } else {

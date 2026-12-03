@@ -17,6 +17,7 @@ pub mod model_settings;
 pub mod overlay;
 pub mod palette;
 pub mod parameters;
+pub mod path_overlay;
 pub mod physics;
 pub mod physics_diagram;
 pub mod pickers;

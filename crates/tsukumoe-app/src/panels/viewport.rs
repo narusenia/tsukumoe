@@ -17,12 +17,13 @@ use tsukumoe_ui::{Arg, Keymap, Theme, hint, tr, tr_args};
 
 use crate::actions::Tool;
 use crate::bone_tool::{self, BoneTool, Mode};
+use crate::deform_path::{PathMode, PathTarget, PathTool};
 use crate::deformer_tool::{self, DeformerTool};
 use crate::drag::DragAssignment;
 use crate::mesh_tool::{self, Hit, MENU_ACTIONS, Mapper, MeshTool, Op, ToolError};
 use crate::panels::{
-    bone_overlay, deformer_overlay, mesh_overlay, overlay, proportional_overlay, selection_overlay,
-    toolbar, tree, view_overlay,
+    bone_overlay, deformer_overlay, mesh_overlay, overlay, path_overlay, proportional_overlay,
+    selection_overlay, toolbar, tree, view_overlay,
 };
 use crate::project::Document;
 use crate::scene::{Preview, Scene, fit_view};
@@ -206,6 +207,7 @@ impl Viewport {
         mesh: &mut MeshTool,
         deformer: &mut DeformerTool,
         bone: &mut BoneTool,
+        path: &mut PathTool,
         keymap: &Keymap,
     ) -> (
         egui::Response,
@@ -276,12 +278,12 @@ impl Viewport {
             && match view.tool {
                 Tool::Mesh => mesh.is_moving(),
                 Tool::Deformer | Tool::Select => deformer.is_moving_points(),
-                Tool::Bone => false,
+                Tool::Path | Tool::Bone => false,
             };
         self.navigate(ui, &response, rect, view, radius_wheel);
         self.drag_parameters(ui, &response, doc, view, drag);
         // A shape being dragged is drawn as it will be committed, before it is.
-        let live = self.live_preview(rect, doc, view, mesh, deformer, bone, size);
+        let live = self.live_preview(rect, doc, view, mesh, deformer, bone, path, size);
         if let Some(scene) = &mut self.scene
             && scene.set_previews(&live)
         {
@@ -440,6 +442,17 @@ impl Viewport {
                 deformer,
                 size,
                 keymap,
+            ),
+            Tool::Path => self.path_tool_frame(
+                ui,
+                &response,
+                rect,
+                overlay_rect,
+                doc,
+                view,
+                drag,
+                path,
+                size,
             ),
             Tool::Bone => self.bone_tool_frame(
                 ui,
@@ -629,6 +642,7 @@ impl Viewport {
         mesh: &MeshTool,
         deformer: &DeformerTool,
         bone: &BoneTool,
+        path: &PathTool,
         size: (u32, u32),
     ) -> Vec<Preview> {
         if self.scene.is_none() {
@@ -677,6 +691,12 @@ impl Viewport {
                 Some(lift(vec![
                     deformer.dragging(&shape, &mapper)?.as_preview(name),
                 ]))
+            })()
+            .unwrap_or_default(),
+            Tool::Path => (|| {
+                let target = resolve_path_target(model, view)?;
+                let space = target.space(model, &at);
+                Some(lift(vec![path.live_preview(&space, &mapper)?]))
             })()
             .unwrap_or_default(),
             Tool::Bone => (|| {
@@ -803,7 +823,7 @@ impl Viewport {
                 ),
                 (
                     SelectFilter::Mesh,
-                    tsukumoe_ui::Icon::Image,
+                    tsukumoe_ui::Icon::Mesh,
                     "select-filter-mesh",
                 ),
                 (
@@ -1812,6 +1832,304 @@ impl Viewport {
         (ops, Vec::new())
     }
 
+    /// The deform path tool for one frame: pointer input, live preview, overlay, and top context bar.
+    #[allow(clippy::too_many_arguments)]
+    fn path_tool_frame(
+        &self,
+        ui: &Ui,
+        response: &egui::Response,
+        rect: Rect,
+        overlay_rect: Rect,
+        doc: &Document,
+        view: &mut ViewState,
+        drag: &DragAssignment,
+        tool: &mut PathTool,
+        size: (u32, u32),
+    ) -> (Vec<Result<Op, ToolError>>, Vec<&'static str>) {
+        let mut ops = Vec::new();
+        let Some(scene) = &self.scene else {
+            return (ops, Vec::new());
+        };
+        let ctx = ui.ctx().clone();
+        let theme = Theme::get(&ctx);
+        let painter = ui.painter_at(rect);
+        let mapper = Mapper {
+            origin: [rect.min.x, rect.min.y],
+            size: [rect.width(), rect.height()],
+            view: view
+                .camera
+                .view(fit_view(self.camera_bounds(), size.0, size.1)),
+        };
+        let model = doc.dispatcher.model();
+        let target = resolve_path_target(model, view);
+
+        // Keep `active_path` aligned with the active target.
+        if let Some(t) = &target {
+            let active_matches = tool
+                .active_path
+                .and_then(|id| view.deform_paths.get(id))
+                .is_some_and(|p| &p.target == t);
+            if !active_matches {
+                tool.selected_points.clear();
+                tool.active_path = view.deform_paths.for_target(t).last().map(|p| p.id);
+                if tool.active_path.is_none() {
+                    tool.mode = PathMode::Add;
+                }
+            }
+        } else {
+            tool.active_path = None;
+            tool.selected_points.clear();
+        }
+
+        let mut bar_changed = false;
+        overlay::context_bar(&ctx, overlay_rect, |ui| {
+            bar_changed = path_overlay::options_inline(
+                ui,
+                &mut view.deform_paths,
+                tool,
+                target.as_ref(),
+            );
+        });
+        if bar_changed {
+            view.touch();
+        }
+
+        let Some(target) = target else {
+            overlay::help(&ctx, overlay_rect, &tr(&ctx, "path-pick"), None);
+            return (ops, Vec::new());
+        };
+
+        let at = crate::keyed::values(model, view);
+        let space = target.space(model, &at);
+        let radius_world = (mapper.view[2] - mapper.view[0]).abs() * 0.05;
+
+        // Paint faint target reference geometry (mesh boundary or warp cage).
+        match &target {
+            PathTarget::Mesh { name } => {
+                selection_overlay::paint_hover(
+                    &painter,
+                    &theme,
+                    &mapper,
+                    scene,
+                    std::slice::from_ref(name),
+                );
+            }
+            PathTarget::Warp { name } => {
+                if let Some(shape) = deformer_tool::Shape::of_at(model, name, radius_world, &at) {
+                    deformer_overlay::paint_hover_shape(&painter, &theme, &mapper, &shape);
+                }
+            }
+        }
+
+        let (modifiers, escape, enter, space_down) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+                i.key_down(egui::Key::Space),
+            )
+        });
+        let tool_input = !drag.modifier_down(modifiers) && !space_down;
+        let arrow = |p: Option<egui::Pos2>| p.map(|p| [p.x, p.y]);
+        let pressed = arrow(ui.input(|i| i.pointer.press_origin()));
+        let now = arrow(response.interact_pointer_pos());
+        let primary = PointerButton::Primary;
+
+        match tool.mode {
+            PathMode::Add => {
+                if tool_input && response.hovered() && !response.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
+                if escape {
+                    if tool.active_path.is_some() {
+                        tool.active_path = None;
+                        tool.selected_points.clear();
+                    }
+                    tool.mode = PathMode::Edit;
+                } else if enter && !ctx.text_edit_focused() {
+                    tool.mode = PathMode::Edit;
+                }
+                if tool_input
+                    && response.clicked_by(primary)
+                    && let Some(p) = now
+                {
+                    let snapped_w = view.aids.snap_point(&mapper, mapper.to_model(p));
+                    if let Ok(local) = space.point_from_world(snapped_w) {
+                        let id = match tool.active_path.filter(|&id| {
+                            view.deform_paths
+                                .get(id)
+                                .is_some_and(|path| path.target == target)
+                        }) {
+                            Some(id) => id,
+                            None => {
+                                let new_id = view
+                                    .deform_paths
+                                    .add_path(target.clone(), tool.default_width);
+                                tool.active_path = Some(new_id);
+                                new_id
+                            }
+                        };
+                        if let Some(path) = view.deform_paths.get_mut(id) {
+                            let idx = path.points.len();
+                            path.points.push(local);
+                            tool.selected_points.clear();
+                            tool.selected_points.insert(idx);
+                            view.touch();
+                        }
+                    }
+                }
+            }
+            PathMode::Edit => {
+                if escape {
+                    if tool.is_dragging() {
+                        tool.cancel();
+                    } else {
+                        tool.selected_points.clear();
+                    }
+                }
+                if !ctx.text_edit_focused()
+                    && !tool.selected_points.is_empty()
+                    && let Some(id) = tool.active_path
+                    && ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                    })
+                {
+                    let mut remove_path = false;
+                    if let Some(path) = view.deform_paths.get_mut(id) {
+                        for &idx in tool.selected_points.iter().rev() {
+                            if idx < path.points.len() {
+                                path.points.remove(idx);
+                            }
+                        }
+                        if path.points.len() < 2 {
+                            remove_path = true;
+                        }
+                    }
+                    tool.selected_points.clear();
+                    if remove_path {
+                        view.deform_paths.remove(id);
+                        tool.active_path = None;
+                    }
+                    view.touch();
+                }
+
+                if tool_input
+                    && response.hovered()
+                    && !response.dragged()
+                    && let Some(hover) = arrow(ui.input(|i| i.pointer.hover_pos()))
+                {
+                    if tool
+                        .pick_point(&view.deform_paths, &target, &space, &mapper, hover)
+                        .is_some()
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::Move);
+                    } else if tool
+                        .pick_curve(&view.deform_paths, &target, &space, &mapper, hover)
+                        .is_some()
+                    {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                }
+
+                if tool_input
+                    && response.drag_started_by(primary)
+                    && let Some(pt) = pressed
+                {
+                    tool.press(
+                        model,
+                        &view.deform_paths,
+                        &target,
+                        &space,
+                        &mapper,
+                        pt,
+                        modifiers.shift,
+                        modifiers.alt,
+                        &at,
+                    );
+                }
+                if tool.is_dragging()
+                    && response.dragged_by(primary)
+                    && let Some(pt) = now
+                {
+                    let pt = match pressed {
+                        Some(from) => view.aids.snap_drag(&mapper, from, pt),
+                        None => pt,
+                    };
+                    tool.drag_to(pt);
+                }
+                if response.drag_stopped_by(primary) {
+                    let (changed, op) = tool.release(&mut view.deform_paths, &space, &mapper);
+                    if changed {
+                        view.touch();
+                    }
+                    if let Some(op) = op {
+                        ops.push(op);
+                    }
+                }
+                if tool_input
+                    && response.clicked_by(primary)
+                    && let Some(pt) = now
+                {
+                    if let Some((pid, idx)) =
+                        tool.pick_point(&view.deform_paths, &target, &space, &mapper, pt)
+                    {
+                        if tool.active_path != Some(pid) {
+                            tool.active_path = Some(pid);
+                            tool.selected_points.clear();
+                        }
+                        if modifiers.shift {
+                            if !tool.selected_points.remove(&idx) {
+                                tool.selected_points.insert(idx);
+                            }
+                        } else {
+                            tool.selected_points.clear();
+                            tool.selected_points.insert(idx);
+                        }
+                    } else if let Some((pid, insert_idx, local)) =
+                        tool.pick_curve(&view.deform_paths, &target, &space, &mapper, pt)
+                    {
+                        tool.active_path = Some(pid);
+                        if modifiers.command {
+                            if let Some(path) = view.deform_paths.get_mut(pid) {
+                                let at_idx = insert_idx.min(path.points.len());
+                                path.points.insert(at_idx, local);
+                                tool.selected_points.clear();
+                                tool.selected_points.insert(at_idx);
+                                view.touch();
+                            }
+                        } else {
+                            tool.selected_points.clear();
+                        }
+                    } else if !modifiers.shift {
+                        tool.selected_points.clear();
+                    }
+                }
+            }
+        }
+
+        path_overlay::paint(
+            &painter,
+            &theme,
+            &space,
+            &mapper,
+            &view.deform_paths,
+            &target,
+            tool,
+        );
+
+        let place = match &target {
+            PathTarget::Mesh { name } => crate::keyed::mesh_place(model, name, &|id| at(id)),
+            PathTarget::Warp { name } => crate::keyed::deformer_place(model, name, &|id| at(id)),
+        };
+        let hint_text = match tool.mode {
+            PathMode::Add => tr(&ctx, "path-hint-add"),
+            PathMode::Edit => with_mod(&ctx, "path-hint-edit"),
+        };
+        overlay::help(&ctx, overlay_rect, &hint_text, place.as_ref());
+        (ops, Vec::new())
+    }
+
     /// The mesh edit tool for one frame: pointer input, then the overlay.
     #[allow(clippy::too_many_arguments)]
     fn mesh_tool_frame(
@@ -2244,6 +2562,30 @@ fn paint_background(painter: &egui::Painter, rect: Rect, background: crate::opti
             painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
         }
     }
+}
+
+/// Resolves the active Deform Path target (a Mesh or Warp deformer) from the selection.
+fn resolve_path_target(model: &Model, view: &ViewState) -> Option<PathTarget> {
+    match view.selection() {
+        Some(Selection::Mesh(n)) if model.meshes().find(n).is_some() => {
+            return Some(PathTarget::Mesh { name: n.clone() });
+        }
+        Some(Selection::Warp(n)) if model.warps().find(n).is_some() => {
+            return Some(PathTarget::Warp { name: n.clone() });
+        }
+        _ => {}
+    }
+    if let Some(n) = view.last_mesh()
+        && model.meshes().find(&n).is_some()
+    {
+        return Some(PathTarget::Mesh { name: n });
+    }
+    if let Some(n) = view.last_warp()
+        && model.warps().find(&n).is_some()
+    {
+        return Some(PathTarget::Warp { name: n });
+    }
+    None
 }
 
 /// Whether a deformer is currently visible, unlocked, and permitted by any active solo.

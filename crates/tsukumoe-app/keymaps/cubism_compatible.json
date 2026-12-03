@@ -17,6 +17,7 @@
     { "action": "tool.select", "keys": "V" },
     { "action": "tool.mesh-edit", "keys": "M" },
     { "action": "tool.deformer", "keys": "D" },
+    { "action": "tool.path", "keys": "L" },
     { "action": "tool.bone", "keys": "B" },
     { "action": "mesh.delete-vertices", "context": "viewport:mesh", "keys": "Delete" },
     { "action": "mesh.delete-vertices", "context": "viewport:mesh", "keys": "Backspace" },

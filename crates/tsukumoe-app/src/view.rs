@@ -285,6 +285,14 @@ impl ViewState {
         })
     }
 
+    /// The warp deformer chosen last: used by the Deform Path tool.
+    pub fn last_warp(&self) -> Option<String> {
+        self.selected().into_iter().rev().find_map(|s| match s {
+            Selection::Warp(n) => Some(n),
+            _ => None,
+        })
+    }
+
     /// How many things are selected.
     pub fn selected_count(&self) -> usize {
         self.selected().len()

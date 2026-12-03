@@ -13,7 +13,7 @@
 use tsukumoe_ui::Keymap;
 
 /// Every action the editor handles, in the order the shortcut list shows them.
-pub const ACTIONS: [&str; 72] = [
+pub const ACTIONS: [&str; 73] = [
     "file.open",
     "file.save",
     "file.new",
@@ -33,6 +33,7 @@ pub const ACTIONS: [&str; 72] = [
     "tool.select",
     "tool.mesh-edit",
     "tool.deformer",
+    "tool.path",
     "tool.bone",
     "mesh.delete-vertices",
     "mesh.connect",
@@ -115,7 +116,12 @@ pub fn icon_of(action: &str) -> Option<tsukumoe_ui::Icon> {
         "view.palette" => Icon::Search,
         "view.settings" => Icon::Settings,
         "tool.select" => Icon::MousePointer,
-        "tool.mesh-edit" | "mesh.edge-pen" => Icon::PenLine,
+        "tool.mesh-edit" => Icon::Mesh,
+        "tool.deformer" => Icon::Grid,
+        "tool.path" => Icon::Spline,
+        "tool.bone" => Icon::Bone,
+        "proportional.toggle" => Icon::Proportional,
+        "mesh.edge-pen" => Icon::PenLine,
         "mesh.delete-vertices" | "mesh.delete-edge" => Icon::Trash,
         "mesh.weld" | "mesh.weld-near" | "mesh.glue-source" | "mesh.glue" => Icon::Link,
         "mesh.symmetry" | "viewport.flip-horizontal" => Icon::Mirror,
@@ -143,11 +149,18 @@ pub enum Tool {
     Select,
     Mesh,
     Deformer,
+    Path,
     Bone,
 }
 
 impl Tool {
-    pub const ALL: [Self; 4] = [Tool::Select, Tool::Mesh, Tool::Deformer, Tool::Bone];
+    pub const ALL: [Self; 5] = [
+        Tool::Select,
+        Tool::Mesh,
+        Tool::Deformer,
+        Tool::Path,
+        Tool::Bone,
+    ];
 
     /// The name a pie menu setting uses for this tool.
     pub fn key(self) -> &'static str {
@@ -155,6 +168,7 @@ impl Tool {
             Tool::Select => "select",
             Tool::Mesh => "mesh",
             Tool::Deformer => "deformer",
+            Tool::Path => "path",
             Tool::Bone => "bone",
         }
     }
@@ -164,6 +178,7 @@ impl Tool {
             Tool::Select => "tool.select",
             Tool::Mesh => "tool.mesh-edit",
             Tool::Deformer => "tool.deformer",
+            Tool::Path => "tool.path",
             Tool::Bone => "tool.bone",
         }
     }

@@ -11,17 +11,18 @@ use tsukumoe_ui::{Icon, Keymap, Variant, icon_button, tr};
 use crate::actions::{Tool, label_key};
 
 /// The buttons, top to bottom: the action, its icon, and whether it is pressed.
-pub fn buttons(tool: Tool, proportional: bool) -> [(&'static str, Icon, bool); 5] {
+pub fn buttons(tool: Tool, proportional: bool) -> [(&'static str, Icon, bool); 6] {
     [
         (
             Tool::Select.action(),
             Icon::MousePointer,
             tool == Tool::Select,
         ),
-        (Tool::Mesh.action(), Icon::Image, tool == Tool::Mesh),
+        (Tool::Mesh.action(), Icon::Mesh, tool == Tool::Mesh),
         (Tool::Deformer.action(), Icon::Grid, tool == Tool::Deformer),
+        (Tool::Path.action(), Icon::Spline, tool == Tool::Path),
         (Tool::Bone.action(), Icon::Bone, tool == Tool::Bone),
-        ("proportional.toggle", Icon::Locate, proportional),
+        ("proportional.toggle", Icon::Proportional, proportional),
     ]
 }
 
@@ -73,7 +74,7 @@ mod tests {
             assert_eq!(b.iter().filter(|(_, _, p)| *p).count(), 1);
             assert!(b.iter().any(|(a, _, p)| *p && *a == tool.action()));
         }
-        assert!(buttons(Tool::Select, true)[4].2);
+        assert!(buttons(Tool::Select, true)[5].2);
         assert!(
             buttons(Tool::Select, true)
                 .iter()
@@ -85,7 +86,7 @@ mod tests {
     fn each_button_sends_its_action() {
         let keymap = cubism_compatible();
         let mut harness = Harness::builder()
-            .with_size(vec2(300.0, 300.0))
+            .with_size(vec2(300.0, 360.0))
             .build_ui_state(
                 move |ui, chosen: &mut Option<&'static str>| {
                     tsukumoe_ui::init(ui.ctx());
@@ -100,6 +101,7 @@ mod tests {
         for (label, action) in [
             ("Mesh edit tool (M)", "tool.mesh-edit"),
             ("Deformer tool (D)", "tool.deformer"),
+            ("Deform path tool (L)", "tool.path"),
             ("Bone tool (B)", "tool.bone"),
             ("Select tool (V)", "tool.select"),
             ("Toggle proportional edit (O)", "proportional.toggle"),

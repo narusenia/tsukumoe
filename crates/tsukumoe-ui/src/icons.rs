@@ -101,6 +101,9 @@ icons! {
     Activity => "activity",
     Diamond => "diamond",
     Smile => "smile",
+    Spline => "spline",
+    Mesh => "mesh-polygon",
+    Proportional => "proportional",
 }
 
 impl Icon {
