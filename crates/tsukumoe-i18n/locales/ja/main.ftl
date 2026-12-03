@@ -881,3 +881,4 @@ inspector-locked = ロック
 inspector-points-more = 他に { $count } 点を選択中
 inspector-bulk-lock = すべてロック
 inspector-bulk-unlock = ロック解除
+menu-clear-recent = 最近使った項目をクリア

@@ -117,7 +117,7 @@ fn button(ui: &mut Ui, glyph: Glyph, name: &str) -> bool {
                 if response.hovered() {
                     c.control_hover
                 } else {
-                    c.surface
+                    ui.visuals().panel_fill
                 },
             );
             p.rect_stroke(front, 0.0, stroke, egui::StrokeKind::Inside);
@@ -206,8 +206,9 @@ pub fn show(
         }
     };
     if chrome == Chrome::Native {
-        // A fixed row height, centred: the items sit on the traffic lights' line.
-        let size = vec2(ui.available_width(), NATIVE_HEIGHT);
+        // Centred vertically so items align with traffic lights without clipping at Regular density.
+        let h = Theme::get(ui.ctx()).metrics.control.max(NATIVE_HEIGHT);
+        let size = vec2(ui.available_width(), h);
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), row);
     } else {
         ui.horizontal(row);

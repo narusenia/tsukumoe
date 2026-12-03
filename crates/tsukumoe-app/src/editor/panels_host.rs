@@ -36,6 +36,7 @@ impl Editor {
                 .collect(),
             tab_style: self.tab_style,
             solo: self.view.solo.is_some(),
+            flip_x: self.view.camera.flip_x,
             grid: self.view.aids.grid,
             rulers: self.view.aids.rulers,
             snap: self.view.aids.snap,
@@ -60,14 +61,31 @@ impl Editor {
         let has_doc = self.doc.is_some();
         let can_undo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_undo());
         let can_redo = self.doc.as_ref().is_some_and(|d| d.dispatcher.can_redo());
+        let with_key = |label_key: &str, action: &str| {
+            let base = t(label_key);
+            match self.keymap.shortcut_text(&ctx, action) {
+                Some(k) => format!("{base} ({k})"),
+                None => base,
+            }
+        };
+        let undo_tip = with_key("menu-undo", "edit.undo");
+        let redo_tip = with_key("menu-redo", "edit.redo");
+        let save_tip = with_key("menu-save", "file.save");
+        let palette_tip = with_key("menu-palette", "view.palette");
+        let settings_tip = with_key("menu-settings", "view.settings");
         let op = titlebar::show(ui, titlebar::CHROME, maximized, |ui| {
             ui.label(egui::RichText::new(t("app-title")).strong());
             ui.add_space(4.0);
             if let Some((name, dirty)) = &name {
-                hint(
-                    ui,
-                    format!("{name}{}", if *dirty { " \u{25cf}" } else { "" }),
-                );
+                let shown = format!("{name}{}", if *dirty { " \u{25cf}" } else { "" });
+                let muted = tsukumoe_ui::Theme::get(&ctx).colors.text_muted;
+                ui.scope(|ui| {
+                    ui.set_max_width(180.0);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&shown).color(muted)).truncate(),
+                    )
+                    .on_hover_text(&shown);
+                });
             }
             ui.separator();
             egui::MenuBar::new().ui(ui, |ui| {
@@ -97,33 +115,24 @@ impl Editor {
             });
             ui.separator();
             ui.add_enabled_ui(can_undo, |ui| {
-                if tsukumoe_ui::icon_button(ui, Icon::Undo, &t("menu-undo"), Variant::Ghost)
-                    .clicked()
-                {
+                if tsukumoe_ui::icon_button(ui, Icon::Undo, &undo_tip, Variant::Ghost).clicked() {
                     chosen = Some("edit.undo".into());
                 }
             });
             ui.add_enabled_ui(can_redo, |ui| {
-                if tsukumoe_ui::icon_button(ui, Icon::Redo, &t("menu-redo"), Variant::Ghost)
-                    .clicked()
-                {
+                if tsukumoe_ui::icon_button(ui, Icon::Redo, &redo_tip, Variant::Ghost).clicked() {
                     chosen = Some("edit.redo".into());
                 }
             });
             ui.add_enabled_ui(has_doc, |ui| {
-                if tsukumoe_ui::icon_button(ui, Icon::Save, &t("menu-save"), Variant::Ghost)
-                    .clicked()
-                {
+                if tsukumoe_ui::icon_button(ui, Icon::Save, &save_tip, Variant::Ghost).clicked() {
                     chosen = Some("file.save".into());
                 }
             });
-            if tsukumoe_ui::icon_button(ui, Icon::Search, &t("menu-palette"), Variant::Ghost)
-                .clicked()
-            {
+            if tsukumoe_ui::icon_button(ui, Icon::Search, &palette_tip, Variant::Ghost).clicked() {
                 chosen = Some("view.palette".into());
             }
-            if tsukumoe_ui::icon_button(ui, Icon::Settings, &t("menu-settings"), Variant::Ghost)
-                .clicked()
+            if tsukumoe_ui::icon_button(ui, Icon::Settings, &settings_tip, Variant::Ghost).clicked()
             {
                 chosen = Some("view.settings".into());
             }
@@ -162,14 +171,57 @@ impl Editor {
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let selected = self.view.selected();
+        let tool = self.view.tool;
+        let proportional = self.view.proportional.on;
+        let snap = self.view.aids.snap;
+        let grid = self.view.aids.grid;
+        let mut clear_error = false;
         ui.horizontal(|ui| match &self.doc {
             Some(doc) => {
-                hint(ui, doc.name());
+                let muted = tsukumoe_ui::Theme::get(&ctx).colors.text_muted;
+                if let Some(icon) = crate::actions::icon_of(tool.action()) {
+                    tsukumoe_ui::icon(ui, icon, muted);
+                }
+                hint(ui, tr(&ctx, &crate::actions::label_key(tool.action())));
+                ui.separator();
+                ui.scope(|ui| {
+                    ui.set_max_width(160.0);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(doc.name()).color(muted)).truncate(),
+                    )
+                    .on_hover_text(doc.name());
+                });
                 if doc.dirty() {
                     tsukumoe_ui::badge(ui, &tr(&ctx, "app-unsaved"), Tone::Warning);
                 }
+                if proportional {
+                    tsukumoe_ui::badge(ui, &tr(&ctx, "action-proportional-toggle"), Tone::Neutral);
+                }
+                if snap {
+                    tsukumoe_ui::badge(ui, &tr(&ctx, "view-aids-snap"), Tone::Neutral);
+                }
+                if grid {
+                    tsukumoe_ui::badge(ui, &tr(&ctx, "view-aids-grid"), Tone::Neutral);
+                }
                 if let Some(e) = doc.dispatcher.error() {
-                    tsukumoe_ui::badge(ui, e, Tone::Error);
+                    let err_color = tsukumoe_ui::Theme::get(&ctx).colors.error;
+                    ui.scope(|ui| {
+                        ui.set_max_width(280.0);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(e).color(err_color)).truncate(),
+                        )
+                        .on_hover_text(e);
+                    });
+                    if tsukumoe_ui::icon_button(
+                        ui,
+                        Icon::Close,
+                        &tr(&ctx, "dialog-close"),
+                        Variant::Ghost,
+                    )
+                    .clicked()
+                    {
+                        clear_error = true;
+                    }
                 }
                 ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
@@ -201,6 +253,9 @@ impl Editor {
                 hint(ui, tr(&ctx, "app-no-project"));
             }
         });
+        if clear_error && let Some(doc) = self.doc.as_mut() {
+            doc.dispatcher.clear_error();
+        }
     }
 }
 

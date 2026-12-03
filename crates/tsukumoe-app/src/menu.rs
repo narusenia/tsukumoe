@@ -124,6 +124,7 @@ pub struct State {
     pub visible_panels: Vec<String>,
     pub tab_style: TabStyle,
     pub solo: bool,
+    pub flip_x: bool,
     pub grid: bool,
     pub rulers: bool,
     pub snap: bool,
@@ -144,6 +145,7 @@ impl State {
             | "viewport.zoom-in"
             | "viewport.zoom-out"
             | "viewport.reset-camera"
+            | "viewport.flip-horizontal"
             | "viewport.solo"
             | "view.toggle-grid"
             | "view.toggle-rulers"
@@ -168,6 +170,7 @@ impl State {
         }
         match action {
             "viewport.solo" => Some(self.solo),
+            "viewport.flip-horizontal" => Some(self.flip_x),
             "view.toggle-grid" => Some(self.grid),
             "view.toggle-rulers" => Some(self.rulers),
             "view.toggle-snap" => Some(self.snap),
@@ -230,12 +233,28 @@ pub fn resolve(
             Def::Recent if state.recent.is_empty() => {
                 out.push(plain(String::new(), label("menu-no-recent"), false));
             }
-            Def::Recent => out.extend(
-                state
-                    .recent
-                    .iter()
-                    .map(|p| plain(format!("file.open-recent:{p}"), p.clone(), true)),
-            ),
+            Def::Recent => {
+                for p in &state.recent {
+                    let path = std::path::Path::new(p);
+                    let display = match (
+                        path.file_name().and_then(|n| n.to_str()),
+                        path.parent()
+                            .and_then(|d| d.file_name())
+                            .and_then(|n| n.to_str()),
+                    ) {
+                        (Some(name), Some(parent)) => format!("{name} ({parent})"),
+                        (Some(name), None) => name.to_owned(),
+                        _ => p.clone(),
+                    };
+                    out.push(plain(format!("file.open-recent:{p}"), display, true));
+                }
+                out.push(Entry::Separator);
+                out.push(plain(
+                    "file.clear-recent".to_owned(),
+                    label("menu-clear-recent"),
+                    true,
+                ));
+            }
             Def::Panels => out.extend(PANELS.iter().map(|id| {
                 let action = format!("panel.show.{id}");
                 Entry::Item {

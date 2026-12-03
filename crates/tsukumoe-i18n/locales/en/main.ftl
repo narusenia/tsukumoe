@@ -885,3 +885,4 @@ inspector-locked = Locked
 inspector-points-more = +{ $count } more points selected
 inspector-bulk-lock = Lock all
 inspector-bulk-unlock = Unlock all
+menu-clear-recent = Clear recent projects

@@ -27,53 +27,82 @@ const RECENT_SHOWN: usize = 6;
 
 pub fn show(ui: &mut Ui, recent: &[PathBuf]) -> Vec<String> {
     let ctx = ui.ctx().clone();
+    let theme = tsukumoe_ui::Theme::get(&ctx);
     let mut actions = Vec::new();
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() / 4.0).max(8.0));
-        ui.heading(tr(&ctx, "app-title"));
-        hint(ui, format!("v{}", env!("CARGO_PKG_VERSION")));
-        ui.add_space(12.0);
-        for (key, action, variant) in [
-            ("menu-new", "file.new", Variant::Primary),
-            ("menu-open", "file.open", Variant::Secondary),
-            ("menu-new-from-psd", "file.new-from-psd", Variant::Secondary),
-        ] {
-            // The same width, so the three read as one group.
-            if tsukumoe_ui::button_wide(ui, &tr(&ctx, key), variant, BUTTON_WIDTH).clicked() {
-                actions.push(action.to_owned());
-            }
-        }
-        ui.add_space(16.0);
-        hint(ui, tr(&ctx, "menu-recent"));
-        if recent.is_empty() {
-            hint(ui, tr(&ctx, "menu-no-recent"));
-        }
-        let width = RECENT_WIDTH.min(ui.available_width());
-        let muted = tsukumoe_ui::Theme::get(&ctx).colors.text_muted;
-        for path in recent.iter().take(RECENT_SHOWN) {
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            let folder = path
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            ui.allocate_ui(egui::vec2(width, ui.spacing().interact_size.y), |ui| {
-                let row = selectable_row(ui, false, Some(Icon::Folder), &name);
-                ui.painter().text(
-                    egui::pos2(row.rect.right() - 8.0, row.rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    shorten(&folder, 32),
-                    egui::FontId::proportional(11.0),
-                    muted,
-                );
-                if row.on_hover_text(path.display().to_string()).clicked() {
-                    actions.push(format!("file.open-recent:{}", path.display()));
+    let top_pad = (ui.available_height() / 5.0).clamp(12.0, 96.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(top_pad);
+                ui.heading(tr(&ctx, "app-title"));
+                hint(ui, format!("v{}", env!("CARGO_PKG_VERSION")));
+                ui.add_space(12.0);
+                for (key, action, variant) in [
+                    ("menu-new", "file.new", Variant::Primary),
+                    ("menu-open", "file.open", Variant::Secondary),
+                    ("menu-open-folder", "file.open-folder", Variant::Secondary),
+                    ("menu-new-from-psd", "file.new-from-psd", Variant::Secondary),
+                ] {
+                    // The same width, so the start buttons read as one group.
+                    if tsukumoe_ui::button_wide(ui, &tr(&ctx, key), variant, BUTTON_WIDTH).clicked()
+                    {
+                        actions.push(action.to_owned());
+                    }
                 }
+                ui.add_space(16.0);
+                hint(ui, tr(&ctx, "menu-recent"));
+                if recent.is_empty() {
+                    hint(ui, tr(&ctx, "menu-no-recent"));
+                }
+                let width = RECENT_WIDTH.min((ui.available_width() - 16.0).max(200.0));
+                let muted = theme.colors.text_muted;
+                let folder_font = egui::FontId::proportional((theme.metrics.text - 2.0).max(9.0));
+                for path in recent.iter().take(RECENT_SHOWN) {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    let folder = path
+                        .parent()
+                        .map(|p| shorten(&p.display().to_string(), 28))
+                        .unwrap_or_default();
+                    let folder_galley = ui.painter().layout_no_wrap(
+                        folder,
+                        folder_font.clone(),
+                        muted,
+                    );
+                    let folder_w = folder_galley.size().x;
+                    ui.allocate_ui(egui::vec2(width, theme.metrics.control), |ui| {
+                        let name_max = (width - folder_w - 48.0).max(80.0);
+                        let row = selectable_row(ui, false, Some(Icon::Folder), &name);
+                        // Repaint background over right side only if folder text needs clean room.
+                        let folder_rect = egui::Rect::from_min_max(
+                            egui::pos2(
+                                (row.rect.left() + name_max + 24.0)
+                                    .min(row.rect.right() - folder_w - 8.0),
+                                row.rect.top(),
+                            ),
+                            row.rect.max,
+                        );
+                        if folder_w > 0.0 && folder_rect.width() >= folder_w + 8.0 {
+                            ui.painter_at(folder_rect).galley(
+                                egui::pos2(
+                                    row.rect.right() - 8.0 - folder_w,
+                                    row.rect.center().y - folder_galley.size().y / 2.0,
+                                ),
+                                folder_galley,
+                                muted,
+                            );
+                        }
+                        if row.on_hover_text(path.display().to_string()).clicked() {
+                            actions.push(format!("file.open-recent:{}", path.display()));
+                        }
+                    });
+                }
+                ui.add_space(16.0);
             });
-        }
-    });
+        });
     actions
 }
 

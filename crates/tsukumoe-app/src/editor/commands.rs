@@ -614,6 +614,10 @@ impl Editor {
                 }
             }
             "view.reference-remove" => self.remove_reference(),
+            "file.clear-recent" => {
+                self.recent.clear();
+                let _ = self.persist_state();
+            }
             "file.save" => {
                 let r = self.save();
                 self.report(ctx, r, Some(tr(ctx, "app-saved")));

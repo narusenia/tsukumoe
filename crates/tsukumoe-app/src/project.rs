@@ -535,6 +535,10 @@ impl Recent {
         self.0.retain(|p| p != path);
     }
 
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!(
             self.0
