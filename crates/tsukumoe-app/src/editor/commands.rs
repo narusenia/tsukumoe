@@ -754,8 +754,18 @@ impl Editor {
                     .strip_prefix("panel.show.")
                     .filter(|id| crate::workspace::PANELS.contains(id))
                 {
-                    self.layouts.current_mut(self.workspace).show_panel(id);
-                    self.layouts_dirty = true;
+                    let layout = self.layouts.current_mut(self.workspace);
+                    let before = layout.clone();
+                    if layout.left.open.as_deref() == Some(id) {
+                        layout.toggle_strip_panel(tsukumoe_ui::dock::Side::Left, id);
+                    } else if layout.right.open.as_deref() == Some(id) {
+                        layout.toggle_strip_panel(tsukumoe_ui::dock::Side::Right, id);
+                    } else {
+                        layout.show_panel(id);
+                    }
+                    if *layout != before {
+                        self.layouts_dirty = true;
+                    }
                 } else if let Some(style) = other
                     .strip_prefix("view.tab-style.")
                     .and_then(TabStyle::from_key)

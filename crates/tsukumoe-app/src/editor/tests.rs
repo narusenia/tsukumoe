@@ -898,10 +898,10 @@ fn the_panel_actions_bring_a_panel_to_the_front_in_this_workspace_only() {
         assert!(layout.is_visible(id), "{id} shows after its action");
     }
     // A tab group shows one tab at a time: selecting one hides the other.
-    editor.run_action(&ctx, "panel.show.tree");
-    editor.run_action(&ctx, "panel.show.deformers");
+    editor.run_action(&ctx, "panel.show.parameters");
+    editor.run_action(&ctx, "panel.show.keys");
     let layout = editor.layouts.current(editor.workspace);
-    assert!(layout.is_visible("deformers") && !layout.is_visible("tree"));
+    assert!(layout.is_visible("keys") && !layout.is_visible("parameters"));
     // The menu says so too.
     let entries = editor.menu_entries(&ctx);
     let checked = |action: &str| {
@@ -916,8 +916,13 @@ fn the_panel_actions_bring_a_panel_to_the_front_in_this_workspace_only() {
         }
         find(&entries, action).flatten()
     };
-    assert_eq!(checked("panel.show.deformers"), Some(true));
-    assert_eq!(checked("panel.show.tree"), Some(false));
+    assert_eq!(checked("panel.show.keys"), Some(true));
+    assert_eq!(checked("panel.show.parameters"), Some(false));
+    // Re-triggering an open strip panel toggles it closed.
+    editor.run_action(&ctx, "panel.show.history");
+    assert!(editor.layouts.current(editor.workspace).is_visible("history"));
+    editor.run_action(&ctx, "panel.show.history");
+    assert!(!editor.layouts.current(editor.workspace).is_visible("history"));
     // The other workspace keeps its own layout.
     let other = Workspace::ALL
         .iter()

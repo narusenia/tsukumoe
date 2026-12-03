@@ -351,7 +351,7 @@ impl PanelHost for Panels<'_> {
             "timeline" => Icon::Play,
             "expressions" => Icon::Smile,
             "physics" => Icon::Activity,
-            "model_settings" => Icon::Settings,
+            "model_settings" => Icon::Layers,
             "bones" => Icon::Bone,
             _ => return None,
         })

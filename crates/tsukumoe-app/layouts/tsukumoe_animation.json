@@ -1,37 +1,37 @@
 {
   "root": {
     "type": "split",
-    "axis": "horizontal",
-    "ratio": 0.23,
+    "axis": "vertical",
+    "ratio": 0.66,
     "a": {
       "type": "split",
-      "axis": "vertical",
-      "ratio": 0.4,
-      "a": {
-        "type": "tabs",
-        "tabs": [
-          "tree",
-          "deformers"
-        ],
-        "active": 0
-      },
-      "b": {
-        "type": "tabs",
-        "tabs": [
-          "parameters",
-          "bones"
-        ],
-        "active": 0
-      }
-    },
-    "b": {
-      "type": "split",
       "axis": "horizontal",
-      "ratio": 0.78,
+      "ratio": 0.23,
       "a": {
         "type": "split",
         "axis": "vertical",
-        "ratio": 0.65,
+        "ratio": 0.46,
+        "a": {
+          "type": "tabs",
+          "tabs": [
+            "deformers",
+            "tree"
+          ],
+          "active": 0
+        },
+        "b": {
+          "type": "tabs",
+          "tabs": [
+            "parameters",
+            "bones"
+          ],
+          "active": 0
+        }
+      },
+      "b": {
+        "type": "split",
+        "axis": "horizontal",
+        "ratio": 0.69,
         "a": {
           "type": "tabs",
           "tabs": [
@@ -42,19 +42,19 @@
         "b": {
           "type": "tabs",
           "tabs": [
-            "timeline"
+            "inspector",
+            "keys"
           ],
           "active": 0
         }
-      },
-      "b": {
-        "type": "tabs",
-        "tabs": [
-          "inspector",
-          "keys"
-        ],
-        "active": 0
       }
+    },
+    "b": {
+      "type": "tabs",
+      "tabs": [
+        "timeline"
+      ],
+      "active": 0
     }
   },
   "left": {
@@ -72,6 +72,6 @@
     ],
     "open": null,
     "pinned": false,
-    "width": 320.0
+    "width": 340.0
   }
 }

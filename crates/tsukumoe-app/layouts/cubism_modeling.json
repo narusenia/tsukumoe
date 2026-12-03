@@ -2,7 +2,7 @@
   "root": {
     "type": "split",
     "axis": "horizontal",
-    "ratio": 0.23,
+    "ratio": 0.24,
     "a": {
       "type": "split",
       "axis": "vertical",
@@ -18,8 +18,7 @@
       "b": {
         "type": "tabs",
         "tabs": [
-          "inspector",
-          "keys"
+          "inspector"
         ],
         "active": 0
       }
@@ -27,7 +26,7 @@
     "b": {
       "type": "split",
       "axis": "horizontal",
-      "ratio": 0.74,
+      "ratio": 0.66,
       "a": {
         "type": "tabs",
         "tabs": [
@@ -39,6 +38,7 @@
         "type": "tabs",
         "tabs": [
           "parameters",
+          "keys",
           "bones"
         ],
         "active": 0
@@ -61,6 +61,6 @@
     ],
     "open": null,
     "pinned": false,
-    "width": 320.0
+    "width": 340.0
   }
 }

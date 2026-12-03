@@ -45,7 +45,7 @@ const LINK_WIDTH: f32 = 24.0;
 /// The width of the reset button at the end of a row.
 const RESET_WIDTH: f32 = 24.0;
 /// Below this width a row takes two lines.
-const TWO_LINE_BELOW: f32 = 300.0;
+const TWO_LINE_BELOW: f32 = 260.0;
 
 /// A slider snaps to a key within this many points.
 const SNAP_POINTS: f32 = 6.0;
@@ -65,7 +65,7 @@ pub enum Out {
     Error(&'static str),
 }
 
-/// Draws a tick at each key over the slider `rect`.
+/// Draws a marker at each key over the slider `rect`.
 fn paint_keys(ui: &Ui, rect: egui::Rect, keys: &[f32], min: f32, max: f32, value: f32) {
     let theme = tsukumoe_ui::Theme::get(ui.ctx());
     let r = rect.height() / 2.5;
@@ -77,15 +77,20 @@ fn paint_keys(ui: &Ui, rect: egui::Rect, keys: &[f32], min: f32, max: f32, value
         let color = if on {
             theme.colors.warning
         } else {
-            theme.colors.text_muted
+            theme.colors.accent
         };
-        ui.painter().line_segment(
-            [
-                egui::pos2(x, rect.bottom() - 1.0),
-                egui::pos2(x, rect.bottom() + 3.0),
+        let y = rect.bottom() + 1.0;
+        let d = if on { 3.0 } else { 2.2 };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(x, y - d),
+                egui::pos2(x + d, y),
+                egui::pos2(x, y + d),
+                egui::pos2(x - d, y),
             ],
-            egui::Stroke::new(if on { 2.0 } else { 1.0 }, color),
-        );
+            color,
+            egui::Stroke::NONE,
+        ));
     }
 }
 
@@ -214,11 +219,13 @@ fn row(
     let keys = param_ops::primary(model, name, selection).map(|(_, k)| k);
     let mut value = view.param(name, p);
     let mut changed = false;
+    let mut interacted = false;
     let bg = ui.painter().add(egui::Shape::Noop);
     let narrow = ui.available_width() < TWO_LINE_BELOW;
     let focused = view.param_focus.as_deref() == Some(name);
     let locked = view.is_param_locked(name);
     let has_selection = !param_ops::elements(selection).is_empty();
+    let bound = keys.is_some();
     let row = ui.scope(|ui| {
         if narrow {
             // Name and buttons above, slider and number below, each as wide as the panel allows.
@@ -232,13 +239,14 @@ fn row(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_min_width(label);
-                        name_label(ui, model, view, name, outs);
+                        name_label(ui, model, view, name, bound, outs);
                     },
                 );
                 link_button(ui, model, view, name, outs);
                 if reset_button(ui, locked || value == p.default) {
                     value = p.default;
                     changed = true;
+                    interacted = true;
                 }
             });
             ui.add_enabled_ui(!locked, |ui| {
@@ -248,6 +256,7 @@ fn row(
                     let slider_rect = ui
                         .allocate_ui(Vec2::new(width, m.control), |ui| {
                             let r = slider(ui, &mut value, p.min..=p.max, name);
+                            interacted |= r.clicked() || r.drag_started() || r.changed();
                             changed |= r.changed();
                             r.rect
                         })
@@ -261,15 +270,16 @@ fn row(
                         paint_keys(ui, slider_rect, keys, p.min, p.max, value);
                     }
                     let speed = f64::from((p.max - p.min).abs()) / 200.0;
-                    changed |= number_or(
+                    let nr = number_or(
                         ui,
                         &mut value,
                         p.min..=p.max,
                         speed.max(1e-4),
                         name,
                         Some(p.default),
-                    )
-                    .changed();
+                    );
+                    interacted |= nr.clicked() || nr.drag_started() || nr.gained_focus() || nr.changed();
+                    changed |= nr.changed();
                 });
             });
         } else {
@@ -289,7 +299,7 @@ fn row(
                     |ui| {
                         // The slider starts at the same x on every row, whatever the name.
                         ui.set_min_width(label);
-                        name_label(ui, model, view, name, outs);
+                        name_label(ui, model, view, name, bound, outs);
                     },
                 );
                 let width = (ui.available_width() - after).max(MIN_SLIDER_WIDTH);
@@ -297,6 +307,7 @@ fn row(
                     let slider_rect = ui
                         .allocate_ui(Vec2::new(width, m.control), |ui| {
                             let r = slider(ui, &mut value, p.min..=p.max, name);
+                            interacted |= r.clicked() || r.drag_started() || r.changed();
                             changed |= r.changed();
                             r.rect
                         })
@@ -310,23 +321,28 @@ fn row(
                         paint_keys(ui, slider_rect, keys, p.min, p.max, value);
                     }
                     let speed = f64::from((p.max - p.min).abs()) / 200.0;
-                    changed |= number_or(
+                    let nr = number_or(
                         ui,
                         &mut value,
                         p.min..=p.max,
                         speed.max(1e-4),
                         name,
                         Some(p.default),
-                    )
-                    .changed();
+                    );
+                    interacted |= nr.clicked() || nr.drag_started() || nr.gained_focus() || nr.changed();
+                    changed |= nr.changed();
                     if reset_button(ui, locked || value == p.default) {
                         value = p.default;
                         changed = true;
+                        interacted = true;
                     }
                 });
             });
         }
-        if focused && has_selection {
+        if interacted {
+            view.param_focus = Some(name.to_owned());
+        }
+        if (focused || interacted) && has_selection {
             inline_key_bar(
                 ui,
                 model,
@@ -340,7 +356,7 @@ fn row(
             );
         }
     });
-    highlight(ui, bg, row.response.rect, focused);
+    highlight(ui, bg, row.response.rect, focused || interacted);
     if changed {
         view.set_param(name, p, value);
     }
@@ -365,11 +381,11 @@ fn inline_key_bar(
     let t = |k: &str| tr(&ctx, k);
     let range = p.max - p.min;
     let on_key = keys.is_some_and(|k| param_ops::on_key(k, *value, range).is_some());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add_space(GRIP_WIDTH + ui.spacing().item_spacing.x);
         match keys {
             None => {
-                if icon_button(ui, Icon::Link, &t("param-bind"), Variant::Secondary).clicked() {
+                if button(ui, &t("param-bind"), Variant::Secondary).clicked() {
                     outs.push(match param_ops::bind(model, name, selection) {
                         Ok(op) => Out::Op(op),
                         Err(e) => Out::Error(e.key()),
@@ -413,6 +429,33 @@ fn inline_key_bar(
                         );
                     }
                 });
+                if icon_button(ui, Icon::Unlink, &t("param-unbind"), Variant::Ghost).clicked() {
+                    outs.push(match param_ops::unbind(model, name, selection) {
+                        Ok(op) => Out::Confirm(Kind::Unbind, name.to_owned(), op),
+                        Err(e) => Out::Error(e.key()),
+                    });
+                }
+                if let Some(element) = param_ops::elements(selection).pop() {
+                    let mut set_keys = |list: Vec<f32>| {
+                        outs.push(Out::Op((
+                            Command::SetParameterKeys {
+                                parameter: name.to_owned(),
+                                element: element.clone(),
+                                keys: list,
+                            },
+                            format!("set_parameter_keys: {name}"),
+                        )));
+                    };
+                    if button(ui, &t("keys-preset-2"), Variant::Ghost).clicked() {
+                        set_keys(vec![p.min, p.max]);
+                    }
+                    if button(ui, &t("keys-preset-3"), Variant::Ghost).clicked() {
+                        let mut list = vec![p.min, p.default, p.max];
+                        list.sort_by(f32::total_cmp);
+                        list.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+                        set_keys(list);
+                    }
+                }
                 let theme = tsukumoe_ui::Theme::get(&ctx);
                 let (glyph, color) = if on_key {
                     ("\u{25c6}", theme.colors.warning)
@@ -560,17 +603,40 @@ fn link_button(ui: &mut Ui, model: &Model, view: &ViewState, name: &str, outs: &
 /// The parameter's name: a click focuses it (the keys panel works on it), a
 /// double click opens its settings; the menu also links it with another
 /// parameter or unlinks it.
-fn name_label(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs: &mut Vec<Out>) {
+fn name_label(
+    ui: &mut Ui,
+    model: &Model,
+    view: &mut ViewState,
+    name: &str,
+    bound: bool,
+    outs: &mut Vec<Out>,
+) {
     let ctx = ui.ctx().clone();
-    let text = if view.param_focus.as_deref() == Some(name) {
-        egui::RichText::new(name).strong()
-    } else {
-        egui::RichText::new(name)
+    let display = model
+        .parameters()
+        .find(name)
+        .and_then(|id| model.parameters().get(id))
+        .map(|p| p.display_name.as_str())
+        .filter(|s| !s.is_empty());
+    let shown_name = display.unwrap_or(name);
+    let hover = match display {
+        Some(d) if d != name => format!("{d} ({name})"),
+        _ => name.to_owned(),
     };
+    let text = if view.param_focus.as_deref() == Some(name) {
+        egui::RichText::new(shown_name).strong()
+    } else {
+        egui::RichText::new(shown_name)
+    };
+    let theme = tsukumoe_ui::Theme::get(&ctx);
     let locked = view.is_param_locked(name);
     if locked {
-        let color = tsukumoe_ui::Theme::get(&ctx).colors.warning;
-        ui.add(Icon::Lock.image(color, 11.0));
+        ui.add(Icon::Lock.image(theme.colors.warning, 11.0));
+    }
+    if bound {
+        let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot_rect.center(), 2.5, theme.colors.accent);
     }
     // A long name is cut to the column; the tooltip shows all of it.
     let r = ui
@@ -579,8 +645,8 @@ fn name_label(ui: &mut Ui, model: &Model, view: &mut ViewState, name: &str, outs
                 .truncate()
                 .sense(egui::Sense::click()),
         )
-        .on_hover_text(name);
-    if r.clicked() {
+        .on_hover_text(hover);
+    if r.clicked() || r.secondary_clicked() {
         view.param_focus = Some(name.to_owned());
     }
     if r.double_clicked() {
@@ -788,6 +854,8 @@ fn link_row(
         keys_for(model, a, pa, selection),
         keys_for(model, b, pb, selection),
     );
+    let keys_a = param_ops::primary(model, a, selection).map(|(_, k)| k);
+    let keys_b = param_ops::primary(model, b, selection).map(|(_, k)| k);
     let (mut va, mut vb) = (view.param(a, pa), view.param(b, pb));
     let mut changed = false;
     let shift = ui.input(|i| i.modifiers.shift);
@@ -795,154 +863,200 @@ fn link_row(
     let row = Vec2::new(LABEL_WIDTH + GRIP_WIDTH, m.control);
     let gap = ui.spacing().item_spacing.y;
     let focused = [a, b].contains(&view.param_focus.as_deref().unwrap_or_default());
+    let has_selection = !param_ops::elements(selection).is_empty();
     let bg = ui.painter().add(egui::Shape::Noop);
-    let whole = ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(LINK_WIDTH, 3.0 * m.control + 2.0 * gap),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add_space(m.control + gap);
-                link_button(ui, model, view, a, outs);
-            },
-        );
-        // The names and the number fields sit at the top and the bottom of the
-        // pad, each as high as a slider row.
-        ui.vertical(|ui| {
-            for (i, name) in [a, b].into_iter().enumerate() {
-                if i == 1 {
-                    ui.add_space(m.control);
-                }
-                ui.allocate_ui_with_layout(
-                    row,
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_width(LABEL_WIDTH + GRIP_WIDTH);
-                        name_label(ui, model, view, name, outs);
-                    },
-                );
-            }
-        });
-        let width =
-            (ui.available_width() - NUMBER_WIDTH - RESET_WIDTH - 2.0 * ui.spacing().item_spacing.x)
-                .max(60.0);
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(width, 3.0 * m.control + 2.0 * gap),
-            egui::Sense::click_and_drag(),
-        );
-        let inner = rect.shrink2(Vec2::new(8.0, m.control / 2.0));
-        let to_screen = |x: f32, y: f32| {
-            egui::pos2(
-                inner.left() + (x - pa.min) / (pa.max - pa.min).max(1e-6) * inner.width(),
-                inner.bottom() - (y - pb.min) / (pb.max - pb.min).max(1e-6) * inner.height(),
-            )
-        };
-        let spots: Vec<(egui::Pos2, f32, f32)> = ykeys
-            .iter()
-            .flat_map(|&y| xkeys.iter().map(move |&x| (x, y)))
-            .map(|(x, y)| (to_screen(x, y), x, y))
-            .collect();
-        let snap_id = response.id.with("pad-snapped");
-        let was_snapped = ui.data(|d| d.get_temp::<(f32, f32)>(snap_id));
-        if (response.clicked() || response.dragged())
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let before = (va, vb);
-            va = pa.min
-                + ((pointer.x - inner.left()) / inner.width()).clamp(0.0, 1.0) * (pa.max - pa.min);
-            vb = pb.min
-                + ((inner.bottom() - pointer.y) / inner.height()).clamp(0.0, 1.0)
-                    * (pb.max - pb.min);
-            let mut snapped = None;
-            if !shift {
-                // Hysteresis: slightly larger hold radius once snapped so the
-                // pointer does not chatter across the snap threshold.
-                let hold = was_snapped.and_then(|(sx, sy)| {
-                    spots
-                        .iter()
-                        .find(|&&(_, x, y)| x == sx && y == sy)
-                        .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.8)
-                        .map(|&(_, x, y)| (x, y))
-                });
-                let picked = hold.or_else(|| {
-                    spots
-                        .iter()
-                        .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.2)
-                        .min_by(|s, t| s.0.distance(pointer).total_cmp(&t.0.distance(pointer)))
-                        .map(|&(_, x, y)| (x, y))
-                });
-                if let Some((x, y)) = picked {
-                    (va, vb) = (x, y);
-                    snapped = Some((x, y));
-                }
-            }
-            ui.data_mut(|d| match snapped {
-                Some(v) => {
-                    d.insert_temp(snap_id, v);
-                }
-                None => d.remove::<(f32, f32)>(snap_id),
-            });
-            if (va, vb) != before {
-                changed = true;
-            }
-        } else if response.drag_stopped() {
-            ui.data_mut(|d| d.remove::<(f32, f32)>(snap_id));
-        }
-        let theme = tsukumoe_ui::Theme::get(ui.ctx());
-        let painter = ui.painter_at(rect);
-        painter.rect(
-            rect,
-            theme.metrics.radius,
-            theme.colors.surface,
-            egui::Stroke::new(1.0, theme.colors.border_strong),
-            egui::StrokeKind::Inside,
-        );
-        let dotted = egui::Stroke::new(1.0, theme.colors.border_strong.gamma_multiply(0.75));
-        for &x in &xkeys {
-            painter.line_segment([to_screen(x, pb.max), to_screen(x, pb.min)], dotted);
-        }
-        for &y in &ykeys {
-            painter.line_segment([to_screen(pa.min, y), to_screen(pa.max, y)], dotted);
-        }
-        for (pos, ..) in &spots {
-            painter.circle(
-                *pos,
-                4.0,
-                theme.colors.surface_raised,
-                egui::Stroke::new(1.0, theme.colors.text_muted),
+    let whole = ui.scope(|ui| {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(LINK_WIDTH, 3.0 * m.control + 2.0 * gap),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.add_space(m.control + gap);
+                    link_button(ui, model, view, a, outs);
+                },
             );
-        }
-        let now = to_screen(va.clamp(pa.min, pa.max), vb.clamp(pb.min, pb.max));
-        painter.circle_filled(now, 4.5, theme.colors.accent);
-        ui.vertical(|ui| {
-            let speed = |p: &Parameter| (f64::from(p.max - p.min) / 200.0).max(1e-4);
-            for (i, (v, p, name)) in [(&mut va, pa, a), (&mut vb, pb, b)].into_iter().enumerate() {
-                if i == 1 {
-                    ui.add_space(m.control);
+            // The names and the number fields sit at the top and the bottom of the
+            // pad, each as high as a slider row.
+            ui.vertical(|ui| {
+                for (i, (name, bound)) in [(a, keys_a.is_some()), (b, keys_b.is_some())]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i == 1 {
+                        ui.add_space(m.control);
+                    }
+                    ui.allocate_ui_with_layout(
+                        row,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(LABEL_WIDTH + GRIP_WIDTH);
+                            name_label(ui, model, view, name, bound, outs);
+                        },
+                    );
                 }
-                ui.allocate_ui_with_layout(
-                    Vec2::new(NUMBER_WIDTH, m.control),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        changed |= number_or(ui, v, p.min..=p.max, speed(p), name, Some(p.default))
-                            .changed()
-                    },
-                );
+            });
+            let width = (ui.available_width()
+                - NUMBER_WIDTH
+                - RESET_WIDTH
+                - 2.0 * ui.spacing().item_spacing.x)
+                .max(60.0);
+            let (rect, response) = ui.allocate_exact_size(
+                Vec2::new(width, 3.0 * m.control + 2.0 * gap),
+                egui::Sense::click_and_drag(),
+            );
+            if (response.clicked() || response.drag_started()) && !focused {
+                view.param_focus = Some(a.to_owned());
             }
-        });
-        // One button puts both back.
-        ui.allocate_ui_with_layout(
-            Vec2::new(RESET_WIDTH, 3.0 * m.control + 2.0 * gap),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add_space(m.control + gap);
-                if reset_button(ui, va == pa.default && vb == pb.default) {
-                    (va, vb) = (pa.default, pb.default);
+            let inner = rect.shrink2(Vec2::new(8.0, m.control / 2.0));
+            let to_screen = |x: f32, y: f32| {
+                egui::pos2(
+                    inner.left() + (x - pa.min) / (pa.max - pa.min).max(1e-6) * inner.width(),
+                    inner.bottom() - (y - pb.min) / (pb.max - pb.min).max(1e-6) * inner.height(),
+                )
+            };
+            let spots: Vec<(egui::Pos2, f32, f32)> = ykeys
+                .iter()
+                .flat_map(|&y| xkeys.iter().map(move |&x| (x, y)))
+                .map(|(x, y)| (to_screen(x, y), x, y))
+                .collect();
+            let snap_id = response.id.with("pad-snapped");
+            let was_snapped = ui.data(|d| d.get_temp::<(f32, f32)>(snap_id));
+            if (response.clicked() || response.dragged())
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                let before = (va, vb);
+                va = pa.min
+                    + ((pointer.x - inner.left()) / inner.width()).clamp(0.0, 1.0)
+                        * (pa.max - pa.min);
+                vb = pb.min
+                    + ((inner.bottom() - pointer.y) / inner.height()).clamp(0.0, 1.0)
+                        * (pb.max - pb.min);
+                let mut snapped = None;
+                if !shift {
+                    // Hysteresis: slightly larger hold radius once snapped so the
+                    // pointer does not chatter across the snap threshold.
+                    let hold = was_snapped.and_then(|(sx, sy)| {
+                        spots
+                            .iter()
+                            .find(|&&(_, x, y)| x == sx && y == sy)
+                            .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.8)
+                            .map(|&(_, x, y)| (x, y))
+                    });
+                    let picked = hold.or_else(|| {
+                        spots
+                            .iter()
+                            .filter(|(pos, ..)| pos.distance(pointer) <= SNAP_POINTS * 1.2)
+                            .min_by(|s, t| s.0.distance(pointer).total_cmp(&t.0.distance(pointer)))
+                            .map(|&(_, x, y)| (x, y))
+                    });
+                    if let Some((x, y)) = picked {
+                        (va, vb) = (x, y);
+                        snapped = Some((x, y));
+                    }
+                }
+                ui.data_mut(|d| match snapped {
+                    Some(v) => {
+                        d.insert_temp(snap_id, v);
+                    }
+                    None => d.remove::<(f32, f32)>(snap_id),
+                });
+                if (va, vb) != before {
                     changed = true;
                 }
-            },
-        );
+            } else if response.drag_stopped() {
+                ui.data_mut(|d| d.remove::<(f32, f32)>(snap_id));
+            }
+            let theme = tsukumoe_ui::Theme::get(ui.ctx());
+            let painter = ui.painter_at(rect);
+            painter.rect(
+                rect,
+                theme.metrics.radius,
+                theme.colors.surface,
+                egui::Stroke::new(1.0, theme.colors.border_strong),
+                egui::StrokeKind::Inside,
+            );
+            let dotted = egui::Stroke::new(1.0, theme.colors.border_strong.gamma_multiply(0.75));
+            for &x in &xkeys {
+                painter.line_segment([to_screen(x, pb.max), to_screen(x, pb.min)], dotted);
+            }
+            for &y in &ykeys {
+                painter.line_segment([to_screen(pa.min, y), to_screen(pa.max, y)], dotted);
+            }
+            for (pos, ..) in &spots {
+                painter.circle(
+                    *pos,
+                    4.0,
+                    theme.colors.surface_raised,
+                    egui::Stroke::new(1.0, theme.colors.text_muted),
+                );
+            }
+            let now = to_screen(va.clamp(pa.min, pa.max), vb.clamp(pb.min, pb.max));
+            painter.circle_filled(now, 4.5, theme.colors.accent);
+            ui.vertical(|ui| {
+                let speed = |p: &Parameter| (f64::from(p.max - p.min) / 200.0).max(1e-4);
+                for (i, (v, p, name)) in [(&mut va, pa, a), (&mut vb, pb, b)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i == 1 {
+                        ui.add_space(m.control);
+                    }
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(NUMBER_WIDTH, m.control),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let nr = number_or(ui, v, p.min..=p.max, speed(p), name, Some(p.default));
+                            if nr.clicked() || nr.drag_started() || nr.gained_focus() || nr.changed() {
+                                view.param_focus = Some(name.to_owned());
+                            }
+                            changed |= nr.changed();
+                        },
+                    );
+                }
+            });
+            // One button puts both back.
+            ui.allocate_ui_with_layout(
+                Vec2::new(RESET_WIDTH, 3.0 * m.control + 2.0 * gap),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.add_space(m.control + gap);
+                    if reset_button(ui, va == pa.default && vb == pb.default) {
+                        (va, vb) = (pa.default, pb.default);
+                        changed = true;
+                    }
+                },
+            );
+        });
+        if has_selection {
+            if view.param_focus.as_deref() == Some(a) {
+                inline_key_bar(
+                    ui,
+                    model,
+                    a,
+                    pa,
+                    &mut va,
+                    &mut changed,
+                    keys_a.as_deref(),
+                    selection,
+                    outs,
+                );
+            } else if view.param_focus.as_deref() == Some(b) {
+                inline_key_bar(
+                    ui,
+                    model,
+                    b,
+                    pb,
+                    &mut vb,
+                    &mut changed,
+                    keys_b.as_deref(),
+                    selection,
+                    outs,
+                );
+            }
+        }
     });
-    highlight(ui, bg, whole.response.rect, focused);
+    let focused_now = [a, b].contains(&view.param_focus.as_deref().unwrap_or_default());
+    highlight(ui, bg, whole.response.rect, focused_now);
     if changed {
         view.set_param(a, pa, va);
         view.set_param(b, pb, vb);

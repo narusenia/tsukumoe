@@ -329,6 +329,14 @@ mod tests {
                 assert_eq!(layout.panels().len(), PANELS.len() - OPTIONAL_PANELS.len());
             }
         }
+        let modeling = builtin_layout(Preset::Tsukumoe, Workspace::Modeling);
+        assert!(modeling.is_visible("deformers"));
+        assert!(modeling.is_visible("tree"));
+        assert_ne!(
+            builtin_layout(Preset::Tsukumoe, Workspace::Animation),
+            builtin_layout(Preset::Cubism, Workspace::Animation),
+            "animation presets should be distinct"
+        );
     }
 
     #[test]
